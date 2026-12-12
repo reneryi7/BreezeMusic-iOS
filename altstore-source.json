@@ -1,0 +1,42 @@
+{
+  "name": "BreezeMusic · 微风音乐 iOS 官方源",
+  "identifier": "com.concept.music.ios.source",
+  "subtitle": "耳畔微风起 · 帧享真无损（纯原生 Swift iOS 17+ 高解析音乐客户端）",
+  "description": "面向 iOS / iPadOS 17.0+ 打造的纯原生 Swift + SwiftUI + SFBAudioEngine + C++17 64-bit DSP 音乐客户端，单一完整版内含桌面小组件与系统分享扩展，支持 SideStore / AltStore 侧载与 TrollStore 巨魔永久安装。",
+  "iconURL": "https://raw.githubusercontent.com/reneryi7/BreezeMusic-iOS/main/App/Resources/Assets.xcassets/AppIcon.appiconset/AppIcon-1024.png",
+  "website": "https://github.com/reneryi7/BreezeMusic-iOS",
+  "tintColor": "#1B6EF3",
+  "apps": [
+    {
+      "name": "BreezeMusic · 微风音乐",
+      "bundleIdentifier": "com.concept.music.ios",
+      "developerName": "reneryi7",
+      "subtitle": "纯原生 iOS 17+ 高解析无损音乐客户端 (iPhone & iPad)",
+      "localizedDescription": "100% 纯原生 Swift + SwiftUI 重构，端侧直连酷狗概念版 (appid=3116)，内置 SFBAudioEngine 全格式无损/DSD 解码、C++17 64-bit Pure LTI 母带 DSP 与 10 段参量均衡、KRC 逐字流光歌词与画中画悬浮歌词、WidgetKit 桌面小组件、听歌识曲、本地与个人云盘音乐中心以及手机端车载驾驶模式。",
+      "iconURL": "https://raw.githubusercontent.com/reneryi7/BreezeMusic-iOS/main/App/Resources/Assets.xcassets/AppIcon.appiconset/AppIcon-1024.png",
+      "tintColor": "#1B6EF3",
+      "category": "entertainment",
+      "versions": [
+        {
+          "version": "2.0.0",
+          "buildVersion": "1",
+          "date": "2026-12-12T00:00:00Z",
+          "localizedDescription": "v2.0.0 100% 纯原生 iOS / iPadOS 17.0+ 全面重构发布：落地 6 大本地 Swift Packages、SFBAudioEngine + AVAudioEngine 全格式高解析播放、C++17 无锁 64-bit Pure LTI 母带 DSP、Metal 动态背景与精密黑胶舞台、WidgetKit 交互小组件与灵动岛歌词、60fps PiP 悬浮歌词、免登录听歌识曲、本地与个人云盘音乐中心、手机端车载驾驶模式、iPadOS 双栏自适应以及严格 ATS 域名白名单安全加固。",
+          "downloadURL": "https://github.com/reneryi7/BreezeMusic-iOS/releases/download/v2.0.0/BreezeMusic-v2.0.0-iOS-sideload.ipa",
+          "size": 0,
+          "sha256": "",
+          "minOSVersion": "17.0"
+        }
+      ],
+      "appPermissions": {
+        "entitlements": [
+          "com.apple.security.application-groups"
+        ],
+        "privacy": {
+          "NSMicrophoneUsageDescription": "微风音乐需要临时使用麦克风采集 8kHz 音频指纹用于端侧听歌识曲，音频数据仅驻留内存且零落盘",
+          "NSPhotoLibraryAddUsageDescription": "微风音乐需要仅添加权限将 2K 超清歌词海报与 1000P 专辑封面保存至系统相册"
+        }
+      }
+    }
+  ]
+}

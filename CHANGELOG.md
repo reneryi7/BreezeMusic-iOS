@@ -1,0 +1,42 @@
+# Changelog
+
+All notable changes to **BreezeMusic-iOS** will be documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
+and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [Unreleased]
+
+## [2.0.0] - 2026-12-12
+
+### 新增 (Added)
+- **100% 纯原生 iOS / iPadOS 17.0+ 模块化架构重构**：建立根目录 `project.yml`（XcodeGen）与 6 个解耦的本地 Swift Packages：
+  - `BreezeCore`：完整领域模型、原子持久化 (`AtomicFileStore`)、硬件 Keychain 安全会话存储 (`KeychainStore`)、防 SSRF 与图片解压炸弹安全守卫 (`SecurityGuards`)、OKLab 色彩数学、App Group 跨进程桥接与 Live Activity 共享属性；
+  - `BreezeKugouKit`：纯 Swift 酷狗概念版 (`appid=3116`) 端侧直连协议栈（签名、RSA/AES、多网关容灾、短信/扫码/QQ 隔离 OAuth 登录、在线设备管理、歌单/电台/榜单/评论/云盘/分享解析）、内建 `CBreezeZlib` C 封装实现防解压炸弹的 KRC 逐字歌词解码与纯端侧听歌识曲指纹网关；
+  - `BreezeRecommendation`：Swift `Actor` 端云混合个性化推荐引擎（14 天半衰期 Thompson Sampling `BetaBanditArm`、跨语种单跳扩散、4D MMR 多样性间隔与本地口味画像持久化）；
+  - `BreezeDspCore`：纯 C++17 无锁零分配 64-bit Pure LTI 母带 DSP 静态内核（10 段参量均衡、36 款音效预设、5 款耳机曲线、4 档座舱声学、Schroeder 混响、真峰值限幅、三频能量遥测）与 4 路程序化心流白噪音合成器；
+  - `BreezeAudioEngine`：接入 `SFBAudioEngine 0.15.0+` 与 `AVAudioEngine` 双 Deck 无缝 Crossfade、`AVAudioUnitTimePitch` 倍速升降调、实时安全 ObjC++ `BreezeMasteringAUAudioUnit` 与 `BreezeAmbientSynthHost`、HTTP Range 512MB–10GB 分片 LRU 边听边存、纯 Swift 流式本地元数据解析（含 GB18030 防乱码）、8kHz 零落盘识曲录音引擎与 `AVAudioSession`/`MPNowPlayingInfoCenter`/`MPRemoteCommandCenter` 全链路集成；
+  - `BreezeDesignSystem`：幽邃微蓝 / 水彩浸润双主题、24-bin 动态封面取色 (`CoverColorRolesEngine`)、5 款编译至 `Bundle.module` 的 Metal `[[stitchable]]` 着色器、680ms OKLab 双槽溶色与 0 FPS 停帧门控、原生玻璃材质、触觉反馈与 Universal iPhone/iPad 自适应布局。
+- **全业务域 SwiftUI 原生界面与交互**：
+  - 发现页、每日推荐（7 天历史与快照）、猜你喜欢、独立灵感歌单、70 席电台、65 席巅峰榜、4 语种新歌速递（吸顶时间轴）；
+  - 旗舰播放舞台（精密 S 臂黑胶唱机 / 2.5D 棱镜方封 / 全屏沉浸渐变 + 4 款 Metal 动态背景）、统一逐字流光歌词页、2K 歌词海报与 1000P 高清封面导出、10 段 PEQ 声学调音台与专注舱；
+  - 综合搜索（原唱优先聚合与版本折叠）、歌词搜歌与 120Hz 声波听歌识曲沉浸舞台；
+  - 我的曲库、歌单进阶管理（拖拽排序与 1:1 封面裁剪）、听歌排行、本地与个人云盘双页中心（Files App 共享目录 + Security-Scoped Bookmarks + 零云同步纯本地歌单）、全三层动态配色评论区、多账号与 VIP 中心；
+  - 手机端车载驾驶模式全屏大触控界面、蓝牙路由探测与座舱声学自动快照切换、3 组设置中心（含同义词实时搜索与 iOS 8 项透明隐私权限中心）。
+- **iOS 生态深度扩展与多端适配**：
+  - `BreezeWidgets`：桌面 2×2 / 4×2 / 4×4 液态杂志 & 水彩画廊交互小组件、锁屏小组件、3.5s 节流灵动岛 Live Activity 与 `#available(iOS 18.0, *)` 控制中心 `ControlWidget`；
+  - `BreezeShareExtension`：接收系统分享的酷狗歌曲/歌单链接与本地音频文件并安全交接主程序；
+  - `CVPixelBufferPool` 60fps 画中画 (`AVPictureInPictureController`) 悬浮歌词、`UIPasteControl` 零弹窗剪贴板探测、Siri/快捷指令/操作按钮 `AppIntents`、每日 VIP 三层守护 (`BGAppRefreshTask` + 快捷指令自动化) 及 iPadOS 双栏自适应与外接键盘快捷键。
+- **完整单元测试与纯 macOS 原生 CI 流水线**：
+  - 为全部 6 个本地 Swift Package 与主 App (`BreezeMusicTests`) 建立覆盖协议、KRC、C++17 DSP、推荐算法、本地音频解析、安全守卫与跨模块装配的单元测试套件；
+  - 重写 `.github/workflows/build-ios-ipa.yml`，在 `macos-15` 自动执行全套 iOS Simulator 测试、Release `arm64` 构建、由内向外 `ldid` 伪签并同源产出 SideStore/AltStore `.ipa`、TrollStore `.tipa`、`SHA256SUMS.txt` 与更新后的 `altstore-source.json`。
+
+### 优化 (Changed)
+- **安全传输与风控验证沙箱加固**：移除 `App/Info.plist` 中的全局 `NSAllowsArbitraryLoads`，收紧为酷狗音图 CDN 精准 `NSExceptionDomains` 白名单；迁移并升级 `App/Resources/verification/index.html`，全面适配 iOS 自定义 `WKURLSchemeHandler` (`breeze-verify://appassets`)、`WKScriptMessageHandler` (`VerificationBridge`) 与包含 `'wasm-unsafe-eval'` 的严格 CSP。
+- **Swift 5.10 严格并发与跨包稳定性**：全面落实 `nonisolated(unsafe)` 析构资源安全、显式 `Observation` 导入与 `CBreezeZlib` 零模块冲突系统库封装，统一 `altstore-source.json`、工程清单与开源文档至 `reneryi7/BreezeMusic-iOS` v2.0.0。
+
+### 移除 (Removed)
+- 彻底清理早期基于 Android v1.3.2 移植的 Kotlin Multiplatform / Compose Multiplatform 与 Gradle 工程目录（`composeApp/`、`iosApp/`、`gradle/`、`*.gradle.kts`、`gradlew*`）及过渡期阶段性文档。
+
+[Unreleased]: https://github.com/reneryi7/BreezeMusic-iOS/compare/v2.0.0...HEAD
+[2.0.0]: https://github.com/reneryi7/BreezeMusic-iOS/releases/tag/v2.0.0

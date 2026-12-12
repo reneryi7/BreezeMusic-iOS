@@ -1,0 +1,312 @@
+import SwiftUI
+import BreezeCore
+
+// MARK: - BreezeFrostedSurfaceVariant
+
+/// Visual hierarchy tier for native iOS frosted glass surfaces (zero offscreen backdrop capture overhead).
+public enum BreezeFrostedSurfaceVariant: String, Hashable, CaseIterable, Sendable {
+    /// Elevated floating capsule / card (MiniPlayerBar, iPad floating tab capsule, batch-selection bar).
+    /// Uses `.ultraThinMaterial` + subtle low-chroma cover wash + top specular hairline + soft multi-layer shadow.
+    case floatingCapsule
+
+    /// Edge-docked bottom navigation bar.
+    /// Uses `.regularMaterial` with slightly firmer veil opacity to separate cleanly beneath floating capsules.
+    case dockedBottomBar
+}
+
+// MARK: - BreezeFrostedSurface
+
+/// Native SwiftUI frosted glass container backed by Apple's hardware-composited `Material` stack.
+/// Combines `.ultraThinMaterial` / `.regularMaterial`, optional low-saturation cover hue infusion,
+/// directional top specular bevel highlight, and adaptive dark/light soft layered shadows.
+public struct BreezeFrostedSurface<Content: View, SurfaceShape: InsettableShape>: View {
+    @Environment(\.breezeIsDarkTheme) private var isDark
+    @Environment(\.breezeThemePalette) private var palette
+
+    private let variant: BreezeFrostedSurfaceVariant
+    private let shape: SurfaceShape
+    private let coverTintSRGB: SRGBColor?
+    private let cornerRadiusForShader: CGFloat
+    private let enableMetalEdgeSheen: Bool
+    private let content: () -> Content
+
+    public init(
+        variant: BreezeFrostedSurfaceVariant = .floatingCapsule,
+        shape: SurfaceShape,
+        coverTint: SRGBColor? = nil,
+        cornerRadiusForShader: CGFloat = BreezeCornerRadius.large,
+        enableMetalEdgeSheen: Bool = false,
+        @ViewBuilder content: @escaping () -> Content
+    ) {
+        self.variant = variant
+        self.shape = shape
+        self.coverTintSRGB = coverTint
+        self.cornerRadiusForShader = cornerRadiusForShader
+        self.enableMetalEdgeSheen = enableMetalEdgeSheen
+        self.content = content
+    }
+
+    public var body: some View {
+        let activeTint = coverTintSRGB ?? palette.brandPrimarySRGB
+        let tintOpacity = resolvedTintOpacity()
+        let baseVeilOpacity = resolvedBaseVeilOpacity()
+
+        content()
+            .background {
+                ZStack {
+                    materialBackdrop
+
+                    // Subtle theme-adaptive translucent backing to anchor legibility over bright/busy artwork
+                    shape
+                        .fill(baseVeilColor.opacity(baseVeilOpacity))
+
+                    // Low-saturation cover hue wash
+                    shape
+                        .fill(
+                            LinearGradient(
+                                colors: [
+                                    activeTint.withAlpha(tintOpacity).swiftUIColor,
+                                    activeTint.withAlpha(tintOpacity * 0.45).swiftUIColor
+                                ],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            )
+                        )
+                }
+                .modifier(
+                    OptionalMetalGlassTintModifier(
+                        enabled: enableMetalEdgeSheen,
+                        cornerRadius: cornerRadiusForShader,
+                        isDark: isDark,
+                        tintColor: activeTint
+                    )
+                )
+            }
+            .clipShape(shape)
+            .overlay {
+                borderHighlightOverlay(tint: activeTint)
+            }
+            .modifier(
+                FrostedShadowModifier(
+                    variant: variant,
+                    isDark: isDark,
+                    coverTint: activeTint
+                )
+            )
+    }
+
+    @ViewBuilder
+    private var materialBackdrop: some View {
+        switch variant {
+        case .floatingCapsule:
+            shape.fill(.ultraThinMaterial)
+        case .dockedBottomBar:
+            shape.fill(.regularMaterial)
+        }
+    }
+
+    private var baseVeilColor: Color {
+        isDark ? Color(rgbHex: 0x101827) : Color.white
+    }
+
+    private func resolvedBaseVeilOpacity() -> Double {
+        switch (variant, isDark) {
+        case (.floatingCapsule, true): return 0.34
+        case (.floatingCapsule, false): return 0.56
+        case (.dockedBottomBar, true): return 0.52
+        case (.dockedBottomBar, false): return 0.68
+        }
+    }
+
+    private func resolvedTintOpacity() -> Double {
+        let hasCoverTint = coverTintSRGB != nil
+        switch (variant, isDark) {
+        case (.floatingCapsule, true): return hasCoverTint ? 0.14 : 0.06
+        case (.floatingCapsule, false): return hasCoverTint ? 0.10 : 0.05
+        case (.dockedBottomBar, true): return hasCoverTint ? 0.10 : 0.04
+        case (.dockedBottomBar, false): return hasCoverTint ? 0.07 : 0.03
+        }
+    }
+
+    @ViewBuilder
+    private func borderHighlightOverlay(tint: SRGBColor) -> some View {
+        switch variant {
+        case .floatingCapsule:
+            shape
+                .strokeBorder(
+                    LinearGradient(
+                        stops: [
+                            .init(
+                                color: isDark ? Color.white.opacity(0.24) : Color.white.opacity(0.88),
+                                location: 0.0
+                            ),
+                            .init(
+                                color: tint.withAlpha(isDark ? 0.14 : 0.12).swiftUIColor,
+                                location: 0.45
+                            ),
+                            .init(
+                                color: isDark ? Color.white.opacity(0.06) : Color(rgbHex: 0x0F1D33, alpha: 0.07),
+                                location: 1.0
+                            )
+                        ],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    ),
+                    lineWidth: 0.75
+                )
+                .allowsHitTesting(false)
+
+        case .dockedBottomBar:
+            VStack(spacing: 0) {
+                LinearGradient(
+                    colors: [
+                        isDark ? Color.white.opacity(0.14) : Color.white.opacity(0.75),
+                        tint.withAlpha(isDark ? 0.16 : 0.14).swiftUIColor,
+                        isDark ? Color.white.opacity(0.14) : Color.white.opacity(0.75)
+                    ],
+                    startPoint: .leading,
+                    endPoint: .trailing
+                )
+                .frame(height: 0.6)
+                Spacer(minLength: 0)
+            }
+            .clipShape(shape)
+            .allowsHitTesting(false)
+        }
+    }
+}
+
+private struct OptionalMetalGlassTintModifier: ViewModifier {
+    let enabled: Bool
+    let cornerRadius: CGFloat
+    let isDark: Bool
+    let tintColor: SRGBColor
+
+    func body(content: Content) -> some View {
+        if enabled {
+            content.breezeGlassTint(
+                cornerRadius: cornerRadius,
+                isDark: isDark,
+                tintColor: tintColor,
+                tintStrength: 0.10,
+                edgeSpecular: 0.42,
+                dispersionStrength: 0.18
+            )
+        } else {
+            content
+        }
+    }
+}
+
+private struct FrostedShadowModifier: ViewModifier {
+    let variant: BreezeFrostedSurfaceVariant
+    let isDark: Bool
+    let coverTint: SRGBColor
+
+    func body(content: Content) -> some View {
+        switch variant {
+        case .floatingCapsule:
+            content
+                .shadow(
+                    color: isDark
+                        ? Color.black.opacity(0.36)
+                        : Color(rgbHex: 0x0F1D33, alpha: 0.10),
+                    radius: isDark ? 18 : 14,
+                    x: 0,
+                    y: isDark ? 8 : 6
+                )
+                .shadow(
+                    color: isDark
+                        ? coverTint.withAlpha(0.12).swiftUIColor
+                        : Color(rgbHex: 0x0F1D33, alpha: 0.04),
+                    radius: 4,
+                    x: 0,
+                    y: 2
+                )
+
+        case .dockedBottomBar:
+            content
+                .shadow(
+                    color: isDark
+                        ? Color.black.opacity(0.28)
+                        : Color(rgbHex: 0x0F1D33, alpha: 0.06),
+                    radius: 10,
+                    x: 0,
+                    y: -2
+                )
+        }
+    }
+}
+
+// MARK: - Convenience Initializers & View Extension
+
+public extension BreezeFrostedSurface where SurfaceShape == RoundedRectangle {
+    init(
+        variant: BreezeFrostedSurfaceVariant = .floatingCapsule,
+        cornerRadius: CGFloat = BreezeCornerRadius.large,
+        coverTint: SRGBColor? = nil,
+        enableMetalEdgeSheen: Bool = false,
+        @ViewBuilder content: @escaping () -> Content
+    ) {
+        self.init(
+            variant: variant,
+            shape: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous),
+            coverTint: coverTint,
+            cornerRadiusForShader: cornerRadius,
+            enableMetalEdgeSheen: enableMetalEdgeSheen,
+            content: content
+        )
+    }
+}
+
+public extension BreezeFrostedSurface where SurfaceShape == Capsule {
+    init(
+        capsuleVariant variant: BreezeFrostedSurfaceVariant = .floatingCapsule,
+        coverTint: SRGBColor? = nil,
+        enableMetalEdgeSheen: Bool = false,
+        @ViewBuilder content: @escaping () -> Content
+    ) {
+        self.init(
+            variant: variant,
+            shape: Capsule(style: .continuous),
+            coverTint: coverTint,
+            cornerRadiusForShader: 999,
+            enableMetalEdgeSheen: enableMetalEdgeSheen,
+            content: content
+        )
+    }
+}
+
+public extension View {
+    /// Wraps this view inside a native `BreezeFrostedSurface` with rounded continuous corners.
+    func breezeFrostedSurface(
+        variant: BreezeFrostedSurfaceVariant = .floatingCapsule,
+        cornerRadius: CGFloat = BreezeCornerRadius.large,
+        coverTint: SRGBColor? = nil,
+        enableMetalEdgeSheen: Bool = false
+    ) -> some View {
+        BreezeFrostedSurface(
+            variant: variant,
+            cornerRadius: cornerRadius,
+            coverTint: coverTint,
+            enableMetalEdgeSheen: enableMetalEdgeSheen
+        ) {
+            self
+        }
+    }
+
+    /// Wraps this view inside a capsule-shaped native `BreezeFrostedSurface`.
+    func breezeFrostedCapsule(
+        variant: BreezeFrostedSurfaceVariant = .floatingCapsule,
+        coverTint: SRGBColor? = nil,
+        enableMetalEdgeSheen: Bool = false
+    ) -> some View {
+        BreezeFrostedSurface(
+            capsuleVariant: variant,
+            coverTint: coverTint,
+            enableMetalEdgeSheen: enableMetalEdgeSheen
+        ) {
+            self
+        }
+    }
+}

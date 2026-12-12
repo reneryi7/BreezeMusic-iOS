@@ -1,0 +1,43 @@
+# Xcode & XcodeGen generated projects
+*.xcodeproj/
+*.xcworkspace/
+xcuserdata/
+*.xcuserstate
+*.xccheckout
+*.moved-aside
+*.hmap
+
+# Swift Package Manager
+.build/
+.swiftpm/
+Packages/*/.build/
+Packages/*/.swiftpm/
+
+# Build outputs & Release artifacts
+build/
+DerivedData/
+build_ipa/
+*.ipa
+*.tipa
+*.xcarchive
+*.dSYM
+*.dSYM.zip
+SHA256SUMS.txt
+
+# Signing certificates & provisioning profiles (never commit)
+*.p12
+*.pfx
+*.cer
+*.mobileprovision
+*.provisionprofile
+*.keystore
+*.jks
+
+# Local AI agent rules & skills
+.agents/
+
+# OS & Editor artifacts
+.DS_Store
+Thumbs.db
+*.swp
+*.log

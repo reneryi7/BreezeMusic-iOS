@@ -1,0 +1,151 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self' breeze-verify://appassets https://*.qcloud.com https://*.qq.com https://*.gtimg.com; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' breeze-verify://appassets https://turing.captcha.qcloud.com https://*.qcloud.com https://*.qq.com https://*.gtimg.com; style-src 'self' 'unsafe-inline' https://*.qcloud.com https://*.qq.com https://*.gtimg.com; img-src 'self' data: https://*.qcloud.com https://*.qq.com https://*.gtimg.com; frame-src https://*.qcloud.com https://*.qq.com https://*.gtimg.com; connect-src 'self' breeze-verify://appassets https://turing.captcha.qcloud.com https://*.qcloud.com https://*.qq.com https://*.gtimg.com;">
+<title>酷狗安全验证</title>
+<style>
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
+    margin: 16px;
+    padding: 16px;
+    border-radius: 16px;
+    background: #F2F6FC;
+    color: #162436;
+  }
+  @media (prefers-color-scheme: dark) {
+    body { background: #0D1624; color: #E8F0FA; }
+    input { background: #08101C; color: #E8F0FA; border-color: #2D4361; }
+  }
+  button, input {
+    box-sizing: border-box;
+    width: 100%;
+    padding: 14px;
+    margin: 10px 0;
+    font-size: 16px;
+    border: 1px solid #96AECB;
+    border-radius: 12px;
+  }
+  button {
+    background: #1B6EF3;
+    color: #FFFFFF;
+    border: none;
+    font-weight: 600;
+  }
+  button:disabled {
+    opacity: 0.55;
+  }
+  #status {
+    line-height: 1.6;
+  }
+</style>
+</head>
+<body>
+<p id="status">正在准备验证组件…</p>
+<input id="sms" inputmode="numeric" autocomplete="one-time-code" placeholder="安全验证短信验证码" hidden>
+<button id="start" disabled>开始验证</button>
+<script src="verifycode.js"></script>
+<script>
+'use strict';
+(async () => {
+  const webkitHandler = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.VerificationBridge;
+  const legacyBridge = window.VerificationBridge;
+  try { delete window.VerificationBridge; } catch (_) {}
+
+  function postMessageToNative(payload) {
+    const serialized = JSON.stringify(payload);
+    if (webkitHandler && typeof webkitHandler.postMessage === 'function') {
+      webkitHandler.postMessage(serialized);
+      return true;
+    }
+    if (legacyBridge && typeof legacyBridge.postMessage === 'function') {
+      legacyBridge.postMessage(serialized);
+      return true;
+    }
+    return false;
+  }
+
+  const params = new URLSearchParams(location.search);
+  const type = params.get('type');
+  const appid = params.get('appid');
+  const status = document.getElementById('status');
+  const start = document.getElementById('start');
+  const sms = document.getElementById('sms');
+  let evidence;
+
+  function fail() {
+    status.textContent = '验证组件加载失败，请取消后重试。';
+    start.disabled = true;
+    postMessageToNative({ error: true });
+  }
+
+  function submit(code) {
+    try {
+      const sid = evidence.get_sid();
+      const edt = evidence.get_edt();
+      if (!sid || !edt) throw new Error('missing verification evidence');
+      if (!postMessageToNative({ code, sid, edt })) throw new Error('missing native bridge');
+      start.disabled = true;
+      status.textContent = '正在提交验证…';
+    } catch (_) {
+      fail();
+    }
+  }
+
+  try {
+    await wasm_bindgen('verifycode_bg_ios.wasm');
+    wasm_bindgen.run();
+    evidence = new wasm_bindgen.EData();
+
+    if (type === '32') {
+      sms.hidden = false;
+      start.textContent = '提交验证码';
+      start.onclick = () => {
+        const trimmed = sms.value.trim();
+        if (/^\d{4,8}$/.test(trimmed)) {
+          submit(trimmed);
+        } else {
+          status.textContent = '请输入有效的短信验证码';
+        }
+      };
+    } else if (type === '23') {
+      await new Promise((resolve, reject) => {
+        const script = document.createElement('script');
+        script.src = 'https://turing.captcha.qcloud.com/TCaptcha.js';
+        script.onload = resolve;
+        script.onerror = reject;
+        document.head.appendChild(script);
+      });
+      start.onclick = () => {
+        try {
+          new TencentCaptcha(appid, (res) => {
+            if (res.ret === 0) {
+              submit('KGCodeTX|' + JSON.stringify({
+                ticket: res.ticket,
+                randstr: res.randstr,
+                txappid: appid
+              }));
+            } else {
+              status.textContent = '验证未完成，可点击重试';
+            }
+          }, { needFeedBack: false }).show();
+        } catch (_) {
+          fail();
+        }
+      };
+    } else {
+      throw new Error('unsupported verification type');
+    }
+
+    start.disabled = false;
+    status.textContent = type === '32'
+      ? '请输入酷狗发送的安全验证短信。'
+      : '请点击按钮并完成滑块验证。';
+  } catch (_) {
+    fail();
+  }
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,237 @@
+name: Build Native iOS Sideload & TrollStore IPA
+
+on:
+  push:
+    branches: [ main, master ]
+    tags: [ 'v*' ]
+  pull_request:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build-ios-ipa:
+    name: Test & Build Pure Native iOS 17+ IPA / TIPA
+    runs-on: macos-15
+    permissions:
+      contents: write
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Inspect Xcode & Install Build Tools (XcodeGen, ldid)
+        run: |
+          xcodebuild -version
+          brew install xcodegen ldid
+
+      - name: Extract App Version Metadata
+        id: meta
+        run: |
+          APP_VERSION=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" App/Info.plist)
+          BUILD_NUMBER=$(/usr/libexec/PlistBuddy -c "Print :CFBundleVersion" App/Info.plist)
+          echo "app_version=${APP_VERSION}" >> "$GITHUB_OUTPUT"
+          echo "build_number=${BUILD_NUMBER}" >> "$GITHUB_OUTPUT"
+          echo "Resolved Version: v${APP_VERSION} (${BUILD_NUMBER})"
+
+      - name: Generate Xcode Project via XcodeGen & Resolve Swift Packages
+        run: |
+          xcodegen generate --spec project.yml
+          xcodebuild -resolvePackageDependencies \
+            -project BreezeMusic.xcodeproj \
+            -scheme BreezeMusic \
+            -clonedSourcePackagesDirPath "$PWD/build/SourcePackages"
+
+      - name: Select Available iOS 17+ Simulator
+        id: sim
+        run: |
+          SIM_UDID=$(python3 - <<'PY'
+          import json, subprocess, sys
+          data = json.loads(subprocess.check_output(["xcrun", "simctl", "list", "devices", "available", "--json"]))
+          candidates = []
+          for runtime, devices in data.get("devices", {}).items():
+              if "iOS-" not in runtime:
+                  continue
+              for dev in devices:
+                  if dev.get("isAvailable") and "iPhone" in dev.get("name", ""):
+                      candidates.append((runtime, dev["name"], dev["udid"]))
+          candidates.sort(reverse=True)
+          if not candidates:
+              sys.exit("No available iPhone Simulator found")
+          print(candidates[0][2])
+          PY
+          )
+          echo "udid=${SIM_UDID}" >> "$GITHUB_OUTPUT"
+          echo "Selected Simulator UDID: ${SIM_UDID}"
+
+      - name: Run Local Swift Package Unit Tests (iOS Simulator)
+        run: |
+          set -euo pipefail
+          DEST="platform=iOS Simulator,id=${{ steps.sim.outputs.udid }}"
+          PKG_CACHE="$PWD/build/SourcePackages"
+          for pkg in BreezeCore BreezeKugouKit BreezeRecommendation BreezeDspCore BreezeAudioEngine BreezeDesignSystem; do
+            echo "=== Testing Package: ${pkg} ==="
+            (
+              cd "Packages/${pkg}"
+              SCHEME=$(python3 - "${pkg}" <<'PY'
+          import json, subprocess, sys
+          pkg = sys.argv[1]
+          raw = subprocess.check_output(["xcodebuild", "-list", "-json"])
+          info = json.loads(raw)
+          schemes = info.get("workspace", {}).get("schemes") or info.get("project", {}).get("schemes") or []
+          if f"{pkg}-Package" in schemes:
+              print(f"{pkg}-Package")
+          elif pkg in schemes:
+              print(pkg)
+          elif schemes:
+              print(schemes[0])
+          else:
+              print(pkg)
+          PY
+              )
+              echo "Resolved test scheme for ${pkg}: ${SCHEME}"
+              xcodebuild test \
+                -scheme "${SCHEME}" \
+                -destination "${DEST}" \
+                -clonedSourcePackagesDirPath "${PKG_CACHE}" \
+                -derivedDataPath "$PWD/../../build/PackageDerivedData/${pkg}" \
+                CODE_SIGNING_ALLOWED=NO
+            )
+          done
+
+      - name: Run BreezeMusicTests Integration Smoke Suite
+        run: |
+          xcodebuild test \
+            -project BreezeMusic.xcodeproj \
+            -scheme BreezeMusic \
+            -destination "platform=iOS Simulator,id=${{ steps.sim.outputs.udid }}" \
+            -clonedSourcePackagesDirPath "$PWD/build/SourcePackages" \
+            -derivedDataPath "$PWD/build/TestDerivedData" \
+            CODE_SIGNING_ALLOWED=NO
+
+      - name: Build Unsigned Release iOS App Bundle (arm64, incl. Widgets & Share Extension)
+        run: |
+          xcodebuild \
+            -project BreezeMusic.xcodeproj \
+            -scheme BreezeMusic \
+            -configuration Release \
+            -sdk iphoneos \
+            -clonedSourcePackagesDirPath "$PWD/build/SourcePackages" \
+            -derivedDataPath "$PWD/build/DerivedData" \
+            ARCHS="arm64" \
+            ONLY_ACTIVE_ARCH=NO \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGNING_ALLOWED=NO \
+            clean build
+
+      - name: Pseudo-Sign Extensions & Main App (ldid) and Package Single Complete IPA / TIPA
+        id: package
+        run: |
+          set -euo pipefail
+          APP_VERSION="${{ steps.meta.outputs.app_version }}"
+          APP_PATH=$(find build/DerivedData -type d -name "BreezeMusic.app" | head -n 1)
+          if [ -z "${APP_PATH}" ]; then
+            echo "Error: BreezeMusic.app not found in DerivedData" >&2
+            exit 1
+          fi
+          echo "Found built .app at: ${APP_PATH}"
+
+          # Verify verification/ WebAssembly sandbox resources are bundled
+          mkdir -p "${APP_PATH}/verification"
+          cp -R App/Resources/verification/* "${APP_PATH}/verification/"
+
+          # Inside-out pseudo-signing: Frameworks -> App Extensions (.appex) -> Main App
+          if [ -d "${APP_PATH}/Frameworks" ]; then
+            find "${APP_PATH}/Frameworks" -maxdepth 2 \( -name "*.dylib" -o -name "*.framework" \) | while read -r item; do
+              if [ -d "${item}" ]; then
+                FW_NAME=$(basename "${item}" .framework)
+                if [ -f "${item}/${FW_NAME}" ]; then
+                  ldid -S "${item}/${FW_NAME}"
+                fi
+              elif [ -f "${item}" ]; then
+                ldid -S "${item}"
+              fi
+            done
+          fi
+
+          if [ -d "${APP_PATH}/PlugIns/BreezeWidgets.appex" ]; then
+            WIDGET_EXEC=$(/usr/libexec/PlistBuddy -c "Print :CFBundleExecutable" "${APP_PATH}/PlugIns/BreezeWidgets.appex/Info.plist")
+            ldid -SExtensions/BreezeWidgets/BreezeWidgets.entitlements "${APP_PATH}/PlugIns/BreezeWidgets.appex/${WIDGET_EXEC}"
+          fi
+
+          if [ -d "${APP_PATH}/PlugIns/BreezeShareExtension.appex" ]; then
+            SHARE_EXEC=$(/usr/libexec/PlistBuddy -c "Print :CFBundleExecutable" "${APP_PATH}/PlugIns/BreezeShareExtension.appex/Info.plist")
+            ldid -SExtensions/BreezeShareExtension/BreezeShareExtension.entitlements "${APP_PATH}/PlugIns/BreezeShareExtension.appex/${SHARE_EXEC}"
+          fi
+
+          MAIN_EXEC=$(/usr/libexec/PlistBuddy -c "Print :CFBundleExecutable" "${APP_PATH}/Info.plist")
+          ldid -SApp/BreezeMusic.entitlements "${APP_PATH}/${MAIN_EXEC}"
+
+          rm -rf build_ipa
+          mkdir -p build_ipa/Payload
+          cp -R "${APP_PATH}" build_ipa/Payload/BreezeMusic.app
+
+          IPA_NAME="BreezeMusic-v${APP_VERSION}-iOS-sideload.ipa"
+          TIPA_NAME="BreezeMusic-v${APP_VERSION}-iOS-TrollStore.tipa"
+          (
+            cd build_ipa
+            zip -r9 "../${IPA_NAME}" Payload
+          )
+          cp "${IPA_NAME}" "${TIPA_NAME}"
+
+          IPA_SHA256=$(shasum -a 256 "${IPA_NAME}" | awk '{print $1}')
+          TIPA_SHA256=$(shasum -a 256 "${TIPA_NAME}" | awk '{print $1}')
+          {
+            echo "${IPA_SHA256}  ${IPA_NAME}"
+            echo "${TIPA_SHA256}  ${TIPA_NAME}"
+          } > SHA256SUMS.txt
+
+          cat SHA256SUMS.txt
+          echo "ipa_name=${IPA_NAME}" >> "$GITHUB_OUTPUT"
+          echo "tipa_name=${TIPA_NAME}" >> "$GITHUB_OUTPUT"
+          echo "ipa_sha256=${IPA_SHA256}" >> "$GITHUB_OUTPUT"
+
+      - name: Update altstore-source.json with Real Size, SHA-256 & Timestamp
+        run: |
+          IPA_NAME="${{ steps.package.outputs.ipa_name }}"
+          APP_VERSION="${{ steps.meta.outputs.app_version }}"
+          BUILD_NUMBER="${{ steps.meta.outputs.build_number }}"
+          IPA_SHA256="${{ steps.package.outputs.ipa_sha256 }}"
+          IPA_SIZE=$(stat -f%z "${IPA_NAME}")
+          NOW_ISO=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
+          python3 - <<PY
+          import json
+          with open("altstore-source.json", "r", encoding="utf-8") as f:
+              data = json.load(f)
+          if data.get("apps") and data["apps"][0].get("versions"):
+              v0 = data["apps"][0]["versions"][0]
+              v0["version"] = "${APP_VERSION}"
+              v0["buildVersion"] = "${BUILD_NUMBER}"
+              v0["date"] = "${NOW_ISO}"
+              v0["size"] = int(${IPA_SIZE})
+              v0["sha256"] = "${IPA_SHA256}"
+              v0["downloadURL"] = "https://github.com/reneryi7/BreezeMusic-iOS/releases/download/v${APP_VERSION}/${IPA_NAME}"
+          with open("altstore-source.json", "w", encoding="utf-8") as f:
+              json.dump(data, f, ensure_ascii=False, indent=2)
+              f.write("\n")
+          PY
+
+      - name: Upload Sideload IPA & TrollStore TIPA Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: BreezeMusic-v${{ steps.meta.outputs.app_version }}-iOS-Packages
+          path: |
+            ${{ steps.package.outputs.ipa_name }}
+            ${{ steps.package.outputs.tipa_name }}
+            altstore-source.json
+            SHA256SUMS.txt
+
+      - name: Publish to GitHub Release (on Tag push)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            ${{ steps.package.outputs.ipa_name }}
+            ${{ steps.package.outputs.tipa_name }}
+            altstore-source.json
+            SHA256SUMS.txt

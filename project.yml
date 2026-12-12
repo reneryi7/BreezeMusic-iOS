@@ -1,0 +1,201 @@
+name: BreezeMusic
+options:
+  xcodeVersion: "16.0"
+  bundleIdPrefix: com.concept.music
+  deploymentTarget:
+    iOS: "17.0"
+  createIntermediateGroups: true
+
+settings:
+  base:
+    SWIFT_VERSION: "5.10"
+    SWIFT_STRICT_CONCURRENCY: targeted
+    MARKETING_VERSION: "2.0.0"
+    CURRENT_PROJECT_VERSION: "1"
+    TARGETED_DEVICE_FAMILY: "1,2"
+    ENABLE_BITCODE: NO
+    CLANG_CXX_LANGUAGE_STANDARD: "gnu++20"
+    CLANG_CXX_LIBRARY: "libc++"
+    DEVELOPMENT_TEAM: ""
+    ALWAYS_EMBED_SWIFT_STANDARD_LIBRARIES: NO
+
+packages:
+  BreezeCore:
+    path: Packages/BreezeCore
+  BreezeKugouKit:
+    path: Packages/BreezeKugouKit
+  BreezeRecommendation:
+    path: Packages/BreezeRecommendation
+  BreezeDspCore:
+    path: Packages/BreezeDspCore
+  BreezeAudioEngine:
+    path: Packages/BreezeAudioEngine
+  BreezeDesignSystem:
+    path: Packages/BreezeDesignSystem
+  SFBAudioEngine:
+    url: https://github.com/sbooth/SFBAudioEngine.git
+    from: 0.15.0
+
+targets:
+  BreezeMusic:
+    type: application
+    platform: iOS
+    deploymentTarget: "17.0"
+    sources:
+      - path: App
+        excludes:
+          - "Info.plist"
+          - "*.entitlements"
+          - "Resources/verification/**"
+      - path: App/Resources/verification
+        type: folder
+        buildPhase: resources
+    info:
+      path: App/Info.plist
+    entitlements:
+      path: App/BreezeMusic.entitlements
+    settings:
+      base:
+        PRODUCT_NAME: BreezeMusic
+        PRODUCT_BUNDLE_IDENTIFIER: com.concept.music.ios
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        LD_RUNPATH_SEARCH_PATHS:
+          - "$(inherited)"
+          - "@executable_path/Frameworks"
+    dependencies:
+      - target: BreezeWidgets
+        embed: true
+      - target: BreezeShareExtension
+        embed: true
+      - package: BreezeCore
+      - package: BreezeKugouKit
+      - package: BreezeRecommendation
+      - package: BreezeDspCore
+      - package: BreezeAudioEngine
+      - package: BreezeDesignSystem
+      - package: SFBAudioEngine
+      - sdk: AVFoundation.framework
+      - sdk: AVKit.framework
+      - sdk: AudioToolbox.framework
+      - sdk: Accelerate.framework
+      - sdk: CoreMedia.framework
+      - sdk: CoreVideo.framework
+      - sdk: CoreGraphics.framework
+      - sdk: CoreText.framework
+      - sdk: MediaPlayer.framework
+      - sdk: Metal.framework
+      - sdk: MetalKit.framework
+      - sdk: Photos.framework
+      - sdk: Security.framework
+      - sdk: WebKit.framework
+      - sdk: BackgroundTasks.framework
+      - sdk: ActivityKit.framework
+      - sdk: WidgetKit.framework
+      - sdk: AppIntents.framework
+      - sdk: UniformTypeIdentifiers.framework
+      - sdk: Network.framework
+      - sdk: ImageIO.framework
+      - sdk: LinkPresentation.framework
+      - sdk: libc++.tbd
+      - sdk: libz.tbd
+      - sdk: libsqlite3.tbd
+
+  BreezeWidgets:
+    type: app-extension
+    platform: iOS
+    deploymentTarget: "17.0"
+    sources:
+      - path: Extensions/BreezeWidgets
+        excludes:
+          - "Info.plist"
+          - "*.entitlements"
+    info:
+      path: Extensions/BreezeWidgets/Info.plist
+    entitlements:
+      path: Extensions/BreezeWidgets/BreezeWidgets.entitlements
+    settings:
+      base:
+        PRODUCT_NAME: BreezeWidgets
+        PRODUCT_BUNDLE_IDENTIFIER: com.concept.music.ios.widgets
+        SKIP_INSTALL: YES
+        APPLICATION_EXTENSION_API_ONLY: YES
+        LD_RUNPATH_SEARCH_PATHS:
+          - "$(inherited)"
+          - "@executable_path/Frameworks"
+          - "@executable_path/../../Frameworks"
+    dependencies:
+      - package: BreezeCore
+      - package: BreezeDesignSystem
+      - sdk: WidgetKit.framework
+      - sdk: SwiftUI.framework
+      - sdk: ActivityKit.framework
+      - sdk: AppIntents.framework
+
+  BreezeShareExtension:
+    type: app-extension
+    platform: iOS
+    deploymentTarget: "17.0"
+    sources:
+      - path: Extensions/BreezeShareExtension
+        excludes:
+          - "Info.plist"
+          - "*.entitlements"
+    info:
+      path: Extensions/BreezeShareExtension/Info.plist
+    entitlements:
+      path: Extensions/BreezeShareExtension/BreezeShareExtension.entitlements
+    settings:
+      base:
+        PRODUCT_NAME: BreezeShareExtension
+        PRODUCT_BUNDLE_IDENTIFIER: com.concept.music.ios.share
+        SKIP_INSTALL: YES
+        APPLICATION_EXTENSION_API_ONLY: YES
+        LD_RUNPATH_SEARCH_PATHS:
+          - "$(inherited)"
+          - "@executable_path/Frameworks"
+          - "@executable_path/../../Frameworks"
+    dependencies:
+      - package: BreezeCore
+      - package: BreezeKugouKit
+      - sdk: UIKit.framework
+      - sdk: SwiftUI.framework
+      - sdk: UniformTypeIdentifiers.framework
+
+  BreezeMusicTests:
+    type: bundle.unit-test
+    platform: iOS
+    deploymentTarget: "17.0"
+    sources:
+      - path: Tests/BreezeMusicTests
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.concept.music.ios.tests
+        TEST_HOST: "$(BUILT_PRODUCTS_DIR)/BreezeMusic.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/BreezeMusic"
+        BUNDLE_LOADER: "$(TEST_HOST)"
+    dependencies:
+      - target: BreezeMusic
+      - package: BreezeCore
+      - package: BreezeKugouKit
+      - package: BreezeRecommendation
+      - package: BreezeDspCore
+      - package: BreezeAudioEngine
+      - package: BreezeDesignSystem
+
+schemes:
+  BreezeMusic:
+    build:
+      targets:
+        BreezeMusic: all
+        BreezeMusicTests: [test]
+    run:
+      config: Debug
+    test:
+      config: Debug
+      testTargets:
+        - BreezeMusicTests
+    profile:
+      config: Release
+    analyze:
+      config: Debug
+    archive:
+      config: Release
