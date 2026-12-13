@@ -1333,7 +1333,7 @@ public struct AddToPlaylistSheet: View {
     }
 
     private var containsLocalSongs: Bool {
-        songs.contains(\.isLocalSong)
+        songs.contains(where: \.isLocalSong)
     }
 
     public var body: some View {
