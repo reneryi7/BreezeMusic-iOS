@@ -509,9 +509,9 @@ public struct PlayerStageBindings {
     public var state: PlayerStageState
     public var actions: PlayerStageActions
 
-    public init(state: PlayerStageState, actions: PlayerStageActions = PlayerStageActions()) {
+    public init(state: PlayerStageState, actions: PlayerStageActions? = nil) {
         self.state = state
-        self.actions = actions
+        self.actions = actions ?? PlayerStageActions()
     }
 
     public init(viewModel: any PlayerStageViewModelProtocol) {

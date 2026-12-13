@@ -175,7 +175,7 @@ public final class PlaybackStore: PlayerStageViewModelProtocol {
     @ObservationIgnored private var cachedWidgetPrimaryCoverRelPath: String = ""
 
     // Network path monitor for cellular data-saver quality cap
-    @ObservationIgnored nonisolated(unsafe) private let pathMonitor = NWPathMonitor()
+    @ObservationIgnored private let pathMonitor = NWPathMonitor()
     @ObservationIgnored private let pathMonitorQueue = DispatchQueue(label: "com.concept.music.ios.network.path", qos: .utility)
 
     // Pre-allocated rhythm beat detector state (lock-free, main-actor read)

@@ -135,14 +135,14 @@ public final class SmartClipboardMonitor {
 /// `UIPasteConfigurationSupporting`. Tapping grants one-shot clipboard access with zero system alert.
 public struct BreezePasteControlButton: UIViewRepresentable {
     public var displayMode: UIPasteControl.DisplayMode
-    public var cornerStyle: UIPasteControl.Configuration.CornerStyle
+    public var cornerStyle: UIButton.Configuration.CornerStyle
     public var baseBackgroundColor: UIColor?
     public var baseForegroundColor: UIColor?
     public var onPasteText: @MainActor (String) -> Void
 
     public init(
         displayMode: UIPasteControl.DisplayMode = .iconAndLabel,
-        cornerStyle: UIPasteControl.Configuration.CornerStyle = .capsule,
+        cornerStyle: UIButton.Configuration.CornerStyle = .capsule,
         baseBackgroundColor: UIColor? = nil,
         baseForegroundColor: UIColor? = nil,
         onPasteText: @escaping @MainActor (String) -> Void
@@ -176,7 +176,7 @@ public final class BreezePasteControlHostView: UIView {
 
     init(
         displayMode: UIPasteControl.DisplayMode,
-        cornerStyle: UIPasteControl.Configuration.CornerStyle,
+        cornerStyle: UIButton.Configuration.CornerStyle,
         baseBackgroundColor: UIColor?,
         baseForegroundColor: UIColor?,
         onPasteText: @escaping @MainActor (String) -> Void
@@ -277,8 +277,9 @@ public struct SmartClipboardBannerView: View {
 
     let monitor: SmartClipboardMonitor
 
-    public init(monitor: SmartClipboardMonitor = .shared) {
-        self.monitor = monitor
+    @MainActor
+    public init(monitor: SmartClipboardMonitor? = nil) {
+        self.monitor = monitor ?? .shared
     }
 
     public var body: some View {
