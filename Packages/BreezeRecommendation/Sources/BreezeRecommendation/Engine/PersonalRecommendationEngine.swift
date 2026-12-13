@@ -1325,7 +1325,10 @@ public actor PersonalRecommendationEngine {
             dedupedCandidates = aggregator.build()
         }
 
-        if Task.isCancelled || !(await cloudDataSource.isAccountUnchanged(since: initialAccountToken)) {
+        if Task.isCancelled {
+            return RecommendationBatchResult(mode: mode, cards: [], batchIndex: batchIdx, isAutoRefill: isAutoRefill, generatedAtMs: nowMs)
+        }
+        if !(await cloudDataSource.isAccountUnchanged(since: initialAccountToken)) {
             return RecommendationBatchResult(mode: mode, cards: [], batchIndex: batchIdx, isAutoRefill: isAutoRefill, generatedAtMs: nowMs)
         }
 
@@ -1360,7 +1363,10 @@ public actor PersonalRecommendationEngine {
             return base
         }
 
-        if Task.isCancelled || !(await cloudDataSource.isAccountUnchanged(since: initialAccountToken)) {
+        if Task.isCancelled {
+            return RecommendationBatchResult(mode: mode, cards: [], batchIndex: batchIdx, isAutoRefill: isAutoRefill, generatedAtMs: nowMs)
+        }
+        if !(await cloudDataSource.isAccountUnchanged(since: initialAccountToken)) {
             return RecommendationBatchResult(mode: mode, cards: [], batchIndex: batchIdx, isAutoRefill: isAutoRefill, generatedAtMs: nowMs)
         }
 
@@ -1453,7 +1459,10 @@ public actor PersonalRecommendationEngine {
             let backupSongs = backupCards.map(\.song)
             let backupEnriched: [Song]
             if !backupSongs.isEmpty {
-                if Task.isCancelled || !(await cloudDataSource.isAccountUnchanged(since: initialAccountToken)) {
+                if Task.isCancelled {
+                    return RecommendationBatchResult(mode: mode, cards: [], batchIndex: batchIdx, isAutoRefill: isAutoRefill, generatedAtMs: nowMs)
+                }
+                if !(await cloudDataSource.isAccountUnchanged(since: initialAccountToken)) {
                     return RecommendationBatchResult(mode: mode, cards: [], batchIndex: batchIdx, isAutoRefill: isAutoRefill, generatedAtMs: nowMs)
                 }
                 backupEnriched = await cloudDataSource.enrichSongsPrivilegeLite(backupSongs)

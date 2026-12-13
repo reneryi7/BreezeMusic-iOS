@@ -616,7 +616,7 @@ public final class BreezeAudioPlayerEngine {
 
     /// Lock-free update of the 4-channel procedural ambient synthesizer mounted on the shared `AVAudioEngine`.
     public func updateAmbientParams(_ params: BreezeAmbientParams, keepEngineAliveForStandalone: Bool) {
-        ambientHost.updateParams(params)
+        ambientHost.update(params)
         standaloneAmbientActive = keepEngineAliveForStandalone && params.masterEnabled
         if standaloneAmbientActive {
             Task { @MainActor [weak self] in
@@ -907,7 +907,7 @@ public final class BreezeAudioPlayerEngine {
 
         crossfadeTask = Task { @MainActor [weak self] in
             while !Task.isCancelled {
-                guard let self else { return }
+                guard self != nil else { return }
                 let elapsed = Date().timeIntervalSince(startTime)
                 let progress = min(max(elapsed / totalDur, 0.0), 1.0)
                 // Equal-power raised-cosine crossfade curve
@@ -1067,7 +1067,7 @@ public final class BreezeAudioPlayerEngine {
             navSpectralDuckActive: currentNavSpectralDuckActive
         )
         masteringAudioUnit?.dspBypassed = false
-        masteringAudioUnit?.updateDspParams(mapped)
+        masteringAudioUnit?.update(mapped)
         state.isPureBypass = masteringAudioUnit?.isPureBypass
             ?? AudioEffectParameterMapper.isPureBypass(
                 config: currentEffectConfig,

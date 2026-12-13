@@ -325,8 +325,13 @@ public actor KugouCloudDiskRepository {
                 let durRaw = obj.int64("timelen") ?? obj.int64("duration") ?? kmrAudio?.int64("timelength") ?? 0
                 let durMs = (durRaw > 0 && durRaw <= 10_000) ? durRaw * 1000 : max(0, durRaw)
                 let brRaw = obj.number("bitrate") ?? kmrAudio?.number("bitrate") ?? 0
-                let rawExt = obj.text("ext") ?? obj.text("extname") ?? obj.text("file_ext") ?? kmrAudio?.text("extname")
-                    ?? (rawName.split(separator: ".").last.map(String.init).flatMap { (2 ... 5).contains($0.count) ? $0 : nil } ?? "")
+                let fallbackExtCandidate = rawName.split(separator: ".").last.map(String.init)
+                let fallbackExt = fallbackExtCandidate.flatMap { (2 ... 5).contains($0.count) ? $0 : nil } ?? ""
+                let rawExt = obj.text("ext")
+                    ?? obj.text("extname")
+                    ?? obj.text("file_ext")
+                    ?? kmrAudio?.text("extname")
+                    ?? fallbackExt
 
                 let qualityInfo = Self.parseCloudDiskBitrateAndQuality(brRaw: brRaw, extRaw: rawExt, fileSize: fSize, durationMs: durMs)
                 let cover = KugouSongParser.imageUrl(
@@ -928,6 +933,7 @@ public actor KugouCloudDiskRepository {
         guard !orderedValid.isEmpty else {
             return CloudDeleteBatchResult(errorMessage: "所选云盘曲目缺少有效云端文件 ID")
         }
+        let validItems = orderedValid
 
         return try await sessionManager.authenticated { session in
             let dev = await self.sessionManager.deviceIdentity()
@@ -936,8 +942,8 @@ public actor KugouCloudDiskRepository {
             var failedIds = Set<Int64>()
             var lastErrorMsg: String?
 
-            let chunks = stride(from: 0, to: orderedValid.count, by: effBatch).map {
-                Array(orderedValid[$0 ..< min($0 + effBatch, orderedValid.count)])
+            let chunks = stride(from: 0, to: validItems.count, by: effBatch).map {
+                Array(validItems[$0 ..< min($0 + effBatch, validItems.count)])
             }
             for chunk in chunks {
                 try Task.checkCancellation()

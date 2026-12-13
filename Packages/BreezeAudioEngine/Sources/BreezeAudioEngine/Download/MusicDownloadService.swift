@@ -241,8 +241,9 @@ public actor MusicDownloadService {
         persistTasks()
         emitSnapshot()
 
-        let job = Task { [weak self] in
-            await self?.runDownloadTask(taskId: taskId, initialTask: newTask)
+        let job = Task<Void, Never> { [weak self] in
+            guard let self else { return }
+            await self.runDownloadTask(taskId: taskId, initialTask: newTask)
         }
         activeJobs[taskId] = job
         return .enqueued(taskId: taskId)
