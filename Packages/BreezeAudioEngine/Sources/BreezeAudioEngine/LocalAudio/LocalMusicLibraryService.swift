@@ -102,7 +102,14 @@ public actor LocalMusicLibraryService {
         self.coverDirectoryURL = store.baseDirectory
             .appendingPathComponent(Self.coverSubdirectoryName, isDirectory: true)
         self.krcLyricDecoder = krcLyricDecoder
-        self.loadIndexSync()
+        if let loaded = Self.loadPersistedIndex(from: store) {
+            self.folders = loaded.folders
+            self.lyricFolders = loaded.lyricFolders
+            self.tracks = loaded.tracks
+            self.tracksById = loaded.tracksById
+            self.externalLyricIndex = loaded.externalLyricIndex
+            self.nextAddedOrder = loaded.nextAddedOrder
+        }
     }
 
     // MARK: - Configuration & Observers
@@ -1020,12 +1027,21 @@ public actor LocalMusicLibraryService {
         return current
     }
 
-    private func loadIndexSync() {
+    private struct LoadedIndexState {
+        let folders: [LocalMusicFolder]
+        let lyricFolders: [LocalLyricFolder]
+        let tracks: [LocalAudioTrack]
+        let tracksById: [String: LocalAudioTrack]
+        let externalLyricIndex: [String: String]
+        let nextAddedOrder: Int64
+    }
+
+    private static func loadPersistedIndex(from store: AtomicFileStore) -> LoadedIndexState? {
         guard let payload = store.readCodable(
             PersistedIndexPayload.self,
             fromRelativePath: Self.indexRelativePath
         ) else {
-            return
+            return nil
         }
         let safeTracks = payload.tracks.map { raw -> LocalAudioTrack in
             var t = raw.sanitized()
@@ -1034,13 +1050,15 @@ public actor LocalMusicLibraryService {
             }
             return t
         }
-        folders = payload.folders.map { $0.sanitized() }
-        lyricFolders = payload.lyricFolders.map { $0.sanitized() }
-        tracks = safeTracks
-        tracksById = Dictionary(uniqueKeysWithValues: safeTracks.map { ($0.id, $0) })
-        externalLyricIndex = payload.externalLyricIndex
         let maxOrder = safeTracks.map(\.addedOrder).max() ?? 0
-        nextAddedOrder = max(payload.nextAddedOrder, maxOrder + 1)
+        return LoadedIndexState(
+            folders: payload.folders.map { $0.sanitized() },
+            lyricFolders: payload.lyricFolders.map { $0.sanitized() },
+            tracks: safeTracks,
+            tracksById: Dictionary(uniqueKeysWithValues: safeTracks.map { ($0.id, $0) }),
+            externalLyricIndex: payload.externalLyricIndex,
+            nextAddedOrder: max(payload.nextAddedOrder, maxOrder + 1)
+        )
     }
 
     private func recomputeAndPersist() {

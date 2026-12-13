@@ -13,7 +13,7 @@ public enum BreezeAudioEngineModule: Sendable {
 
     /// Registers the custom real-time safe mastering Audio Unit with AudioToolbox.
     public static func registerMasteringAudioUnit() {
-        BreezeMasteringAUAudioUnit.registerAudioUnitComponent()
+        BreezeMasteringAUAudioUnit.registerComponent()
     }
 
     /// Component description for instantiating BreezeMasteringAUAudioUnit inside AVAudioEngine.

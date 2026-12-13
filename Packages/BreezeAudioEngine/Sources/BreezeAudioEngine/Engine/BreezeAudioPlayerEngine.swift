@@ -188,7 +188,7 @@ public final class BreezeAudioPlayerEngine {
         self.deckA = DeckState(slot: .deckA, streamCache: streamCache)
         self.deckB = DeckState(slot: .deckB, streamCache: streamCache)
         self.ambientHost = BreezeAmbientSynthHost(sampleRate: 48_000.0)
-        BreezeMasteringAUAudioUnit.registerAudioUnitComponent()
+        BreezeMasteringAUAudioUnit.registerComponent()
     }
 
     deinit {

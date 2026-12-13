@@ -709,7 +709,7 @@ public actor StreamDiskCache {
                     return true
                 case .progressiveFile(_, let totalLen, _):
                     let target = min(totalLen, maxBytes)
-                    var cursor = await self.contiguousCachedBytes(key: cacheKey, from: 0, length: target)
+                    var cursor = self.contiguousCachedBytes(key: cacheKey, from: 0, length: target)
                     while cursor < target && !Task.isCancelled {
                         let reqLen = min(Self.defaultChunkBytes, target - cursor)
                         let got = try await reader.ensureRangeAvailable(offset: cursor, length: reqLen)

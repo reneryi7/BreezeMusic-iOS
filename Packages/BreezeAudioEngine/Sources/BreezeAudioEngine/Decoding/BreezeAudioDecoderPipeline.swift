@@ -1,4 +1,4 @@
-import AVFoundation
+@preconcurrency import AVFoundation
 import BreezeCore
 import Foundation
 import SFBAudioEngine

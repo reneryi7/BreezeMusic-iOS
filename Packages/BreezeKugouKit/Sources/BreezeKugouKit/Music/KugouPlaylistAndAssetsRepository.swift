@@ -753,8 +753,12 @@ public actor KugouPlaylistAndAssetsRepository {
             let normalizedLabel = label == "singer" ? "singer" : "song"
             let source = normalizedLabel == "singer" ? 4 : 3
             let pPayload = KugouJSON.object(["clienttime": .int(nowSec), "token": .string(session.token)]).toJSONString()
-            let pLower = (try? KugouSigner.rsaEncryptRaw(pPayload, useStandardKey: false).lowercased())
-                ?? (try KugouSigner.rsaEncryptPKCS1(pPayload, lite: true).lowercased())
+            let pLower: String
+            if let rawEncrypted = try? KugouSigner.rsaEncryptRaw(pPayload, useStandardKey: false) {
+                pLower = rawEncrypted.lowercased()
+            } else {
+                pLower = try KugouSigner.rsaEncryptPKCS1(pPayload, lite: true).lowercased()
+            }
 
             let body: KugouJSON = .object([
                 "userid": .int(Int64(session.userId) ?? 0),
@@ -816,8 +820,12 @@ public actor KugouPlaylistAndAssetsRepository {
             if normalizedLabel == "song" { vMap["m"] = .string(mixSongId) }
 
             let pPayload = KugouJSON.object(["clienttime": .int(nowSec), "token": .string(session.token)]).toJSONString()
-            let pLower = (try? KugouSigner.rsaEncryptRaw(pPayload, useStandardKey: false).lowercased())
-                ?? (try KugouSigner.rsaEncryptPKCS1(pPayload, lite: true).lowercased())
+            let pLower: String
+            if let rawEncrypted = try? KugouSigner.rsaEncryptRaw(pPayload, useStandardKey: false) {
+                pLower = rawEncrypted.lowercased()
+            } else {
+                pLower = try KugouSigner.rsaEncryptPKCS1(pPayload, lite: true).lowercased()
+            }
 
             let resp = try await self.transport.call(
                 path: "/v1/edit_list_items",
