@@ -45,8 +45,8 @@ private struct PersistedPlaybackEnvelope: Codable, Sendable {
 @Observable
 @MainActor
 public final class PlaybackStore: PlayerStageViewModelProtocol {
-    private static let persistenceFileName = "playback_state_v1.json"
-    private static let effectConfigFileName = "audio_effect_config_v1.json"
+    private nonisolated static let persistenceFileName = "playback_state_v1.json"
+    private nonisolated static let effectConfigFileName = "audio_effect_config_v1.json"
     private static let maxRecentQueuesCount = 16
     private static let widgetLyricReloadMinIntervalSec: TimeInterval = 4.0
 
@@ -193,10 +193,10 @@ public final class PlaybackStore: PlayerStageViewModelProtocol {
         localMusicService: LocalMusicLibraryService,
         downloadService: MusicDownloadService,
         permissionCenter: AppPermissionCenter,
-        themeManager: BreezeThemeManager = .shared,
-        pipEngine: PipFloatingLyricEngine = .shared,
-        liveActivityManager: LiveActivityLyricsManager = .shared,
-        localStatsStore: BreezeLocalListenStatsStore = .shared,
+        themeManager: BreezeThemeManager? = nil,
+        pipEngine: PipFloatingLyricEngine? = nil,
+        liveActivityManager: LiveActivityLyricsManager? = nil,
+        localStatsStore: BreezeLocalListenStatsStore? = nil,
         persistenceStore: AtomicFileStore = AtomicFileStore(
             container: .applicationSupport(subdirectory: "BreezeMusic/Playback")
         )
@@ -212,10 +212,10 @@ public final class PlaybackStore: PlayerStageViewModelProtocol {
         self.localMusicService = localMusicService
         self.downloadService = downloadService
         self.permissionCenter = permissionCenter
-        self.themeManager = themeManager
-        self.pipEngine = pipEngine
-        self.liveActivityManager = liveActivityManager
-        self.localStatsStore = localStatsStore
+        self.themeManager = themeManager ?? .shared
+        self.pipEngine = pipEngine ?? .shared
+        self.liveActivityManager = liveActivityManager ?? .shared
+        self.localStatsStore = localStatsStore ?? .shared
         self.persistenceStore = persistenceStore
 
         self.ambientMixerState = ambientAndFocusCoordinator.ambientState
@@ -2087,11 +2087,11 @@ public final class PlaybackStore: PlayerStageViewModelProtocol {
         audioSessionController.onMediaServicesReset = { [weak self] in
             guard let self else { return }
             Task { @MainActor in
-                await self.engine.handleMediaServicesReset()
                 self.audioSessionController.configurePlaybackSession(
                     focusMode: self.playbackPreferences.audioFocusMode,
                     forceResetSession: true
                 )
+                await self.engine.handleMediaServicesReset()
             }
         }
 

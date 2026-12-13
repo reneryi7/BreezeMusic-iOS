@@ -30,9 +30,9 @@ public enum SearchShareImportState: Equatable, Sendable {
 @Observable
 @MainActor
 public final class SearchViewModel {
-    public static let maxHistoryCount: Int = 30
-    public static let defaultPageSize: Int = 40
-    private static let historyFileName = "search_history_v1.json"
+    public nonisolated static let maxHistoryCount: Int = 30
+    public nonisolated static let defaultPageSize: Int = 40
+    private nonisolated static let historyFileName = "search_history_v1.json"
 
     // MARK: - Published Observable State
 

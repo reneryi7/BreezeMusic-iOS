@@ -1999,11 +1999,11 @@ public final class VipCenterViewModel {
 
     public init(
         kugouClient: KugouClient,
-        scheduler: VipBackgroundScheduler = .shared,
+        scheduler: VipBackgroundScheduler? = nil,
         isBackgroundVipEnabled: @escaping () -> Bool = { true }
     ) {
         self.kugouClient = kugouClient
-        self.scheduler = scheduler
+        self.scheduler = scheduler ?? .shared
         self.isBackgroundVipEnabled = isBackgroundVipEnabled
     }
 
@@ -2146,16 +2146,17 @@ public struct VipCenterSheetView: View {
     @State private var viewModel: VipCenterViewModel
     private let onRequestLogin: (() -> Void)?
 
+    @MainActor
     public init(
         kugouClient: KugouClient,
-        scheduler: VipBackgroundScheduler = .shared,
+        scheduler: VipBackgroundScheduler? = nil,
         isBackgroundVipEnabled: @escaping () -> Bool = { true },
         onRequestLogin: (() -> Void)? = nil
     ) {
         _viewModel = State(
             initialValue: VipCenterViewModel(
                 kugouClient: kugouClient,
-                scheduler: scheduler,
+                scheduler: scheduler ?? .shared,
                 isBackgroundVipEnabled: isBackgroundVipEnabled
             )
         )

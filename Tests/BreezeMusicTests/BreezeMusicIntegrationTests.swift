@@ -118,7 +118,7 @@ final class BreezeMusicIntegrationTests: XCTestCase {
             .inspirationPlaylists(tab: .featured, sceneId: ""),
             .radioSquare(channelId: "fm_1"),
             .rankSquare(rankId: 8888),
-            .newSongExpress(language: .mandarin),
+            .newSongExpress(language: .chinese),
             .playlistDetail(validPlaylist),
             .artistDetail(id: "3520", name: "测试歌手"),
             .albumDetail(id: "90001", name: "测试专辑"),
@@ -244,6 +244,7 @@ final class BreezeMusicIntegrationTests: XCTestCase {
         XCTAssertNotNil(container.toastMessage)
 
         // Bidirectional sync between AppPermissionCenter and SettingsViewModel (without recursion)
+        XCTAssertEqual(container.settingsViewModel.permissions, container.permissionCenter.state)
         XCTAssertFalse(container.settingsViewModel.isMusicDownloadEnabled)
         container.settingsViewModel.setPermission(.musicDownloadAndLyricSave, enabled: true)
         XCTAssertTrue(container.permissionCenter.isEnabled(.musicDownloadAndLyricSave))
@@ -252,6 +253,22 @@ final class BreezeMusicIntegrationTests: XCTestCase {
         XCTAssertFalse(container.settingsViewModel.permissions.networkAccessEnabled)
         let containerNetworkAllowed = await container.permissionCenter.networkGate.isNetworkAccessAllowed()
         XCTAssertFalse(containerNetworkAllowed)
+
+        // Restoring core defaults via SettingsViewModel persists through AppPermissionCenter single source
+        container.settingsViewModel.restoreDefaultCorePermissions()
+        XCTAssertTrue(container.permissionCenter.isEnabled(.networkAccess))
+        XCTAssertTrue(container.permissionCenter.isEnabled(.musicDownloadAndLyricSave))
+        XCTAssertEqual(container.settingsViewModel.permissions, container.permissionCenter.state)
+
+        // Fresh container sharing the same sandbox must hydrate aligned permission state on startup
+        let reloadedContainer = BreezeAppContainer(
+            storageBaseDirectory: sandboxDirectory,
+            userDefaults: isolatedDefaults,
+            enableSystemObservers: false
+        )
+        XCTAssertEqual(reloadedContainer.settingsViewModel.permissions, reloadedContainer.permissionCenter.state)
+        XCTAssertTrue(reloadedContainer.settingsViewModel.isMusicDownloadEnabled)
+        XCTAssertTrue(reloadedContainer.permissionCenter.isEnabled(.networkAccess))
 
         // Navigation routing across Compact Tab mode and iPad Dual-Pane mode
         container.selectedTab = .discover

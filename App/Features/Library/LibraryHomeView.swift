@@ -59,14 +59,14 @@ public final class LibraryHomeViewModel {
         kugouClient: KugouClient,
         localMusicService: LocalMusicLibraryService,
         downloadService: MusicDownloadService? = nil,
-        localPlaylistStore: BreezeLocalPlaylistStore = .shared,
-        localStatsStore: BreezeLocalListenStatsStore = .shared
+        localPlaylistStore: BreezeLocalPlaylistStore? = nil,
+        localStatsStore: BreezeLocalListenStatsStore? = nil
     ) {
         self.kugouClient = kugouClient
         self.localMusicService = localMusicService
         self.downloadService = downloadService
-        self.localPlaylistStore = localPlaylistStore
-        self.localStatsStore = localStatsStore
+        self.localPlaylistStore = localPlaylistStore ?? .shared
+        self.localStatsStore = localStatsStore ?? .shared
     }
 
     deinit {

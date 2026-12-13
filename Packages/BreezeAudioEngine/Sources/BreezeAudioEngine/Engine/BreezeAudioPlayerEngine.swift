@@ -221,12 +221,19 @@ public final class BreezeAudioPlayerEngine {
                 with: BreezeMasteringAUAudioUnit.componentDescription,
                 options: []
             )
-            self.masteringAVAudioUnit = avUnit
-            self.masteringAudioUnit = avUnit.auAudioUnit as? BreezeMasteringAUAudioUnit
-            self.masteringAudioUnit?.dspBypassed = false
+            // Guard against concurrent re-entrancy across the `await` boundary
+            if self.masteringAVAudioUnit == nil {
+                self.masteringAVAudioUnit = avUnit
+                self.masteringAudioUnit = avUnit.auAudioUnit as? BreezeMasteringAUAudioUnit
+                self.masteringAudioUnit?.dspBypassed = false
+            }
         }
 
         guard let masteringAVAudioUnit else { return }
+
+        if graphPrepared && abs(safeRate - graphSampleRate) < 1.0 && masteringAVAudioUnit.engine === audioEngine {
+            return
+        }
 
         let wasRunning = audioEngine.isRunning
         if wasRunning {
@@ -242,44 +249,43 @@ public final class BreezeAudioPlayerEngine {
             throw BreezeDecoderError.failedToAllocateBuffer
         }
 
-        if !graphPrepared {
-            audioEngine.attach(deckA.playerNode)
-            audioEngine.attach(deckB.playerNode)
-            audioEngine.attach(deckMixer)
-            audioEngine.attach(timePitchNode)
-            audioEngine.attach(masteringAVAudioUnit)
+        let mainMixer = audioEngine.mainMixerNode
 
-            let ambNode = ambientHost.makeSourceNode(with: graphFormat)
-            self.ambientSourceNode = ambNode
-            audioEngine.attach(ambNode)
-        } else {
-            audioEngine.disconnectNodeOutput(deckMixer)
-            audioEngine.disconnectNodeOutput(timePitchNode)
-            audioEngine.disconnectNodeOutput(masteringAVAudioUnit)
-            if let oldAmb = ambientSourceNode {
-                audioEngine.disconnectNodeOutput(oldAmb)
-                audioEngine.detach(oldAmb)
-            }
-            ambientHost.configureSampleRate(safeRate)
-            let ambNode = ambientHost.makeSourceNode(with: graphFormat)
-            self.ambientSourceNode = ambNode
-            audioEngine.attach(ambNode)
+        attachIfNeeded(deckA.playerNode)
+        attachIfNeeded(deckB.playerNode)
+        attachIfNeeded(deckMixer)
+        attachIfNeeded(timePitchNode)
+        attachIfNeeded(masteringAVAudioUnit)
+
+        // Preserve already-connected deck inputs to `deckMixer` so an active outgoing crossfade deck
+        // is never severed when the incoming deck triggers a downstream sample-rate reconfiguration.
+        safeDisconnectOutput(deckMixer)
+        safeDisconnectOutput(timePitchNode)
+        safeDisconnectOutput(masteringAVAudioUnit)
+
+        if let oldAmb = ambientSourceNode {
+            safeDetach(oldAmb)
+            ambientSourceNode = nil
         }
 
-        audioEngine.connect(deckA.playerNode, to: deckMixer, format: deckA.outputFormat ?? graphFormat)
-        audioEngine.connect(deckB.playerNode, to: deckMixer, format: deckB.outputFormat ?? graphFormat)
+        ambientHost.configureSampleRate(safeRate)
+        let ambNode = ambientHost.makeSourceNode(with: graphFormat)
+        self.ambientSourceNode = ambNode
+        attachIfNeeded(ambNode)
+
+        connectDeckToMixerIfNeeded(deckA, fallbackFormat: graphFormat)
+        connectDeckToMixerIfNeeded(deckB, fallbackFormat: graphFormat)
         audioEngine.connect(deckMixer, to: timePitchNode, format: graphFormat)
         audioEngine.connect(timePitchNode, to: masteringAVAudioUnit, format: graphFormat)
-        audioEngine.connect(masteringAVAudioUnit, to: audioEngine.mainMixerNode, format: graphFormat)
-        if let ambNode = ambientSourceNode {
-            audioEngine.connect(ambNode, to: audioEngine.mainMixerNode, format: graphFormat)
-        }
+        audioEngine.connect(masteringAVAudioUnit, to: mainMixer, format: graphFormat)
+        audioEngine.connect(ambNode, to: mainMixer, format: graphFormat)
 
         graphSampleRate = safeRate
         graphPrepared = true
 
         applyTimePitchSettings()
         pushDspParamsToAudioUnit()
+        refreshPowerOptimizationPolicy()
         updateDeckMixerVolume()
 
         audioEngine.prepare()
@@ -288,16 +294,57 @@ public final class BreezeAudioPlayerEngine {
         }
     }
 
-    /// Rebuilds the audio graph cleanly after `AVAudioSession.mediaServicesWereResetNotification`.
+    /// Rebuilds the audio graph cleanly and idempotently after `AVAudioSession.mediaServicesWereResetNotification`.
     public func handleMediaServicesReset() async {
         stopPlaybackInternal(keepSongMetadata: true)
         audioEngine.stop()
+        if let oldMastering = masteringAVAudioUnit {
+            safeDetach(oldMastering)
+        }
+        if let oldAmb = ambientSourceNode {
+            safeDetach(oldAmb)
+        }
+        safeDisconnectOutput(deckA.playerNode)
+        safeDisconnectOutput(deckB.playerNode)
+        safeDisconnectOutput(deckMixer)
+        safeDisconnectOutput(timePitchNode)
         audioEngine.reset()
         graphPrepared = false
         masteringAVAudioUnit = nil
         masteringAudioUnit = nil
         ambientSourceNode = nil
         try? await prepareAudioGraphIfNeeded(targetSampleRate: graphSampleRate)
+    }
+
+    private func attachIfNeeded(_ node: AVAudioNode) {
+        if node.engine !== audioEngine {
+            audioEngine.attach(node)
+        }
+    }
+
+    private func safeDisconnectOutput(_ node: AVAudioNode) {
+        if node.engine === audioEngine {
+            audioEngine.disconnectNodeOutput(node)
+        }
+    }
+
+    private func safeDetach(_ node: AVAudioNode) {
+        if node.engine === audioEngine {
+            audioEngine.disconnectNodeOutput(node)
+            audioEngine.detach(node)
+        }
+    }
+
+    private func connectDeckToMixerIfNeeded(_ deck: DeckState, fallbackFormat: AVAudioFormat) {
+        attachIfNeeded(deck.playerNode)
+        attachIfNeeded(deckMixer)
+        let isConnectedToMixer = audioEngine
+            .outputConnectionPoints(for: deck.playerNode, outputBus: 0)
+            .contains(where: { $0.node === deckMixer })
+        if !isConnectedToMixer {
+            safeDisconnectOutput(deck.playerNode)
+            audioEngine.connect(deck.playerNode, to: deckMixer, format: deck.outputFormat ?? fallbackFormat)
+        }
     }
 
     // MARK: - Loading, Playback & True Dual-Deck Crossfade
@@ -334,8 +381,12 @@ public final class BreezeAudioPlayerEngine {
                     || targetDeck.outputFormat?.channelCount != decoderFormat.channelCount
                 targetDeck.outputFormat = decoderFormat
                 if needsReconnect {
-                    targetDeck.playerNode.stop()
-                    audioEngine.disconnectNodeOutput(targetDeck.playerNode)
+                    if targetDeck.playerNode.engine === audioEngine {
+                        targetDeck.playerNode.stop()
+                    }
+                    attachIfNeeded(targetDeck.playerNode)
+                    attachIfNeeded(deckMixer)
+                    safeDisconnectOutput(targetDeck.playerNode)
                     audioEngine.connect(targetDeck.playerNode, to: deckMixer, format: decoderFormat)
                 }
             }
@@ -361,7 +412,9 @@ public final class BreezeAudioPlayerEngine {
             targetDeck.inFlightBuffers = 0
             targetDeck.feedTask?.cancel()
             targetDeck.feedTask = nil
-            targetDeck.playerNode.stop()
+            if targetDeck.playerNode.engine === audioEngine {
+                targetDeck.playerNode.stop()
+            }
 
             if !shouldCrossfade {
                 crossfadeTask?.cancel()
@@ -390,7 +443,9 @@ public final class BreezeAudioPlayerEngine {
             if shouldCrossfade, let previousDeck {
                 activeSlot = targetDeck.slot
                 try ensureEngineRunning()
-                targetDeck.playerNode.play()
+                if targetDeck.playerNode.engine === audioEngine {
+                    targetDeck.playerNode.play()
+                }
                 startCrossfadeEnvelope(
                     outgoing: previousDeck,
                     incoming: targetDeck,
@@ -403,12 +458,16 @@ public final class BreezeAudioPlayerEngine {
                     if state.climaxModeEnabled {
                         climaxFadeVolumeScale = 0.05
                         updateDeckMixerVolume()
-                        targetDeck.playerNode.play()
+                        if targetDeck.playerNode.engine === audioEngine {
+                            targetDeck.playerNode.play()
+                        }
                         startClimaxFadeIn()
                     } else {
                         climaxFadeVolumeScale = 1.0
                         updateDeckMixerVolume()
-                        targetDeck.playerNode.play()
+                        if targetDeck.playerNode.engine === audioEngine {
+                            targetDeck.playerNode.play()
+                        }
                     }
                 }
             }
@@ -453,7 +512,9 @@ public final class BreezeAudioPlayerEngine {
     }
 
     public func play() {
-        guard activeDeck.song != nil else { return }
+        guard activeDeck.song != nil,
+              graphPrepared,
+              activeDeck.playerNode.engine === audioEngine else { return }
         do {
             try ensureEngineRunning()
             if !activeDeck.playerNode.isPlaying {
@@ -475,10 +536,10 @@ public final class BreezeAudioPlayerEngine {
     }
 
     public func pause() {
-        if activeDeck.playerNode.isPlaying {
+        if activeDeck.playerNode.engine === audioEngine && activeDeck.playerNode.isPlaying {
             activeDeck.playerNode.pause()
         }
-        if standbyDeck.playerNode.isPlaying {
+        if standbyDeck.playerNode.engine === audioEngine && standbyDeck.playerNode.isPlaying {
             standbyDeck.playerNode.pause()
         }
         state.isPlaying = false
@@ -508,18 +569,21 @@ public final class BreezeAudioPlayerEngine {
         deck.generation &+= 1
         deck.feedTask?.cancel()
         deck.feedTask = nil
-        deck.playerNode.stop()
+        if deck.playerNode.engine === audioEngine {
+            deck.playerNode.stop()
+        }
         deck.inFlightBuffers = 0
         deck.reachedEOF = false
         masteringAudioUnit?.resetDspState()
 
         do {
+            try await prepareAudioGraphIfNeeded(targetSampleRate: info.sampleRate)
             let soughtFrame = try await deck.pipeline.seek(toSeconds: Double(clampedMs) / 1000.0)
             deck.anchorFramePosition = max(0, soughtFrame)
             try await primeDeckBuffers(deck, count: Self.targetInFlightBuffers)
             state.positionMs = clampedMs
             state.bufferedPositionMs = await deck.pipeline.bufferedDurationMs()
-            if wasPlaying {
+            if wasPlaying && deck.playerNode.engine === audioEngine {
                 try ensureEngineRunning()
                 deck.playerNode.play()
             }
@@ -812,6 +876,7 @@ public final class BreezeAudioPlayerEngine {
     }
 
     private func scheduleChunk(_ buffer: AVAudioPCMBuffer, on deck: DeckState, generation: UInt64) {
+        guard deck.playerNode.engine === audioEngine else { return }
         deck.inFlightBuffers += 1
         deck.playerNode.scheduleBuffer(buffer, completionCallbackType: .dataPlayedBack) { [weak self] _ in
             Task { @MainActor [weak self] in
@@ -1007,7 +1072,9 @@ public final class BreezeAudioPlayerEngine {
         deck.generation &+= 1
         deck.feedTask?.cancel()
         deck.feedTask = nil
-        deck.playerNode.stop()
+        if deck.playerNode.engine === audioEngine {
+            deck.playerNode.stop()
+        }
         deck.playerNode.volume = 1.0
         deck.inFlightBuffers = 0
         deck.reachedEOF = false
@@ -1027,9 +1094,25 @@ public final class BreezeAudioPlayerEngine {
         dA.generation &+= 1
         dB.generation &+= 1
         dA.feedTask?.cancel()
+        dA.feedTask = nil
         dB.feedTask?.cancel()
-        dA.playerNode.stop()
-        dB.playerNode.stop()
+        dB.feedTask = nil
+        if dA.playerNode.engine === audioEngine {
+            dA.playerNode.stop()
+        }
+        if dB.playerNode.engine === audioEngine {
+            dB.playerNode.stop()
+        }
+        dA.playerNode.volume = 1.0
+        dB.playerNode.volume = 1.0
+        dA.inFlightBuffers = 0
+        dB.inFlightBuffers = 0
+        dA.reachedEOF = false
+        dB.reachedEOF = false
+        dA.song = nil
+        dB.song = nil
+        dA.formatInfo = nil
+        dB.formatInfo = nil
 
         Task {
             await dA.pipeline.close()
@@ -1038,12 +1121,12 @@ public final class BreezeAudioPlayerEngine {
 
         state.isPlaying = false
         state.isBuffering = false
-        state.positionMs = 0
+        state.formatInfo = nil
+        state.bufferedPositionMs = 0
         if !keepSongMetadata {
+            state.positionMs = 0
             state.currentSong = nil
-            state.formatInfo = nil
             state.durationMs = 0
-            state.bufferedPositionMs = 0
         }
         pauseEngineIfIdle()
         emitState()

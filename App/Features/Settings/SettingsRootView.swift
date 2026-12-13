@@ -69,14 +69,14 @@ public struct SettingsRecommendationBinding: Sendable {
     public var quickSkipCount: Int
     public var isSyncingCloud: Bool
 
-    public var onUpdateMode: (@MainActor (RecommendationMode) -> Void)?
-    public var onToggleAutoRefill: (@MainActor (Bool) -> Void)?
-    public var onUpdateSongLangWeight: (@MainActor (SongLangTag, PreferenceIntensity) -> String?)?
-    public var onToggleStyleTag: (@MainActor (StylePrefTag) -> Void)?
-    public var onRemoveBlacklistedSong: (@MainActor (BlacklistEntry) -> Void)?
-    public var onRemoveBlacklistedSinger: (@MainActor (BlacklistEntry) -> Void)?
-    public var onResetTasteProfile: (@MainActor () -> Void)?
-    public var onRefreshFromCloud: (@MainActor () async -> Void)?
+    public var onUpdateMode: (@MainActor @Sendable (RecommendationMode) -> Void)?
+    public var onToggleAutoRefill: (@MainActor @Sendable (Bool) -> Void)?
+    public var onUpdateSongLangWeight: (@MainActor @Sendable (SongLangTag, PreferenceIntensity) -> String?)?
+    public var onToggleStyleTag: (@MainActor @Sendable (StylePrefTag) -> Void)?
+    public var onRemoveBlacklistedSong: (@MainActor @Sendable (BlacklistEntry) -> Void)?
+    public var onRemoveBlacklistedSinger: (@MainActor @Sendable (BlacklistEntry) -> Void)?
+    public var onResetTasteProfile: (@MainActor @Sendable () -> Void)?
+    public var onRefreshFromCloud: (@MainActor @Sendable () async -> Void)?
 
     public init(
         preference: RecommendationPreference = RecommendationPreference(),
@@ -85,14 +85,14 @@ public struct SettingsRecommendationBinding: Sendable {
         positiveEventCount: Int = 0,
         quickSkipCount: Int = 0,
         isSyncingCloud: Bool = false,
-        onUpdateMode: (@MainActor (RecommendationMode) -> Void)? = nil,
-        onToggleAutoRefill: (@MainActor (Bool) -> Void)? = nil,
-        onUpdateSongLangWeight: (@MainActor (SongLangTag, PreferenceIntensity) -> String?)? = nil,
-        onToggleStyleTag: (@MainActor (StylePrefTag) -> Void)? = nil,
-        onRemoveBlacklistedSong: (@MainActor (BlacklistEntry) -> Void)? = nil,
-        onRemoveBlacklistedSinger: (@MainActor (BlacklistEntry) -> Void)? = nil,
-        onResetTasteProfile: (@MainActor () -> Void)? = nil,
-        onRefreshFromCloud: (@MainActor () async -> Void)? = nil
+        onUpdateMode: (@MainActor @Sendable (RecommendationMode) -> Void)? = nil,
+        onToggleAutoRefill: (@MainActor @Sendable (Bool) -> Void)? = nil,
+        onUpdateSongLangWeight: (@MainActor @Sendable (SongLangTag, PreferenceIntensity) -> String?)? = nil,
+        onToggleStyleTag: (@MainActor @Sendable (StylePrefTag) -> Void)? = nil,
+        onRemoveBlacklistedSong: (@MainActor @Sendable (BlacklistEntry) -> Void)? = nil,
+        onRemoveBlacklistedSinger: (@MainActor @Sendable (BlacklistEntry) -> Void)? = nil,
+        onResetTasteProfile: (@MainActor @Sendable () -> Void)? = nil,
+        onRefreshFromCloud: (@MainActor @Sendable () async -> Void)? = nil
     ) {
         self.preference = preference
         self.tasteSummaryText = tasteSummaryText
@@ -119,10 +119,10 @@ public struct SettingsRecommendationBinding: Sendable {
 @Observable
 @MainActor
 public final class SettingsViewModel {
-    private static let permissionsFileName = "app_permissions_v1.json"
-    private static let lyricPrefsFileName = "lyric_display_prefs_v1.json"
-    private static let playbackPrefsFileName = "playback_settings_v1.json"
-    private static let localRecommendationPrefFileName = "recommendation_pref_fallback_v1.json"
+    private nonisolated static let permissionsFileName = "app_permissions_v1.json"
+    private nonisolated static let lyricPrefsFileName = "lyric_display_prefs_v1.json"
+    private nonisolated static let playbackPrefsFileName = "playback_settings_v1.json"
+    private nonisolated static let localRecommendationPrefFileName = "recommendation_pref_fallback_v1.json"
 
     // MARK: - Core Observable States
 
@@ -177,10 +177,10 @@ public final class SettingsViewModel {
     @ObservationIgnored nonisolated(unsafe) private var toastDismissTask: Task<Void, Never>?
 
     public init(
-        themeManager: BreezeThemeManager = .shared,
-        pipEngine: PipFloatingLyricEngine = .shared,
-        liveActivityManager: LiveActivityLyricsManager = .shared,
-        vipScheduler: VipBackgroundScheduler = .shared,
+        themeManager: BreezeThemeManager? = nil,
+        pipEngine: PipFloatingLyricEngine? = nil,
+        liveActivityManager: LiveActivityLyricsManager? = nil,
+        vipScheduler: VipBackgroundScheduler? = nil,
         carInterconnectViewModel: CarInterconnectViewModel? = nil,
         streamDiskCache: StreamDiskCache? = nil,
         downloadService: MusicDownloadService? = nil,
@@ -190,10 +190,10 @@ public final class SettingsViewModel {
             container: .applicationSupport(subdirectory: "BreezeMusic/Settings")
         )
     ) {
-        self.themeManager = themeManager
-        self.pipEngine = pipEngine
-        self.liveActivityManager = liveActivityManager
-        self.vipScheduler = vipScheduler
+        self.themeManager = themeManager ?? .shared
+        self.pipEngine = pipEngine ?? .shared
+        self.liveActivityManager = liveActivityManager ?? .shared
+        self.vipScheduler = vipScheduler ?? .shared
         self.carInterconnectViewModel = carInterconnectViewModel
             ?? CarInterconnectViewModel(coordinator: CarSessionAudioCoordinator())
         self.streamDiskCache = streamDiskCache
@@ -265,8 +265,11 @@ public final class SettingsViewModel {
     public func setPermission(_ type: AppPermissionType, enabled: Bool) {
         let updated = permissions.withPermission(type, enabled: enabled)
         permissions = updated
-        persistPermissions(updated)
-        onPermissionsChanged?(updated)
+        if let onPermissionsChanged {
+            onPermissionsChanged(updated)
+        } else {
+            persistPermissions(updated)
+        }
 
         switch type {
         case .musicDownloadAndLyricSave:
@@ -309,8 +312,11 @@ public final class SettingsViewModel {
     public func restoreDefaultCorePermissions() {
         let restored = permissions.restoringDefaultCorePermissions()
         permissions = restored
-        persistPermissions(restored)
-        onPermissionsChanged?(restored)
+        if let onPermissionsChanged {
+            onPermissionsChanged(restored)
+        } else {
+            persistPermissions(restored)
+        }
         showToast("已恢复 7 项核心能力默认开启（保留下载开关状态）")
     }
 

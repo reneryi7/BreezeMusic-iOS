@@ -47,6 +47,7 @@ targets:
           - "Info.plist"
           - "*.entitlements"
           - "Resources/verification/**"
+      - path: Extensions/BreezeWidgets/BreezeInteractivePlaybackIntents.swift
       - path: App/Resources/verification
         type: folder
         buildPhase: resources
@@ -82,6 +83,7 @@ targets:
       - sdk: CoreVideo.framework
       - sdk: CoreGraphics.framework
       - sdk: CoreText.framework
+      - sdk: DataDetection.framework
       - sdk: MediaPlayer.framework
       - sdk: Metal.framework
       - sdk: MetalKit.framework

@@ -457,7 +457,8 @@ private final class PipLyricFrameRenderer: @unchecked Sendable {
         )
         guard sbStatus == noErr, let buffer = sampleBuffer else { return nil }
 
-        if let attachments = CMSampleBufferGetSampleAttachmentsArray(buffer, createIfNecessary: true) {
+        if let attachments = CMSampleBufferGetSampleAttachmentsArray(buffer, createIfNecessary: true),
+           CFArrayGetCount(attachments) > 0 {
             let dict = unsafeBitCast(CFArrayGetValueAtIndex(attachments, 0), to: CFMutableDictionary.self)
             CFDictionarySetValue(
                 dict,
@@ -1219,8 +1220,9 @@ extension PipFloatingLyricEngine: AVPictureInPictureSampleBufferPlaybackDelegate
 public struct PipLyricHostView: UIViewRepresentable {
     private let engine: PipFloatingLyricEngine
 
-    public init(engine: PipFloatingLyricEngine = .shared) {
-        self.engine = engine
+    @MainActor
+    public init(engine: PipFloatingLyricEngine? = nil) {
+        self.engine = engine ?? .shared
     }
 
     public func makeUIView(context: Context) -> PipLyricDisplayHostUIView {

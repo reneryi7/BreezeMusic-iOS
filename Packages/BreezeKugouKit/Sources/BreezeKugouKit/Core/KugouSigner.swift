@@ -557,6 +557,7 @@ public enum KugouSigner: Sendable {
             if let key = SecKeyCreateWithData(candidate as CFData, attributes as CFDictionary, &error) {
                 return key
             }
+            _ = error?.takeRetainedValue()
         }
         throw KugouCryptoError.invalidPublicKey
     }

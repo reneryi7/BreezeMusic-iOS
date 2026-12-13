@@ -24,7 +24,7 @@ public struct BreezeRootShellView: View {
         BreezeRootShellContentView(container: container)
             .background(alignment: .bottomLeading) {
                 // Keep AVSampleBufferDisplayLayer mounted in the window hierarchy for instant PiP startup
-                PipLyricHostView(engine: .shared)
+                PipLyricHostView(engine: PipFloatingLyricEngine.shared)
                     .frame(width: 1, height: 1)
                     .opacity(0.001)
                     .allowsHitTesting(false)
@@ -218,7 +218,7 @@ private struct BreezeRootShellContentView: View {
 
             // Top overlay: Zero-prompt Smart Clipboard UIPasteControl banner + transient Toast pill
             VStack(spacing: 8) {
-                SmartClipboardBannerView(monitor: .shared)
+                SmartClipboardBannerView(monitor: SmartClipboardMonitor.shared)
 
                 if let toast = container.toastMessage, !toast.isEmpty {
                     BreezeToastBannerView(message: toast)
@@ -730,7 +730,7 @@ private struct BreezeRootShellContentView: View {
         case .vipCenter:
             VipCenterSheetView(
                 kugouClient: container.kugouClient,
-                scheduler: .shared,
+                scheduler: VipBackgroundScheduler.shared,
                 isBackgroundVipEnabled: {
                     container.permissionCenter.isEnabled(.backgroundPlaybackAndVip)
                 },
@@ -1268,58 +1268,62 @@ private struct BreezeToastBannerView: View {
 /// - `⌘L`: Expand / Collapse Full-Screen Now Playing
 /// - `⌘K`: Audio Recognition
 public struct BreezeKeyboardCommands: Commands {
-    public let container: BreezeAppContainer
+    public let container: BreezeAppContainer?
 
-    public init(container: BreezeAppContainer) {
+    public init(container: BreezeAppContainer?) {
         self.container = container
     }
 
     public var body: some Commands {
         CommandMenu("播放控制") {
-            Button("播放 / 暂停") {
-                container.playbackStore.togglePlayPause()
-            }
-            .keyboardShortcut(.space, modifiers: [])
-            .disabled(container.playbackStore.currentSong == nil)
+            if let container {
+                Button("播放 / 暂停") {
+                    container.playbackStore.togglePlayPause()
+                }
+                .keyboardShortcut(.space, modifiers: [])
+                .disabled(container.playbackStore.currentSong == nil)
 
-            Button("下一首") {
-                container.playbackStore.playNext(isManualSkip: true)
-            }
-            .keyboardShortcut(.rightArrow, modifiers: .command)
-            .disabled(container.playbackStore.queue.isEmpty)
+                Button("下一首") {
+                    container.playbackStore.playNext(isManualSkip: true)
+                }
+                .keyboardShortcut(.rightArrow, modifiers: .command)
+                .disabled(container.playbackStore.queue.isEmpty)
 
-            Button("上一首") {
-                container.playbackStore.playPrevious()
-            }
-            .keyboardShortcut(.leftArrow, modifiers: .command)
-            .disabled(container.playbackStore.queue.isEmpty)
+                Button("上一首") {
+                    container.playbackStore.playPrevious()
+                }
+                .keyboardShortcut(.leftArrow, modifiers: .command)
+                .disabled(container.playbackStore.queue.isEmpty)
 
-            Divider()
+                Divider()
 
-            Button(container.isNowPlayingPresented ? "收起全屏播放页" : "展开全屏播放页") {
-                container.toggleNowPlaying()
+                Button(container.isNowPlayingPresented ? "收起全屏播放页" : "展开全屏播放页") {
+                    container.toggleNowPlaying()
+                }
+                .keyboardShortcut("l", modifiers: .command)
+                .disabled(container.playbackStore.currentSong == nil && !container.isNowPlayingPresented)
             }
-            .keyboardShortcut("l", modifiers: .command)
-            .disabled(container.playbackStore.currentSong == nil && !container.isNowPlayingPresented)
         }
 
         CommandMenu("导航与工具") {
-            Button("搜索曲库") {
-                container.navigate(to: .search)
-            }
-            .keyboardShortcut("f", modifiers: .command)
+            if let container {
+                Button("搜索曲库") {
+                    container.navigate(to: .search)
+                }
+                .keyboardShortcut("f", modifiers: .command)
 
-            Button("听歌识曲") {
-                container.openAudioRecognize(autoStart: true)
-            }
-            .keyboardShortcut("k", modifiers: .command)
+                Button("听歌识曲") {
+                    container.openAudioRecognize(autoStart: true)
+                }
+                .keyboardShortcut("k", modifiers: .command)
 
-            Divider()
+                Divider()
 
-            Button("设置中心") {
-                container.navigate(to: .settings(initialCategory: nil))
+                Button("设置中心") {
+                    container.navigate(to: .settings(initialCategory: nil))
+                }
+                .keyboardShortcut(",", modifiers: .command)
             }
-            .keyboardShortcut(",", modifiers: .command)
         }
     }
 }

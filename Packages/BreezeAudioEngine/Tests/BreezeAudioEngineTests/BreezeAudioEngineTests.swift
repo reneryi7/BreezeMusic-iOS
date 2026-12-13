@@ -1,3 +1,4 @@
+import Foundation
 import XCTest
 @testable import BreezeAudioEngine
 
@@ -15,5 +16,21 @@ final class BreezeAudioEngineTests: XCTestCase {
 
         audioUnit.dspBypassed = false
         XCTAssertFalse(audioUnit.dspBypassed)
+    }
+
+    @MainActor
+    func testUnpreparedPlayerEngineTransportControlsAreSafeNoOps() {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("BreezeEngineGuardTest_\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let engine = BreezeAudioPlayerEngine(streamCache: StreamDiskCache(cacheDirectory: tempDir))
+        engine.play()
+        engine.pause()
+        engine.stop()
+        engine.play()
+        XCTAssertFalse(engine.state.isPlaying)
+        XCTAssertNil(engine.state.currentSong)
+        XCTAssertNil(engine.state.formatInfo)
     }
 }

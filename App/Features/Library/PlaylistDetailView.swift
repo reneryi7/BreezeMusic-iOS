@@ -37,12 +37,12 @@ public final class PlaylistDetailViewModel {
     public init(
         playlist: Playlist,
         kugouClient: KugouClient,
-        localPlaylistStore: BreezeLocalPlaylistStore = .shared,
+        localPlaylistStore: BreezeLocalPlaylistStore? = nil,
         downloadService: MusicDownloadService? = nil
     ) {
         self.playlist = playlist
         self.kugouClient = kugouClient
-        self.localPlaylistStore = localPlaylistStore
+        self.localPlaylistStore = localPlaylistStore ?? .shared
         self.downloadService = downloadService
     }
 
@@ -124,10 +124,11 @@ public final class PlaylistDetailViewModel {
             let result = try await kugouClient.playlistsAndAssets.fetchPlaylistSongsDetailed(
                 playlist: playlist,
                 onProgress: { [weak self] partialSongs in
+                    let viewModel = self
                     await MainActor.run {
-                        guard let self else { return }
-                        self.cloudSongs = partialSongs
-                        self.rebuildMergedSongs()
+                        guard let viewModel else { return }
+                        viewModel.cloudSongs = partialSongs
+                        viewModel.rebuildMergedSongs()
                     }
                 }
             )

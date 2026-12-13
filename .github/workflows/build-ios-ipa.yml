@@ -19,11 +19,16 @@ jobs:
       - name: Checkout Repository
         uses: actions/checkout@v4
 
-      - name: Select Xcode 26+ & Install Build Tools (XcodeGen, ldid)
+      - name: Select Xcode 26+ & Install Build Tools (XcodeGen, ldid-procursus)
         run: |
           ls -d /Applications/Xcode*.app || true
           xcodebuild -version
-          brew install xcodegen ldid
+          if brew list --formula ldid >/dev/null 2>&1; then
+            brew unlink ldid
+          fi
+          brew install xcodegen ldid-procursus
+          which ldid
+          ldid 2>&1 | sed -n '1,5p' || true
 
       - name: Extract App Version Metadata
         id: meta
@@ -159,53 +164,116 @@ jobs:
         run: |
           set -euo pipefail
           APP_VERSION="${{ steps.meta.outputs.app_version }}"
-          APP_PATH=$(find build/DerivedData -type d -name "BreezeMusic.app" | head -n 1)
+          APP_PATH=""
+          if [ -d "build/DerivedData/Build/Products/Release-iphoneos/BreezeMusic.app" ]; then
+            APP_PATH="build/DerivedData/Build/Products/Release-iphoneos/BreezeMusic.app"
+          else
+            while IFS= read -r -d '' candidate; do
+              if [ -z "${APP_PATH}" ]; then
+                APP_PATH="${candidate}"
+              fi
+            done < <(find build/DerivedData -type d -name "BreezeMusic.app" -print0)
+          fi
           if [ -z "${APP_PATH}" ]; then
             echo "Error: BreezeMusic.app not found in DerivedData" >&2
             exit 1
           fi
           echo "Found built .app at: ${APP_PATH}"
 
+          # Ensure copied XCFrameworks / bundles are user-writable and strip stale upstream _CodeSignature directories
+          chmod -R u+w "${APP_PATH}"
+          find "${APP_PATH}" -depth -type d -name "_CodeSignature" -exec rm -rf {} +
+
           # Verify verification/ WebAssembly sandbox resources are bundled
           mkdir -p "${APP_PATH}/verification"
-          cp -R App/Resources/verification/* "${APP_PATH}/verification/"
+          cp -Rf App/Resources/verification/* "${APP_PATH}/verification/"
+
+          sign_embedded_frameworks() {
+            local fw_dir="$1"
+            if [ ! -d "${fw_dir}" ]; then
+              return 0
+            fi
+            while IFS= read -r -d '' item; do
+              if [ -d "${item}" ]; then
+                local fw_exec=""
+                if [ -f "${item}/Info.plist" ]; then
+                  fw_exec=$(/usr/libexec/PlistBuddy -c "Print :CFBundleExecutable" "${item}/Info.plist" 2>/dev/null || true)
+                fi
+                if [ -z "${fw_exec}" ]; then
+                  fw_exec=$(basename "${item}" .framework)
+                fi
+                local fw_bin="${item}/${fw_exec}"
+                if [ -L "${fw_bin}" ]; then
+                  fw_bin=$(python3 -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "${fw_bin}")
+                fi
+                if [ -f "${fw_bin}" ]; then
+                  local file_desc=""
+                  file_desc=$(file -b "${fw_bin}" || true)
+                  if [[ "${file_desc}" == *"Mach-O"* ]]; then
+                    echo "Pseudo-signing framework binary: ${fw_bin}"
+                    ldid -S "${fw_bin}"
+                  fi
+                fi
+              elif [ -f "${item}" ] && [ ! -L "${item}" ]; then
+                local file_desc=""
+                file_desc=$(file -b "${item}" || true)
+                if [[ "${file_desc}" == *"Mach-O"* ]]; then
+                  echo "Pseudo-signing dylib: ${item}"
+                  ldid -S "${item}"
+                fi
+              fi
+            done < <(find "${fw_dir}" -depth \( -name "*.dylib" -o -name "*.framework" \) -print0)
+          }
 
           # Inside-out pseudo-signing: Frameworks -> App Extensions (.appex) -> Main App
-          if [ -d "${APP_PATH}/Frameworks" ]; then
-            find "${APP_PATH}/Frameworks" -maxdepth 2 \( -name "*.dylib" -o -name "*.framework" \) | while read -r item; do
-              if [ -d "${item}" ]; then
-                FW_NAME=$(basename "${item}" .framework)
-                if [ -f "${item}/${FW_NAME}" ]; then
-                  ldid -S "${item}/${FW_NAME}"
-                fi
-              elif [ -f "${item}" ]; then
-                ldid -S "${item}"
-              fi
-            done
-          fi
+          sign_embedded_frameworks "${APP_PATH}/Frameworks"
 
-          if [ -d "${APP_PATH}/PlugIns/BreezeWidgets.appex" ]; then
-            WIDGET_EXEC=$(/usr/libexec/PlistBuddy -c "Print :CFBundleExecutable" "${APP_PATH}/PlugIns/BreezeWidgets.appex/Info.plist")
-            ldid -SExtensions/BreezeWidgets/BreezeWidgets.entitlements "${APP_PATH}/PlugIns/BreezeWidgets.appex/${WIDGET_EXEC}"
+          if [ ! -d "${APP_PATH}/PlugIns/BreezeWidgets.appex" ]; then
+            echo "Error: BreezeWidgets.appex not embedded in ${APP_PATH}/PlugIns" >&2
+            exit 1
           fi
+          sign_embedded_frameworks "${APP_PATH}/PlugIns/BreezeWidgets.appex/Frameworks"
+          WIDGET_EXEC=$(/usr/libexec/PlistBuddy -c "Print :CFBundleExecutable" "${APP_PATH}/PlugIns/BreezeWidgets.appex/Info.plist")
+          ldid -SExtensions/BreezeWidgets/BreezeWidgets.entitlements "${APP_PATH}/PlugIns/BreezeWidgets.appex/${WIDGET_EXEC}"
 
-          if [ -d "${APP_PATH}/PlugIns/BreezeShareExtension.appex" ]; then
-            SHARE_EXEC=$(/usr/libexec/PlistBuddy -c "Print :CFBundleExecutable" "${APP_PATH}/PlugIns/BreezeShareExtension.appex/Info.plist")
-            ldid -SExtensions/BreezeShareExtension/BreezeShareExtension.entitlements "${APP_PATH}/PlugIns/BreezeShareExtension.appex/${SHARE_EXEC}"
+          if [ ! -d "${APP_PATH}/PlugIns/BreezeShareExtension.appex" ]; then
+            echo "Error: BreezeShareExtension.appex not embedded in ${APP_PATH}/PlugIns" >&2
+            exit 1
           fi
+          sign_embedded_frameworks "${APP_PATH}/PlugIns/BreezeShareExtension.appex/Frameworks"
+          SHARE_EXEC=$(/usr/libexec/PlistBuddy -c "Print :CFBundleExecutable" "${APP_PATH}/PlugIns/BreezeShareExtension.appex/Info.plist")
+          ldid -SExtensions/BreezeShareExtension/BreezeShareExtension.entitlements "${APP_PATH}/PlugIns/BreezeShareExtension.appex/${SHARE_EXEC}"
 
           MAIN_EXEC=$(/usr/libexec/PlistBuddy -c "Print :CFBundleExecutable" "${APP_PATH}/Info.plist")
           ldid -SApp/BreezeMusic.entitlements "${APP_PATH}/${MAIN_EXEC}"
 
+          verify_entitlements() {
+            local label="$1"
+            local bin_path="$2"
+            local ents=""
+            ents=$(ldid -e "${bin_path}")
+            if [ -z "${ents}" ] || [[ "${ents}" != *"<plist"* ]]; then
+              echo "Error: Embedded entitlements missing or invalid for ${label} (${bin_path})" >&2
+              exit 1
+            fi
+            echo "--- ${label} ---"
+            printf '%s\n' "${ents}" | sed -n '1,20p'
+          }
+
+          echo "=== Verified embedded entitlements (Main App & Extensions) ==="
+          verify_entitlements "BreezeMusic" "${APP_PATH}/${MAIN_EXEC}"
+          verify_entitlements "BreezeWidgets.appex" "${APP_PATH}/PlugIns/BreezeWidgets.appex/${WIDGET_EXEC}"
+          verify_entitlements "BreezeShareExtension.appex" "${APP_PATH}/PlugIns/BreezeShareExtension.appex/${SHARE_EXEC}"
+
           rm -rf build_ipa
           mkdir -p build_ipa/Payload
-          cp -R "${APP_PATH}" build_ipa/Payload/BreezeMusic.app
+          cp -a "${APP_PATH}" build_ipa/Payload/BreezeMusic.app
 
           IPA_NAME="BreezeMusic-v${APP_VERSION}-iOS-sideload.ipa"
           TIPA_NAME="BreezeMusic-v${APP_VERSION}-iOS-TrollStore.tipa"
           (
             cd build_ipa
-            zip -r9 "../${IPA_NAME}" Payload
+            zip -ry9 "../${IPA_NAME}" Payload
           )
           cp "${IPA_NAME}" "${TIPA_NAME}"
 
@@ -223,24 +291,25 @@ jobs:
 
       - name: Update altstore-source.json with Real Size, SHA-256 & Timestamp
         run: |
-          IPA_NAME="${{ steps.package.outputs.ipa_name }}"
-          APP_VERSION="${{ steps.meta.outputs.app_version }}"
-          BUILD_NUMBER="${{ steps.meta.outputs.build_number }}"
-          IPA_SHA256="${{ steps.package.outputs.ipa_sha256 }}"
-          IPA_SIZE=$(stat -f%z "${IPA_NAME}")
-          NOW_ISO=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
-          python3 - <<PY
-          import json
+          set -euo pipefail
+          export IPA_NAME="${{ steps.package.outputs.ipa_name }}"
+          export APP_VERSION="${{ steps.meta.outputs.app_version }}"
+          export BUILD_NUMBER="${{ steps.meta.outputs.build_number }}"
+          export IPA_SHA256="${{ steps.package.outputs.ipa_sha256 }}"
+          export IPA_SIZE=$(stat -f%z "${IPA_NAME}")
+          export NOW_ISO=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
+          python3 - <<'PY'
+          import json, os
           with open("altstore-source.json", "r", encoding="utf-8") as f:
               data = json.load(f)
           if data.get("apps") and data["apps"][0].get("versions"):
               v0 = data["apps"][0]["versions"][0]
-              v0["version"] = "${APP_VERSION}"
-              v0["buildVersion"] = "${BUILD_NUMBER}"
-              v0["date"] = "${NOW_ISO}"
-              v0["size"] = int(${IPA_SIZE})
-              v0["sha256"] = "${IPA_SHA256}"
-              v0["downloadURL"] = "https://github.com/reneryi7/BreezeMusic-iOS/releases/download/v${APP_VERSION}/${IPA_NAME}"
+              v0["version"] = os.environ["APP_VERSION"]
+              v0["buildVersion"] = os.environ["BUILD_NUMBER"]
+              v0["date"] = os.environ["NOW_ISO"]
+              v0["size"] = int(os.environ["IPA_SIZE"])
+              v0["sha256"] = os.environ["IPA_SHA256"]
+              v0["downloadURL"] = f"https://github.com/reneryi7/BreezeMusic-iOS/releases/download/v{os.environ['APP_VERSION']}/{os.environ['IPA_NAME']}"
           with open("altstore-source.json", "w", encoding="utf-8") as f:
               json.dump(data, f, ensure_ascii=False, indent=2)
               f.write("\n")

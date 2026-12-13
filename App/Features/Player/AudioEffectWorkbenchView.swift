@@ -983,7 +983,7 @@ private struct PeqFrequencyResponseCanvas: View {
                 )
                 let label = Text(dbTick == 0 ? "0" : "\(dbTick > 0 ? "+" : "")\(dbTick)")
                     .font(.system(size: 8.5, weight: .medium, design: .monospaced))
-                    .foregroundColor(primaryInk.opacity(0.45))
+                    .foregroundStyle(primaryInk.opacity(0.45))
                 context.draw(label, at: CGPoint(x: 13, y: y))
             }
 
@@ -997,7 +997,7 @@ private struct PeqFrequencyResponseCanvas: View {
 
                 let tagText = Text(tag)
                     .font(.system(size: 8.5, weight: .medium, design: .monospaced))
-                    .foregroundColor(primaryInk.opacity(0.46))
+                    .foregroundStyle(primaryInk.opacity(0.46))
                 context.draw(tagText, at: CGPoint(x: x, y: plotRect.maxY + 10))
             }
 

@@ -98,12 +98,11 @@ struct AmbientRenderContext {
             return noErr;
         }
 
-        const UInt32 byteSize = frameCount * static_cast<UInt32>(sizeof(float));
         BreezeAmbientEngineHandle handle = (ctx && ctx->active.load(std::memory_order_acquire)) ? ctx->handle : nullptr;
         if (handle == nullptr) {
             for (UInt32 i = 0; i < outputData->mNumberBuffers; ++i) {
-                if (outputData->mBuffers[i].mData != nullptr) {
-                    std::memset(outputData->mBuffers[i].mData, 0, byteSize);
+                if (outputData->mBuffers[i].mData != nullptr && outputData->mBuffers[i].mDataByteSize > 0) {
+                    std::memset(outputData->mBuffers[i].mData, 0, outputData->mBuffers[i].mDataByteSize);
                 }
             }
             if (isSilence != nullptr) {
@@ -115,13 +114,17 @@ struct AmbientRenderContext {
         if (outputData->mNumberBuffers >= 2) {
             float *left = static_cast<float *>(outputData->mBuffers[0].mData);
             float *right = static_cast<float *>(outputData->mBuffers[1].mData);
-            breeze_ambient_process_stereo_f32(handle, left, right, frameCount);
+            if (left != nullptr || right != nullptr) {
+                breeze_ambient_process_stereo_f32(handle, left, right, frameCount);
+            }
         } else if (outputData->mNumberBuffers == 1 && outputData->mBuffers[0].mNumberChannels == 1) {
             float *mono = static_cast<float *>(outputData->mBuffers[0].mData);
-            breeze_ambient_process_mono_f32(handle, mono, frameCount);
+            if (mono != nullptr) {
+                breeze_ambient_process_mono_f32(handle, mono, frameCount);
+            }
         } else {
             for (UInt32 i = 0; i < outputData->mNumberBuffers; ++i) {
-                if (outputData->mBuffers[i].mData != nullptr) {
+                if (outputData->mBuffers[i].mData != nullptr && outputData->mBuffers[i].mDataByteSize > 0) {
                     std::memset(outputData->mBuffers[i].mData, 0, outputData->mBuffers[i].mDataByteSize);
                 }
             }

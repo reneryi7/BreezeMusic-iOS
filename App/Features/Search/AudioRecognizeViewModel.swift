@@ -33,8 +33,8 @@ public final class AudioRecognizeViewModel {
     public static let minPcmSubmitBytes: Int = 16_000
     public static let progressiveEarlyStopConfidence: Int = 68
     public static let progressiveCheckpointsMs: [Int64] = [3_600, 6_600, 9_600]
-    public static let maxHistoryRecords: Int = 20
-    private static let historyFileName = "audio_recognize_history_v1.json"
+    public nonisolated static let maxHistoryRecords: Int = 20
+    private nonisolated static let historyFileName = "audio_recognize_history_v1.json"
 
     // MARK: - Observable UI State
 

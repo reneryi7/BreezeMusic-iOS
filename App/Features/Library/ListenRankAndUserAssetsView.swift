@@ -83,10 +83,10 @@ public final class ListenRankViewModel {
 
     public init(
         kugouClient: KugouClient,
-        localStatsStore: BreezeLocalListenStatsStore = .shared
+        localStatsStore: BreezeLocalListenStatsStore? = nil
     ) {
         self.kugouClient = kugouClient
-        self.localStatsStore = localStatsStore
+        self.localStatsStore = localStatsStore ?? .shared
     }
 
     public var activeLocalResult: (items: [ListenRankItem], totalPlayedMs: Int64) {
@@ -526,11 +526,11 @@ public final class UserAssetsHubViewModel {
 
     public init(
         kugouClient: KugouClient,
-        localStatsStore: BreezeLocalListenStatsStore = .shared,
+        localStatsStore: BreezeLocalListenStatsStore? = nil,
         initialTab: UserAssetsHubTab = .recentPlays
     ) {
         self.kugouClient = kugouClient
-        self.localStatsStore = localStatsStore
+        self.localStatsStore = localStatsStore ?? .shared
         self.selectedTab = initialTab
     }
 

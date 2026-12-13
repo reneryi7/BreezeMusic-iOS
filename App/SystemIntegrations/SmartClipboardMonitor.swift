@@ -1,6 +1,7 @@
 import BreezeCore
 import BreezeDesignSystem
 import BreezeKugouKit
+import DataDetection
 import Foundation
 import Observation
 import SwiftUI
@@ -36,7 +37,7 @@ public struct SmartClipboardDetectionResult: Hashable, Sendable {
 /// Zero-prompt clipboard link detector for iOS 17+.
 ///
 /// Privacy design:
-/// - On foreground activation, calls **only** `UIPasteboard.general.detectPatterns(for: [.probableWebURL])`
+/// - On foreground activation, calls **only** `UIPasteboard.general.detectPatterns(for: [\UIPasteboard.DetectedValues.probableWebURL, \UIPasteboard.DetectedValues.links])`
 ///   which never reads clipboard text and triggers **zero** iOS system permission prompts.
 /// - Only when a probable URL pattern is detected does a subtle top banner appear containing
 ///   Apple's native `UIPasteControl`. When the user taps it, iOS grants one-tap zero-prompt access
@@ -73,16 +74,31 @@ public final class SmartClipboardMonitor {
         }
         lastInspectedChangeCount = currentChangeCount
 
-        // Zero-prompt pattern probe: never accesses `pasteboard.string`
-        pasteboard.detectPatterns(for: [.probableWebURL]) { [weak self] result in
-            Task { @MainActor [weak self] in
-                guard let self else { return }
-                switch result {
-                case .success(let patterns) where patterns.contains(.probableWebURL):
-                    self.lastStatusMessage = nil
-                    self.isPromptBannerVisible = true
-                default:
-                    self.isPromptBannerVisible = false
+        // Zero-prompt pattern probe (iOS 15+ KeyPath API): never accesses `pasteboard.string`.
+        // Probe both `.probableWebURL` (standalone URLs) and `.links` (embedded URLs inside Kugou share text).
+        let targetPatterns: Set<PartialKeyPath<UIPasteboard.DetectedValues>> = [
+            \UIPasteboard.DetectedValues.probableWebURL,
+            \UIPasteboard.DetectedValues.links
+        ]
+        pasteboard.detectPatterns(for: targetPatterns) { [weak self] result in
+            let monitor = self
+            let hasProbableURL: Bool
+            if case .success(let patterns) = result,
+               patterns.contains(\UIPasteboard.DetectedValues.probableWebURL)
+                || patterns.contains(\UIPasteboard.DetectedValues.links) {
+                hasProbableURL = true
+            } else {
+                hasProbableURL = false
+            }
+            Task { @MainActor [weak monitor] in
+                guard let monitor,
+                      monitor.lastInspectedChangeCount == currentChangeCount,
+                      monitor.dismissedChangeCount != currentChangeCount else { return }
+                if hasProbableURL {
+                    monitor.lastStatusMessage = nil
+                    monitor.isPromptBannerVisible = true
+                } else {
+                    monitor.isPromptBannerVisible = false
                 }
             }
         }
@@ -238,8 +254,9 @@ public final class BreezePasteControlHostView: UIView {
             if provider.canLoadObject(ofClass: String.self) {
                 _ = provider.loadObject(ofClass: String.self) { [weak self] object, _ in
                     guard let text = object else { return }
-                    Task { @MainActor [weak self] in
-                        self?.onPasteText(text)
+                    let host = self
+                    Task { @MainActor [weak host] in
+                        host?.onPasteText(text)
                     }
                 }
                 return
@@ -254,12 +271,15 @@ public final class BreezePasteControlHostView: UIView {
                         extracted = nsurl.absoluteString
                     } else if let str = item as? String {
                         extracted = str
+                    } else if let data = item as? Data, let str = String(data: data, encoding: .utf8) {
+                        extracted = str
                     } else {
                         extracted = nil
                     }
                     guard let extracted else { return }
-                    Task { @MainActor [weak self] in
-                        self?.onPasteText(extracted)
+                    let host = self
+                    Task { @MainActor [weak host] in
+                        host?.onPasteText(extracted)
                     }
                 }
                 return

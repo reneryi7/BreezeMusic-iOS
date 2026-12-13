@@ -18,11 +18,17 @@ struct MasteringRenderContext {
     BreezeDspEngineHandle handle = nullptr;
     std::atomic<bool> active{true};
     std::atomic<double> configuredSampleRate{48000.0};
+    std::atomic<AUAudioFrameCount> allocatedMaxFrames{4096};
+    std::vector<float> scratchLeft;
+    std::vector<float> scratchRight;
 
-    explicit MasteringRenderContext(double initialSampleRate) noexcept
+    explicit MasteringRenderContext(double initialSampleRate, AUAudioFrameCount initialMaxFrames = 4096)
         : handle(breeze_dsp_create(initialSampleRate)),
           active(true),
-          configuredSampleRate(initialSampleRate) {}
+          configuredSampleRate(initialSampleRate),
+          allocatedMaxFrames(initialMaxFrames),
+          scratchLeft(initialMaxFrames, 0.0f),
+          scratchRight(initialMaxFrames, 0.0f) {}
 
     ~MasteringRenderContext() noexcept {
         active.store(false, std::memory_order_release);
@@ -45,9 +51,6 @@ struct MasteringRenderContext {
     AUAudioUnitBusArray *_outputBusArray;
 
     std::shared_ptr<MasteringRenderContext> _context;
-    std::vector<float> _scratchLeft;
-    std::vector<float> _scratchRight;
-    AUAudioFrameCount _allocatedMaxFrames;
 }
 
 + (AudioComponentDescription)componentDescription {
@@ -104,8 +107,7 @@ struct MasteringRenderContext {
                                                              busType:AUAudioUnitBusTypeOutput
                                                               busses:@[_outputBus]];
 
-    _context = std::make_shared<MasteringRenderContext>(defaultFormat.sampleRate);
-    _allocatedMaxFrames = 0;
+    _context = std::make_shared<MasteringRenderContext>(defaultFormat.sampleRate, 4096);
     self.maximumFramesToRender = 4096;
 
     return self;
@@ -205,14 +207,22 @@ struct MasteringRenderContext {
         return NO;
     }
 
-    _allocatedMaxFrames = std::max<AUAudioFrameCount>(self.maximumFramesToRender, 4096);
-    _scratchLeft.assign(_allocatedMaxFrames, 0.0f);
-    _scratchRight.assign(_allocatedMaxFrames, 0.0f);
+    const AUAudioFrameCount requiredFrames = std::max<AUAudioFrameCount>(self.maximumFramesToRender, 4096);
 
-    if (_context && _context->handle != nullptr) {
-        const double sr = _outputBus.format.sampleRate;
-        _context->configuredSampleRate.store(sr, std::memory_order_release);
-        breeze_dsp_configure(_context->handle, sr);
+    if (_context) {
+        if (requiredFrames > _context->scratchLeft.size()) {
+            _context->scratchLeft.assign(requiredFrames, 0.0f);
+            _context->scratchRight.assign(requiredFrames, 0.0f);
+        }
+        _context->allocatedMaxFrames.store(
+            static_cast<AUAudioFrameCount>(_context->scratchLeft.size()),
+            std::memory_order_release
+        );
+        if (_context->handle != nullptr) {
+            const double sr = _outputBus.format.sampleRate;
+            _context->configuredSampleRate.store(sr, std::memory_order_release);
+            breeze_dsp_configure(_context->handle, sr);
+        }
     }
 
     return YES;
@@ -220,21 +230,21 @@ struct MasteringRenderContext {
 
 - (void)deallocateRenderResources {
     [super deallocateRenderResources];
-    if (_context && _context->handle != nullptr) {
-        breeze_dsp_reset(_context->handle);
+    if (_context) {
+        if (_context->handle != nullptr) {
+            breeze_dsp_reset(_context->handle);
+        }
+        std::fill(_context->scratchLeft.begin(), _context->scratchLeft.end(), 0.0f);
+        std::fill(_context->scratchRight.begin(), _context->scratchRight.end(), 0.0f);
     }
-    _scratchLeft.clear();
-    _scratchRight.clear();
-    _allocatedMaxFrames = 0;
 }
 
 - (AUInternalRenderBlock)internalRenderBlock {
-    // Capture only C++ shared_ptr to the lifetime-safe C context and raw pre-allocated buffers.
+    // Capture only C++ shared_ptr to the lifetime-safe C context (including pre-allocated scratch buffers).
+    // Reading scratch pointers and maxFrames from ctx prevents both pre-allocation maxFrames==0 failures
+    // and dangling pointers across sample-rate reconfigurations.
     // The real-time audio thread never invokes Objective-C messaging, Swift runtime, locks, or malloc/free.
     std::shared_ptr<MasteringRenderContext> ctx = _context;
-    float *scratchLeft = _scratchLeft.empty() ? nullptr : _scratchLeft.data();
-    float *scratchRight = _scratchRight.empty() ? nullptr : _scratchRight.data();
-    const AUAudioFrameCount maxFrames = _allocatedMaxFrames;
 
     return ^AUAudioUnitStatus(
         AudioUnitRenderActionFlags *actionFlags,
@@ -251,9 +261,15 @@ struct MasteringRenderContext {
         if (pullInputBlock == nullptr || outputData == nullptr) {
             return kAudioUnitErr_NoConnection;
         }
+        const AUAudioFrameCount maxFrames = ctx
+            ? ctx->allocatedMaxFrames.load(std::memory_order_acquire)
+            : 0;
         if (frameCount > maxFrames) {
             return kAudioUnitErr_TooManyFramesToProcess;
         }
+
+        float *scratchLeft = (ctx && !ctx->scratchLeft.empty()) ? ctx->scratchLeft.data() : nullptr;
+        float *scratchRight = (ctx && !ctx->scratchRight.empty()) ? ctx->scratchRight.data() : nullptr;
 
         const UInt32 byteSize = frameCount * static_cast<UInt32>(sizeof(float));
         if (outputData->mNumberBuffers >= 1 && outputData->mBuffers[0].mData == nullptr && scratchLeft != nullptr) {
@@ -283,10 +299,16 @@ struct MasteringRenderContext {
             }
             // Zero output buffers explicitly before allowing active reverb/limiter tails to decay naturally.
             if (outputData->mNumberBuffers >= 1 && outputData->mBuffers[0].mData != nullptr) {
-                std::memset(outputData->mBuffers[0].mData, 0, byteSize);
+                const UInt32 clearBytes = std::min<UInt32>(byteSize, outputData->mBuffers[0].mDataByteSize);
+                if (clearBytes > 0) {
+                    std::memset(outputData->mBuffers[0].mData, 0, clearBytes);
+                }
             }
             if (outputData->mNumberBuffers >= 2 && outputData->mBuffers[1].mData != nullptr) {
-                std::memset(outputData->mBuffers[1].mData, 0, byteSize);
+                const UInt32 clearBytes = std::min<UInt32>(byteSize, outputData->mBuffers[1].mDataByteSize);
+                if (clearBytes > 0) {
+                    std::memset(outputData->mBuffers[1].mData, 0, clearBytes);
+                }
             }
         }
 
@@ -294,10 +316,14 @@ struct MasteringRenderContext {
             if (outputData->mNumberBuffers >= 2) {
                 float *left = static_cast<float *>(outputData->mBuffers[0].mData);
                 float *right = static_cast<float *>(outputData->mBuffers[1].mData);
-                breeze_dsp_process_noninterleaved_f32(dspHandle, left, right, frameCount);
+                if (left != nullptr || right != nullptr) {
+                    breeze_dsp_process_noninterleaved_f32(dspHandle, left, right, frameCount);
+                }
             } else if (outputData->mNumberBuffers == 1 && outputData->mBuffers[0].mNumberChannels == 1) {
                 float *mono = static_cast<float *>(outputData->mBuffers[0].mData);
-                breeze_dsp_process_noninterleaved_f32(dspHandle, mono, nullptr, frameCount);
+                if (mono != nullptr) {
+                    breeze_dsp_process_noninterleaved_f32(dspHandle, mono, nullptr, frameCount);
+                }
             }
         }
 

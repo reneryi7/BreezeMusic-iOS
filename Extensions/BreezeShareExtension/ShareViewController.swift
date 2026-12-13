@@ -254,6 +254,7 @@ private final class ShareExtensionViewModel {
         let matchedType = provider.registeredTypeIdentifiers.first { id in
             UTType(id)?.conforms(to: .audio) == true
         } ?? UTType.audio.identifier
+        let suggested = provider.suggestedName
 
         return await withCheckedContinuation { continuation in
             provider.loadFileRepresentation(forTypeIdentifier: matchedType) { tempURL, _ in
@@ -261,7 +262,6 @@ private final class ShareExtensionViewModel {
                     continuation.resume(returning: nil)
                     return
                 }
-                let suggested = provider.suggestedName
                 let staged = try? BreezeAppGroupBridge.shared.stageSharedAudioFile(
                     from: tempURL,
                     originalFileName: suggested.flatMap { name in
@@ -334,10 +334,11 @@ private final class ShareExtensionViewModel {
 
 // MARK: - ShareViewController (Extension-Safe)
 
-final class ShareViewController: UIViewController {
+@objc
+public final class ShareViewController: UIViewController {
     private let viewModel = ShareExtensionViewModel()
 
-    override func viewDidLoad() {
+    public override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = .clear
 
@@ -402,7 +403,7 @@ final class ShareViewController: UIViewController {
     }
 
     /// Extension-safe host app wakeup via the UIResponder chain (fully compliant with APPLICATION_EXTENSION_API_ONLY).
-    private func openHostAppViaResponderChain(url: URL, completion: @escaping @MainActor (Bool) -> Void) {
+    private func openHostAppViaResponderChain(url: URL, completion: @escaping @MainActor @Sendable (Bool) -> Void) {
         let modernSelector = NSSelectorFromString("openURL:options:completionHandler:")
         let legacySelector = NSSelectorFromString("openURL:")
 

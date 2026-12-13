@@ -113,13 +113,13 @@ public final class LocalAndCloudMusicViewModel {
         kugouClient: KugouClient,
         localMusicService: LocalMusicLibraryService,
         downloadService: MusicDownloadService? = nil,
-        localPlaylistStore: BreezeLocalPlaylistStore = .shared,
+        localPlaylistStore: BreezeLocalPlaylistStore? = nil,
         initialTabOverride: LocalCloudDefaultTab? = nil
     ) {
         self.kugouClient = kugouClient
         self.localMusicService = localMusicService
         self.downloadService = downloadService
-        self.localPlaylistStore = localPlaylistStore
+        self.localPlaylistStore = localPlaylistStore ?? .shared
         let persisted = LocalCloudDefaultTab.fromKey(UserDefaults.standard.string(forKey: Self.defaultTabStorageKey))
         self.defaultTab = persisted
         self.activeTab = initialTabOverride ?? persisted

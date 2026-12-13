@@ -251,8 +251,8 @@ public final class BreezeAppContainer {
             downloadService: downloadService,
             permissionCenter: permissionCenter,
             themeManager: themeManager,
-            pipEngine: .shared,
-            liveActivityManager: .shared,
+            pipEngine: PipFloatingLyricEngine.shared,
+            liveActivityManager: LiveActivityLyricsManager.shared,
             localStatsStore: localStatsStore,
             persistenceStore: playbackStoreFile
         )
@@ -300,13 +300,13 @@ public final class BreezeAppContainer {
         )
         let settingsViewModel = SettingsViewModel(
             themeManager: themeManager,
-            pipEngine: .shared,
-            liveActivityManager: .shared,
-            vipScheduler: .shared,
+            pipEngine: PipFloatingLyricEngine.shared,
+            liveActivityManager: LiveActivityLyricsManager.shared,
+            vipScheduler: VipBackgroundScheduler.shared,
             carInterconnectViewModel: carInterconnectViewModel,
             streamDiskCache: streamDiskCache,
             downloadService: downloadService,
-            updateService: .shared,
+            updateService: AppUpdateService.shared,
             recommendationBinding: nil,
             settingsStore: settingsStore
         )
@@ -1080,9 +1080,9 @@ public final class BreezeAppContainer {
         // 1. Permission Center -> Services & SettingsViewModel bidirectional sync
         permissionCenter.attachConsumers(
             downloadService: downloadService,
-            pipEngine: .shared,
-            vipScheduler: .shared,
-            clipboardMonitor: .shared
+            pipEngine: PipFloatingLyricEngine.shared,
+            vipScheduler: VipBackgroundScheduler.shared,
+            clipboardMonitor: SmartClipboardMonitor.shared
         )
 
         permissionCenter.onStateChanged = { [weak self] nextState in
@@ -1105,6 +1105,13 @@ public final class BreezeAppContainer {
             Task { @MainActor [weak self] in
                 await self?.playbackStore.refreshDownloadOptionsFromService()
             }
+        }
+
+        // Align SettingsViewModel with the authoritative AppPermissionCenter state on startup
+        if settingsViewModel.permissions != permissionCenter.state {
+            isSyncingPermissions = true
+            settingsViewModel.permissions = permissionCenter.state
+            isSyncingPermissions = false
         }
 
         // 2. SettingsViewModel <-> PlaybackStore & Modal Workbench / Car Mode / Caches
@@ -1477,7 +1484,7 @@ public final class BreezeAppContainer {
     }
 
     /// Formats `LyricData` into standard timestamped `.lrc` text for download embedding or standalone export.
-    private static func formatLyricDataAsLrc(_ lyric: LyricData, includeTranslation: Bool) -> String {
+    private nonisolated static func formatLyricDataAsLrc(_ lyric: LyricData, includeTranslation: Bool) -> String {
         var rows: [String] = []
         rows.reserveCapacity(lyric.lines.count * (includeTranslation ? 2 : 1))
         for line in lyric.lines {

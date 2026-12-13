@@ -17,6 +17,10 @@ constant float BREEZE_SQRT3 = 1.73205080757f;
 
 // MARK: - Perceptual OKLab Color Math (Björn Ottosson Official Matrices)
 
+static inline float breezeSq(float x) {
+    return x * x;
+}
+
 static inline float breezeSrgbChannelToLinear(float c) {
     float x = clamp(c, 0.0f, 1.0f);
     return (x <= 0.04045f) ? (x / 12.92f) : pow((x + 0.055f) / 1.055f, 2.4f);
@@ -49,9 +53,9 @@ static inline float3 breezeSrgbToOklab(float3 srgb) {
     float mCone = max(0.2119034982f * lin.r + 0.6806995451f * lin.g + 0.1073969566f * lin.b, 0.0f);
     float sCone = max(0.0883024619f * lin.r + 0.2817188376f * lin.g + 0.6299787005f * lin.b, 0.0f);
 
-    float lp = pow(lCone, 0.33333334f);
-    float mp = pow(mCone, 0.33333334f);
-    float sp = pow(sCone, 0.33333334f);
+    float lp = (lCone > 1e-7f) ? pow(lCone, 0.33333334f) : 0.0f;
+    float mp = (mCone > 1e-7f) ? pow(mCone, 0.33333334f) : 0.0f;
+    float sp = (sCone > 1e-7f) ? pow(sCone, 0.33333334f) : 0.0f;
 
     return float3(
         0.2104542553f * lp + 0.7936177850f * mp - 0.0040720468f * sp,
@@ -335,8 +339,8 @@ static inline float breezeOrbField(
     // L1: Dual-core volumetric low-frequency breathing halo
     float pulse = 0.96f + (0.04f + 0.08f * momentum) * (0.5f + 0.34f * sin(t * 1.73f) + 0.16f * cos(t * 1.73f * BREEZE_PHI + 0.8f));
     float haloScale = mix(pulse, clamp(0.95f + lowE * 0.24f + beat * 0.10f, 0.92f, 1.32f), momentum);
-    float coreGlow = exp(-pow(dist / (1.18f * haloScale), 2.1f));
-    float outerGlow = exp(-pow(dist / (1.88f * haloScale), 1.8f));
+    float coreGlow = exp(-pow(max(dist / (1.18f * haloScale), 1e-6f), 2.1f));
+    float outerGlow = exp(-pow(max(dist / (1.88f * haloScale), 1e-6f), 1.8f));
     col += luminousHi * coreGlow * (0.24f + (lowE * 0.18f + beat * 0.08f) * momentum);
     col += mix(midS, outerT, 0.45f) * outerGlow * (0.16f + lowE * 0.12f * momentum);
 
@@ -370,15 +374,15 @@ static inline float breezeOrbField(
                                      : mix(outerS, outerT, sweepWave);
 
         float dEdge = abs(rDist - targetR);
-        float coreLine = exp(-pow(dEdge / 0.012f, 2.0f));
-        float softHalo = exp(-pow(dEdge / 0.055f, 2.0f));
+        float coreLine = exp(-breezeSq(dEdge / 0.012f));
+        float softHalo = exp(-breezeSq(dEdge / 0.055f));
         float strength = ((0.36f + ringE * 0.28f * momentum) / (0.72f + rf * 0.28f)) * detailAtten;
         col += ringCol * (coreLine * strength + softHalo * strength * 0.30f);
 
         // Beat chromatic dispersion fringe on middle ring
         if (ring == 2 && beat > 0.04f) {
             float dSplit = abs(rDist - (targetR + 0.015f + beat * 0.030f));
-            float splitLine = exp(-pow(dSplit / 0.010f, 2.0f));
+            float splitLine = exp(-breezeSq(dSplit / 0.010f));
             col += outerT * splitLine * beat * 0.26f * detailAtten;
         }
     }
@@ -398,7 +402,7 @@ static inline float breezeOrbField(
         + innerAmp * 0.28f * w7 * sin(7.0f * angle + t * 1.76f + 1.8f)
     );
     float dInnerWave = abs(dist - innerWaveR);
-    float innerWaveGlow = exp(-pow(dInnerWave / 0.011f, 2.0f)) * 0.38f + exp(-pow(dInnerWave / 0.044f, 2.0f)) * 0.13f;
+    float innerWaveGlow = exp(-breezeSq(dInnerWave / 0.011f)) * 0.38f + exp(-breezeSq(dInnerWave / 0.044f)) * 0.13f;
     col += mix(innerP, luminousHi, 0.5f + 0.5f * sin(angle - innerSweep * 1.15f)) * innerWaveGlow * (0.45f + midE * 0.65f * momentum) * detailAtten;
 
     float outerAmp = min(0.011f + (highE * 0.026f + midE * 0.014f) * momentum, 0.046f);
@@ -410,7 +414,7 @@ static inline float breezeOrbField(
         + outerAmp * 0.58f * w7 * sin(7.0f * angle - t * 1.69f + 1.1f)
     );
     float dOuterWave = abs(dist - outerWaveR);
-    float outerWaveGlow = exp(-pow(dOuterWave / 0.009f, 2.0f)) * 0.28f + exp(-pow(dOuterWave / 0.036f, 2.0f)) * 0.10f;
+    float outerWaveGlow = exp(-breezeSq(dOuterWave / 0.009f)) * 0.28f + exp(-breezeSq(dOuterWave / 0.036f)) * 0.10f;
     col += mix(midS, outerT, 0.5f + 0.5f * cos(angle - outerSweep * 0.85f)) * outerWaveGlow * (0.40f + highE * 0.70f * momentum) * detailAtten;
 
     // L4: Tilted 3D elliptical orbital track with dual-axis nutation
@@ -421,7 +425,7 @@ static inline float breezeOrbField(
     float2 orbitP = float2(rel.x * ct - rel.y * st, (rel.x * st + rel.y * ct) / flatRatio);
     float orbitMajorR = 1.56f + lowE * 0.07f * momentum;
     float dOrbit = abs(length(orbitP) - orbitMajorR) * flatRatio;
-    float orbitBand = exp(-pow(dOrbit / 0.011f, 2.0f)) * 0.26f + exp(-pow(dOrbit / 0.042f, 2.0f)) * 0.09f;
+    float orbitBand = exp(-breezeSq(dOrbit / 0.011f)) * 0.26f + exp(-breezeSq(dOrbit / 0.042f)) * 0.09f;
     float orbitSweep = 0.5f + 0.5f * sin(atan2(orbitP.y, orbitP.x) - innerSweep * 0.72f);
     col += mix(midS, luminousHi, orbitSweep) * orbitBand * (0.55f + (midE * 0.30f + highE * 0.20f) * momentum) * detailAtten;
 
@@ -603,16 +607,16 @@ static inline float3 breezeStarLayer(
     float3 shaded = baseRGB * (1.0f - edgeDarken) + float3(topSheen);
 
     // Layer 2: Soft inner prismatic light-bleed halo along bevel
-    float bleedBand = exp(-pow(max(-sdf - 1.2f, 0.0f) / 6.5f, 2.0f)) * (0.16f + 0.14f * pEnergy);
+    float bleedBand = exp(-breezeSq(max(-sdf - 1.2f, 0.0f) / 6.5f)) * (0.16f + 0.14f * pEnergy);
     shaded += mix(primaryColor.rgb, secondaryColor.rgb, 0.5f + 0.5f * sin(theta)) * bleedBand;
 
     // Layer 3: Outer chamfered multi-spectral prismatic bevel rim (~1.8pt stroke)
-    float outerRim = exp(-pow((sdf + 1.1f) / 1.15f, 2.0f));
+    float outerRim = exp(-breezeSq((sdf + 1.1f) / 1.15f));
     float outerStrength = (0.58f + 0.34f * pEnergy) * (0.48f + 0.52f * waveA);
     shaded = mix(shaded, prismSpec, clamp(outerRim * outerStrength, 0.0f, 0.92f));
 
     // Layer 4: Inner crystalline refraction hairline (~2.6pt inset)
-    float innerRim = exp(-pow((sdf + 3.0f) / 0.65f, 2.0f));
+    float innerRim = exp(-breezeSq((sdf + 3.0f) / 0.65f));
     float innerStrength = (0.28f + 0.22f * pEnergy) * (0.40f + 0.60f * waveB);
     float3 innerTint = mix(float3(1.0f), secondaryColor.rgb, 0.35f);
     shaded += innerTint * innerRim * innerStrength;
@@ -658,7 +662,7 @@ static inline float3 breezeStarLayer(
     rgb = mix(rgb, tintColor.rgb, tintStrength * (isDark > 0.5f ? 0.55f : 0.38f));
 
     // Top-biased glass specular rim + subtle chromatic corner glint
-    float rimMask = exp(-pow((sdf + 0.85f) / 1.05f, 2.0f));
+    float rimMask = exp(-breezeSq((sdf + 0.85f) / 1.05f));
     float topBias = clamp(1.15f - uv.y * 1.10f, 0.15f, 1.0f);
     float angle = atan2(p.y, p.x) + shimmerPhase;
     float3 chromaEdge = float3(
