@@ -464,8 +464,8 @@ public struct MasterVinylTurntableView: View {
             let discRect = CGRect(x: discCenter.x - discR, y: discCenter.y - discR, width: discR * 2, height: discR * 2)
 
             // 静止各向异性蝴蝶结 (Anisotropic Bow-Tie) 折光扇面
-            context.saveGState()
-            context.clip(to: Path(ellipseIn: discRect))
+            var specularContext = context
+            specularContext.clip(to: Path(ellipseIn: discRect))
 
             let ringInner = discR * 0.568
             let ringOuter = discR * 0.985
@@ -473,8 +473,8 @@ public struct MasterVinylTurntableView: View {
             ringPath.addEllipse(in: CGRect(x: discCenter.x - ringOuter, y: discCenter.y - ringOuter, width: ringOuter * 2, height: ringOuter * 2))
             ringPath.addEllipse(in: CGRect(x: discCenter.x - ringInner, y: discCenter.y - ringInner, width: ringInner * 2, height: ringInner * 2))
 
-            context.clip(to: ringPath, style: FillStyle(eoFill: true))
-            context.fill(
+            specularContext.clip(to: ringPath, style: FillStyle(eoFill: true))
+            specularContext.fill(
                 Path(ellipseIn: discRect),
                 with: .conicGradient(
                     Gradient(stops: [
@@ -494,7 +494,6 @@ public struct MasterVinylTurntableView: View {
                     angle: .degrees(-32)
                 )
             )
-            context.restoreGState()
 
             // 菲涅尔外缘高光与顶部入射柔光
             context.stroke(
@@ -683,16 +682,16 @@ private struct PrecisionTonearmCanvas: View, Animatable {
             drawGimbalBase(context: &context, pivot: pivot, scale: scale)
 
             // 6. 旋转臂身：平衡配重块 + 拉丝钛合金 S 型臂管 + 22.8° 机加工唱头壳 + 蓝宝石针尖微光
-            context.saveGState()
-            context.translateBy(x: pivot.x, y: pivot.y)
-            context.rotate(by: .radians(currentAngle))
+            var armContext = context
+            armContext.translateBy(x: pivot.x, y: pivot.y)
+            armContext.rotate(by: .radians(currentAngle))
 
             // 6a. 后端延长杆与金属配重块
             let rearLen = 34.0 * scale
             var rearRod = Path()
             rearRod.move(to: CGPoint(x: 0, y: 0))
             rearRod.addLine(to: CGPoint(x: -rearLen, y: 0))
-            context.stroke(
+            armContext.stroke(
                 rearRod,
                 with: .linearGradient(
                     Gradient(colors: [Color(rgbHex: 0x94A3B8), Color(rgbHex: 0x475569)]),
@@ -703,7 +702,7 @@ private struct PrecisionTonearmCanvas: View, Animatable {
             )
 
             let cwRect = CGRect(x: -rearLen + 4 * scale, y: -9.5 * scale, width: 20 * scale, height: 19 * scale)
-            context.fill(
+            armContext.fill(
                 Path(roundedRect: cwRect, cornerRadius: 3.5 * scale),
                 with: .linearGradient(
                     Gradient(colors: [
@@ -718,16 +717,16 @@ private struct PrecisionTonearmCanvas: View, Animatable {
             )
             // 配重刻度环
             let dialRect = CGRect(x: cwRect.maxX - 5.5 * scale, y: -8.8 * scale, width: 4.5 * scale, height: 17.6 * scale)
-            context.fill(Path(roundedRect: dialRect, cornerRadius: 1.5 * scale), with: .color(Color(rgbHex: 0x0F172A)))
-            context.stroke(Path(roundedRect: cwRect, cornerRadius: 3.5 * scale), with: .color(Color.white.opacity(0.28)), lineWidth: 0.7 * scale)
+            armContext.fill(Path(roundedRect: dialRect, cornerRadius: 1.5 * scale), with: .color(Color(rgbHex: 0x0F172A)))
+            armContext.stroke(Path(roundedRect: cwRect, cornerRadius: 3.5 * scale), with: .color(Color.white.opacity(0.28)), lineWidth: 0.7 * scale)
 
             // 6b. 拉丝钛合金 S 臂主金属管（暗边 + 中金属 + 亮高光三层立体叠加）
-            context.stroke(
+            armContext.stroke(
                 sArmLocal,
                 with: .color(Color(rgbHex: 0x1E293B)),
                 style: StrokeStyle(lineWidth: 7.4 * scale, lineCap: .round, lineJoin: .round)
             )
-            context.stroke(
+            armContext.stroke(
                 sArmLocal,
                 with: .linearGradient(
                     Gradient(colors: [
@@ -741,7 +740,7 @@ private struct PrecisionTonearmCanvas: View, Animatable {
                 ),
                 style: StrokeStyle(lineWidth: 5.8 * scale, lineCap: .round, lineJoin: .round)
             )
-            context.stroke(
+            armContext.stroke(
                 sArmLocal,
                 with: .color(Color.white.opacity(0.68)),
                 style: StrokeStyle(lineWidth: 1.45 * scale, lineCap: .round, lineJoin: .round)
@@ -749,7 +748,7 @@ private struct PrecisionTonearmCanvas: View, Animatable {
 
             // 6c. 机加工镂空唱头壳 + 手指提柄 + 蓝宝石针尖状态微光
             drawHeadshellBody(
-                context: &context,
+                context: &armContext,
                 effLen: effLen,
                 scale: scale,
                 headshellOffsetRad: headshellOffsetDeg * .pi / 180.0,
@@ -757,8 +756,6 @@ private struct PrecisionTonearmCanvas: View, Animatable {
                 accent: accentColor,
                 engaged: clampedEngaged
             )
-
-            context.restoreGState()
 
             // 7. 云台顶盖锁紧螺母（覆盖在旋转臂中心上方）
             let capR = 9.2 * scale
@@ -887,13 +884,13 @@ private struct PrecisionTonearmCanvas: View, Animatable {
         engaged: Double
     ) {
         let neckPoint = CGPoint(x: effLen * 0.86, y: 2.0 * scale)
-        context.saveGState()
-        context.translateBy(x: neckPoint.x, y: neckPoint.y)
-        context.rotate(by: .radians(headshellOffsetRad))
+        var headContext = context
+        headContext.translateBy(x: neckPoint.x, y: neckPoint.y)
+        headContext.rotate(by: .radians(headshellOffsetRad))
 
         // 锁紧套环 (SME Connector Collar)
         let collarRect = CGRect(x: -4 * scale, y: -4.5 * scale, width: 8 * scale, height: 9 * scale)
-        context.fill(
+        headContext.fill(
             Path(roundedRect: collarRect, cornerRadius: 2 * scale),
             with: .color(isShadowPass ? Color.black : Color(rgbHex: 0x334155))
         )
@@ -911,9 +908,9 @@ private struct PrecisionTonearmCanvas: View, Animatable {
         shellPath.closeSubpath()
 
         if isShadowPass {
-            context.fill(shellPath, with: .color(Color(rgbHex: 0x0B0F17)))
+            headContext.fill(shellPath, with: .color(Color(rgbHex: 0x0B0F17)))
         } else {
-            context.fill(
+            headContext.fill(
                 shellPath,
                 with: .linearGradient(
                     Gradient(colors: [
@@ -925,13 +922,13 @@ private struct PrecisionTonearmCanvas: View, Animatable {
                     endPoint: CGPoint(x: hsLen, y: hsHalfW)
                 )
             )
-            context.stroke(shellPath, with: .color(Color.white.opacity(0.32)), lineWidth: 0.85 * scale)
+            headContext.stroke(shellPath, with: .color(Color.white.opacity(0.32)), lineWidth: 0.85 * scale)
 
             // 顶面 CNC 减重散热槽
             for slotIdx in 0 ..< 2 {
                 let sx = (10.0 + CGFloat(slotIdx) * 9.0) * scale
                 let slotRect = CGRect(x: sx, y: -2.2 * scale, width: 5.5 * scale, height: 4.4 * scale)
-                context.fill(Path(roundedRect: slotRect, cornerRadius: 1.2 * scale), with: .color(Color.black.opacity(0.60)))
+                headContext.fill(Path(roundedRect: slotRect, cornerRadius: 1.2 * scale), with: .color(Color.black.opacity(0.60)))
             }
 
             // 侧边铝合金手指提柄 (Finger Lift)
@@ -941,7 +938,7 @@ private struct PrecisionTonearmCanvas: View, Animatable {
                 to: CGPoint(x: hsLen * 0.96, y: -hsHalfW - 10.5 * scale),
                 control: CGPoint(x: hsLen * 0.70, y: -hsHalfW - 9.5 * scale)
             )
-            context.stroke(
+            headContext.stroke(
                 liftPath,
                 with: .color(Color(rgbHex: 0xCBD5E1)),
                 style: StrokeStyle(lineWidth: 2.0 * scale, lineCap: .round)
@@ -951,17 +948,15 @@ private struct PrecisionTonearmCanvas: View, Animatable {
             let ledCenter = CGPoint(x: hsLen + 0.5 * scale, y: 0)
             let ledR = 2.0 * scale
             let glowAlpha = 0.25 + 0.75 * engaged
-            context.fill(
+            headContext.fill(
                 Path(ellipseIn: CGRect(x: ledCenter.x - ledR * 2.2, y: ledCenter.y - ledR * 2.2, width: ledR * 4.4, height: ledR * 4.4)),
                 with: .color(accent.opacity(0.35 * glowAlpha))
             )
-            context.fill(
+            headContext.fill(
                 Path(ellipseIn: CGRect(x: ledCenter.x - ledR, y: ledCenter.y - ledR, width: ledR * 2, height: ledR * 2)),
                 with: .color(accent.opacity(0.95 * glowAlpha))
             )
         }
-
-        context.restoreGState()
     }
 }
 

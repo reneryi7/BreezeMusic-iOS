@@ -198,7 +198,7 @@ public final class BreezePasteControlHostView: UIView {
         backgroundColor = .clear
 
         // Explicitly declare supported UTI types so UIPasteControl enables itself for text & URLs
-        self.pasteConfiguration = UIPasteConfiguration(forTypeIdentifiers: [
+        self.pasteConfiguration = UIPasteConfiguration(acceptableTypeIdentifiers: [
             UTType.utf8PlainText.identifier,
             UTType.plainText.identifier,
             UTType.url.identifier
@@ -237,7 +237,7 @@ public final class BreezePasteControlHostView: UIView {
         for provider in itemProviders {
             if provider.canLoadObject(ofClass: String.self) {
                 _ = provider.loadObject(ofClass: String.self) { [weak self] object, _ in
-                    guard let text = object as? String else { return }
+                    guard let text = object else { return }
                     Task { @MainActor [weak self] in
                         self?.onPasteText(text)
                     }
