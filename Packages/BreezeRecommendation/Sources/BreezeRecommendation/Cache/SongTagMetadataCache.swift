@@ -215,43 +215,43 @@ public actor SongTagMetadataCache {
     private static let cacheFileName = "song_tag_meta_cache_v1.json"
 
     private static let djOnlyRegex = try? NSRegularExpression(
-        pattern: #"(?:\bdj\b|\bremix\b|慢摇|串烧|蹦迪|车载电音|重低音dj|夜店|电音版)"#,
+        pattern: #"(?:(?<![a-z0-9])dj(?![a-z0-9])|(?<![a-z0-9])remix(?![a-z0-9])|慢摇|串烧|蹦迪|车载电音|重低音dj|夜店|电音版)"#,
         options: [.caseInsensitive]
     )
     private static let coverOnlyRegex = try? NSRegularExpression(
-        pattern: #"(?:翻唱|\bcover\b|女声版|男声版|童声版|烟嗓|0\.[6-9]x|1\.[1-5]x|加速版|慢速版|降调|升调|喊麦)"#,
+        pattern: #"(?:翻唱|(?<![a-z0-9])cover(?![a-z0-9])|女声版|男声版|童声版|烟嗓|0\.[6-9]x|1\.[1-5]x|加速版|慢速版|降调|升调|喊麦)"#,
         options: [.caseInsensitive]
     )
     private static let aiSongRegex = try? NSRegularExpression(
-        pattern: #"(?:\bai\s*翻唱|\bai\s*演唱|\bai\s*生成|\bai\s*版|\bai\s*歌手|虚拟\s*ai|ai作词|ai作曲|\(ai\)|（ai）|【ai】)"#,
+        pattern: #"(?:(?<![a-z0-9])ai\s*翻唱|(?<![a-z0-9])ai\s*演唱|(?<![a-z0-9])ai\s*生成|(?<![a-z0-9])ai\s*版|(?<![a-z0-9])ai\s*歌手|虚拟\s*ai|ai作词|ai作曲|\(ai\)|（ai）|【ai】)"#,
         options: [.caseInsensitive]
     )
     private static let instrumentalRegex = try? NSRegularExpression(
-        pattern: #"(?:纯音乐|轻音乐|钢琴曲|钢琴版|大提琴|古筝|笛子|小提琴|器乐|\binstrumental\b|\bpiano\s*ver|\bost\s*score|bgm)"#,
+        pattern: #"(?:纯音乐|轻音乐|钢琴曲|钢琴版|大提琴|古筝|笛子|小提琴|器乐|(?<![a-z0-9])instrumental(?![a-z0-9])|(?<![a-z0-9])piano\s*ver|(?<![a-z0-9])ost\s*score|(?<![a-z0-9])bgm(?![a-z0-9]))"#,
         options: [.caseInsensitive]
     )
     private static let cantoneseMarkerRegex = try? NSRegularExpression(
-        pattern: #"(?:粤语|粤版|港乐|广东话|\bcantonese\b)"#,
+        pattern: #"(?:粤语|粤版|港乐|广东话|(?<![a-z0-9])cantonese(?![a-z0-9]))"#,
         options: [.caseInsensitive]
     )
     private static let explicitMandarinVersionRegex = try? NSRegularExpression(
-        pattern: #"(?:\bchinese\s*ver(?:sion)?\b|\bmandarin\s*ver(?:sion)?\b|中文版|国语版|普通话版|华语版)"#,
+        pattern: #"(?:(?<![a-z0-9])chinese\s*ver(?:sion)?(?![a-z0-9])|(?<![a-z0-9])mandarin\s*ver(?:sion)?(?![a-z0-9])|中文版|国语版|普通话版|华语版)"#,
         options: [.caseInsensitive]
     )
     private static let explicitCantoneseVersionRegex = try? NSRegularExpression(
-        pattern: #"(?:\bcantonese\s*ver(?:sion)?\b|粤语版|粤版|广东版)"#,
+        pattern: #"(?:(?<![a-z0-9])cantonese\s*ver(?:sion)?(?![a-z0-9])|粤语版|粤版|广东版)"#,
         options: [.caseInsensitive]
     )
     private static let explicitEnglishVersionRegex = try? NSRegularExpression(
-        pattern: #"(?:\benglish\s*ver(?:sion)?\b|\beng\s*ver(?:sion)?\b|英文版|英语版)"#,
+        pattern: #"(?:(?<![a-z0-9])english\s*ver(?:sion)?(?![a-z0-9])|(?<![a-z0-9])eng\s*ver(?:sion)?(?![a-z0-9])|英文版|英语版)"#,
         options: [.caseInsensitive]
     )
     private static let explicitJapaneseVersionRegex = try? NSRegularExpression(
-        pattern: #"(?:\bjapanese\s*ver(?:sion)?\b|\bjpn?\s*ver(?:sion)?\b|日语版|日文版)"#,
+        pattern: #"(?:(?<![a-z0-9])japanese\s*ver(?:sion)?(?![a-z0-9])|(?<![a-z0-9])jpn?\s*ver(?:sion)?(?![a-z0-9])|日语版|日文版)"#,
         options: [.caseInsensitive]
     )
     private static let explicitKoreanVersionRegex = try? NSRegularExpression(
-        pattern: #"(?:\bkorean\s*ver(?:sion)?\b|\bkor\s*ver(?:sion)?\b|\bkr\s*ver(?:sion)?\b|韩语版|韩文版)"#,
+        pattern: #"(?:(?<![a-z0-9])korean\s*ver(?:sion)?(?![a-z0-9])|(?<![a-z0-9])kor\s*ver(?:sion)?(?![a-z0-9])|(?<![a-z0-9])kr\s*ver(?:sion)?(?![a-z0-9])|韩语版|韩文版)"#,
         options: [.caseInsensitive]
     )
 

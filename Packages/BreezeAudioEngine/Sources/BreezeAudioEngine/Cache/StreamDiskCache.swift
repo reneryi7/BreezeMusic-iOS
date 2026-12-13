@@ -544,14 +544,11 @@ public actor StreamDiskCache {
         )
     }
 
-    /// Pins a cache key while active playback/decoding holds the file open so LRU eviction skips it.
+    /// Pins a cache key while active playback/decoding holds the file open so LRU eviction skips it
+    /// without distorting its original LRU access order once unpinned.
     public func pin(key: String) {
         ensureLoaded()
         pinnedCounts[key, default: 0] += 1
-        if var entry = entries[key] {
-            entry.lastAccessedAtMs = nowEpochMs()
-            entries[key] = entry
-        }
     }
 
     public func unpin(key: String) {

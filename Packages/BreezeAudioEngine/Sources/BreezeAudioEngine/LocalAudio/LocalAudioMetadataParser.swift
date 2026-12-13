@@ -404,7 +404,8 @@ public enum LocalAudioMetadataParser: Sendable {
             let chunkId = String(bytes: chunkHeader[0 ..< 4], encoding: .ascii) ?? ""
             let chunkSize = Int64(readUInt32LE(chunkHeader, at: 4))
             let paddedSize = chunkSize + (chunkSize & 1)
-            let nextOffset = reader.position + paddedSize
+            let chunkDataStart = reader.position
+            let nextOffset = chunkDataStart + paddedSize
 
             switch chunkId {
             case "fmt ":
@@ -442,8 +443,10 @@ public enum LocalAudioMetadataParser: Sendable {
                 break
             }
 
-            if nextOffset <= reader.position || nextOffset > reader.fileLength { break }
-            reader.seek(to: nextOffset)
+            if nextOffset <= chunkDataStart || nextOffset > reader.fileLength { break }
+            if reader.position != nextOffset {
+                reader.seek(to: nextOffset)
+            }
         }
 
         if byteRate > 0 {

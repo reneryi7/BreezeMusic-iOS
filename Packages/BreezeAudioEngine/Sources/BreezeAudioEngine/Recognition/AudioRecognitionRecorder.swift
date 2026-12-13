@@ -682,10 +682,11 @@ public final class AudioRecognitionRecorder: @unchecked Sendable {
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: 250_000_000)
                 guard let self else { return }
-                self.lifecycleLock.lock()
-                let active = self.recordingFlag && self.sessionId == expectedSessionId
-                let elapsedNs = DispatchTime.now().uptimeNanoseconds &- self.lastNonEmptyInputTimeNs
-                self.lifecycleLock.unlock()
+                let (active, elapsedNs): (Bool, UInt64) = self.lifecycleLock.withLock {
+                    let isActive = self.recordingFlag && self.sessionId == expectedSessionId
+                    let elapsed = DispatchTime.now().uptimeNanoseconds &- self.lastNonEmptyInputTimeNs
+                    return (isActive, elapsed)
+                }
                 guard active else { return }
                 if elapsedNs >= Self.zeroInputTimeoutNs {
                     self.abortForExternalReason(
