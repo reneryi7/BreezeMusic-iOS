@@ -44,33 +44,50 @@ jobs:
       - name: Select Available iOS 17+ Simulator
         id: sim
         run: |
-          SIM_UDID=$(python3 - <<'PY'
-          import json, subprocess, sys
+          xcrun simctl list > /dev/null
+          SIM_INFO=$(python3 - <<'PY'
+          import json, re, subprocess, sys
           data = json.loads(subprocess.check_output(["xcrun", "simctl", "list", "devices", "available", "--json"]))
           candidates = []
           for runtime, devices in data.get("devices", {}).items():
-              if "iOS-" not in runtime:
+              m = re.search(r"iOS-(\d+)-(\d+)", runtime)
+              if not m:
                   continue
+              major, minor = int(m.group(1)), int(m.group(2))
+              if major < 17:
+                  continue
+              # Prefer iOS 18.x matching Xcode 16 SDK, then 17.x, then newer runtimes
+              sdk_priority = 2 if major == 18 else (1 if major == 17 else 0)
               for dev in devices:
-                  if dev.get("isAvailable") and "iPhone" in dev.get("name", ""):
-                      candidates.append((runtime, dev["name"], dev["udid"]))
+                  name = dev.get("name", "")
+                  if dev.get("isAvailable") and "iPhone" in name:
+                      model_priority = 0 if "SE" in name else 1
+                      candidates.append((sdk_priority, major, minor, model_priority, name, dev["udid"]))
           candidates.sort(reverse=True)
           if not candidates:
               sys.exit("No available iPhone Simulator found")
-          print(candidates[0][2])
+          best = candidates[0]
+          print(f"{best[5]}|{best[4]} (iOS {best[1]}.{best[2]})")
           PY
           )
+          SIM_UDID="${SIM_INFO%%|*}"
+          SIM_LABEL="${SIM_INFO#*|}"
+          SIM_ARCH="$(uname -m)"
           echo "udid=${SIM_UDID}" >> "$GITHUB_OUTPUT"
-          echo "Selected Simulator UDID: ${SIM_UDID}"
+          echo "arch=${SIM_ARCH}" >> "$GITHUB_OUTPUT"
+          echo "Selected Simulator: ${SIM_LABEL} [${SIM_UDID}] (${SIM_ARCH})"
 
       - name: Run Local Swift Package Unit Tests (iOS Simulator)
         run: |
           set -euo pipefail
-          DEST="platform=iOS Simulator,id=${{ steps.sim.outputs.udid }}"
+          DEST="platform=iOS Simulator,id=${{ steps.sim.outputs.udid }},arch=${{ steps.sim.outputs.arch }}"
           PKG_CACHE="$PWD/build/SourcePackages"
+          FAILED_PKGS=()
           for pkg in BreezeCore BreezeKugouKit BreezeRecommendation BreezeDspCore BreezeAudioEngine BreezeDesignSystem; do
             echo "=== Testing Package: ${pkg} ==="
+            set +e
             (
+              set -euo pipefail
               cd "Packages/${pkg}"
               SCHEME=$(python3 - "${pkg}" <<'PY'
           import json, subprocess, sys
@@ -96,14 +113,24 @@ jobs:
                 -derivedDataPath "$PWD/../../build/PackageDerivedData/${pkg}" \
                 CODE_SIGNING_ALLOWED=NO
             )
+            PKG_STATUS=$?
+            set -e
+            if [ "${PKG_STATUS}" -ne 0 ]; then
+              echo "::error::Package tests failed: ${pkg} (exit code ${PKG_STATUS})"
+              FAILED_PKGS+=("${pkg}")
+            fi
           done
+          if [ "${#FAILED_PKGS[@]}" -gt 0 ]; then
+            echo "::error::One or more Swift packages failed: ${FAILED_PKGS[*]}"
+            exit 1
+          fi
 
       - name: Run BreezeMusicTests Integration Smoke Suite
         run: |
           xcodebuild test \
             -project BreezeMusic.xcodeproj \
             -scheme BreezeMusic \
-            -destination "platform=iOS Simulator,id=${{ steps.sim.outputs.udid }}" \
+            -destination "platform=iOS Simulator,id=${{ steps.sim.outputs.udid }},arch=${{ steps.sim.outputs.arch }}" \
             -clonedSourcePackagesDirPath "$PWD/build/SourcePackages" \
             -derivedDataPath "$PWD/build/TestDerivedData" \
             CODE_SIGNING_ALLOWED=NO

@@ -121,6 +121,15 @@ final class SecurityAndStorageTests: XCTestCase {
         ]
         XCTAssertFalse(SecurityGuards.isSafeImagePayload(Data(bombPngBytes)))
 
+        // Extreme UInt32.max x UInt32.max PNG header must be rejected cleanly without integer overflow traps
+        let extremePngBytes: [UInt8] = [
+            0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,
+            0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52,
+            0xFF, 0xFF, 0xFF, 0xFF,
+            0xFF, 0xFF, 0xFF, 0xFF
+        ]
+        XCTAssertFalse(SecurityGuards.isSafeImagePayload(Data(extremePngBytes)))
+
         // Non-image HTML payload disguised as cover image
         let htmlPayload = Data("<html><body>not an image</body></html>".utf8)
         XCTAssertFalse(SecurityGuards.isSafeImagePayload(htmlPayload))

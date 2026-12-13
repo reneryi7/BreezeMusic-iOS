@@ -191,7 +191,7 @@ schemes:
       config: Debug
     test:
       config: Debug
-      testTargets:
+      targets:
         - BreezeMusicTests
     profile:
       config: Release

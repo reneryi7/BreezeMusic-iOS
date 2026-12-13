@@ -382,8 +382,8 @@ public enum SecurityGuards: Sendable {
         if count >= 24 && bytes[0] == 0x89 && bytes[1] == 0x50 && bytes[2] == 0x4E && bytes[3] == 0x47 {
             let w = readUInt32BE(bytes, offset: 16)
             let h = readUInt32BE(bytes, offset: 20)
-            if w > 0 && h > 0 && w <= UInt32(Int.max) && h <= UInt32(Int.max) {
-                return (Int(w), Int(h))
+            if w > 0 && h > 0, let width = Int(exactly: w), let height = Int(exactly: h) {
+                return (width, height)
             }
             return nil
         }
@@ -438,8 +438,8 @@ public enum SecurityGuards: Sendable {
                 let rawW = Int32(bitPattern: readUInt32LE(bytes, offset: 18))
                 let rawH = Int32(bitPattern: readUInt32LE(bytes, offset: 22))
                 let absH = Int64(rawH) < 0 ? -Int64(rawH) : Int64(rawH)
-                if rawW > 0 && absH > 0 && absH <= Int64(Int.max) {
-                    return (Int(rawW), Int(absH))
+                if rawW > 0 && absH > 0, let width = Int(exactly: rawW), let height = Int(exactly: absH) {
+                    return (width, height)
                 }
             }
             return nil
