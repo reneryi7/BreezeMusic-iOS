@@ -29,7 +29,13 @@ public actor KugouCsccReporter {
         expectedContext: AccountContext? = nil
     ) async -> Bool {
         guard deltaSeconds >= 5 else { return false }
-        guard let ctx = expectedContext ?? (await sessionManager.context()) else { return false }
+        let resolvedCtx: AccountContext?
+        if let expectedContext {
+            resolvedCtx = expectedContext
+        } else {
+            resolvedCtx = await sessionManager.context()
+        }
+        guard let ctx = resolvedCtx else { return false }
         let uid = ctx.session.userId
 
         if !force, let lastAt = lastReportAtByUser[uid], Date().timeIntervalSince(lastAt) < Self.minReportIntervalSec {

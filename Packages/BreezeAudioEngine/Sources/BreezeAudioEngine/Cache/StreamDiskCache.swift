@@ -283,7 +283,7 @@ public final class SafeMediaRedirectDelegate: NSObject, URLSessionTaskDelegate, 
 
     public func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
         lock.withLock {
-            redirectCounts.removeValue(forKey: task.taskIdentifier)
+            _ = redirectCounts.removeValue(forKey: task.taskIdentifier)
         }
     }
 }

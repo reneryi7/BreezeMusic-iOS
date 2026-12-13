@@ -1264,7 +1264,13 @@ public actor PersonalRecommendationEngine {
 
         var usedFallbackPool = false
         var dedupedCandidates = initialBuilt
-        if unshownCount < targetSize + 6 && (await cloudDataSource.isAccountUnchanged(since: initialAccountToken)) {
+        let shouldDeepRecall: Bool
+        if unshownCount < targetSize + 6 {
+            shouldDeepRecall = await cloudDataSource.isAccountUnchanged(since: initialAccountToken)
+        } else {
+            shouldDeepRecall = false
+        }
+        if shouldDeepRecall {
             let deepIdx = batchIdx + 1
             let fallbackLang = recallLangCodes.first
                 ?? Self.resolveDiscoveryExploreLanguageCodes(preference: preference, snapshot: snapshot, batchIdx: deepIdx, maxCount: 1).first

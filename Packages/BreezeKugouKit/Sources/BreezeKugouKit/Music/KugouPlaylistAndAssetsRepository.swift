@@ -130,7 +130,13 @@ public actor KugouPlaylistAndAssetsRepository {
         expectedContext: AccountContext? = nil,
         onProgress: (@Sendable ([Song]) async -> Void)? = nil
     ) async throws -> PlaylistSongsFetchResult {
-        let session = (expectedContext ?? (await sessionManager.context()))?.session
+        let resolvedCtx: AccountContext?
+        if let expectedContext {
+            resolvedCtx = expectedContext
+        } else {
+            resolvedCtx = await sessionManager.context()
+        }
+        let session = resolvedCtx?.session
         let effectiveGid = KugouSongParser.decodeGcidIfNeeded(
             (playlist.isFavorite && playlist.listCreateGid.lowercased().hasPrefix("collection_"))
                 ? playlist.listCreateGid

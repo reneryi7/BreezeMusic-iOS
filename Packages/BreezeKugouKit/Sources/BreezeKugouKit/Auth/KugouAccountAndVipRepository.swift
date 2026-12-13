@@ -209,7 +209,13 @@ public actor KugouAccountAndVipRepository {
         }
         let upgrade = try await claimDailyVipUpgrade(expectedContext: expectedContext)
         let today = KugouSongParser.chinaTodayDateKey()
-        if let ctx = expectedContext ?? (await sessionManager.context()) {
+        let resolvedCtx: AccountContext?
+        if let expectedContext {
+            resolvedCtx = expectedContext
+        } else {
+            resolvedCtx = await sessionManager.context()
+        }
+        if let ctx = resolvedCtx {
             if primary.outcome == .success || primary.outcome == .alreadyDone {
                 await sessionManager.markVipCompletedDay(userId: ctx.session.userId, day: today)
             }

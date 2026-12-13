@@ -406,7 +406,7 @@ public actor RecommendationPreferenceRepository {
             expectedContext: accountCtx
         )) ?? false
 
-        if synced && (await cloudClient.sessionManager.isCurrent(accountCtx)) {
+        if synced, await cloudClient.sessionManager.isCurrent(accountCtx) {
             _ = await Self.sendCloudPersonalFmAction(
                 cloudClient: cloudClient,
                 action: "update_recommend_source",
@@ -455,7 +455,7 @@ public actor RecommendationPreferenceRepository {
             expectedContext: accountCtx
         )) ?? false
 
-        if synced && (await cloudClient.sessionManager.isCurrent(accountCtx)) {
+        if synced, await cloudClient.sessionManager.isCurrent(accountCtx) {
             _ = await Self.sendCloudPersonalFmAction(
                 cloudClient: cloudClient,
                 action: "update_recommend_source",

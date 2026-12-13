@@ -11,7 +11,7 @@ on:
 jobs:
   build-ios-ipa:
     name: Test & Build Pure Native iOS 17+ IPA / TIPA
-    runs-on: macos-15
+    runs-on: macos-26
     permissions:
       contents: write
 
@@ -19,8 +19,9 @@ jobs:
       - name: Checkout Repository
         uses: actions/checkout@v4
 
-      - name: Inspect Xcode & Install Build Tools (XcodeGen, ldid)
+      - name: Select Xcode 26+ & Install Build Tools (XcodeGen, ldid)
         run: |
+          ls -d /Applications/Xcode*.app || true
           xcodebuild -version
           brew install xcodegen ldid
 
@@ -47,6 +48,9 @@ jobs:
           xcrun simctl list > /dev/null
           SIM_INFO=$(python3 - <<'PY'
           import json, re, subprocess, sys
+          sdk_ver = subprocess.check_output(["xcrun", "--sdk", "iphonesimulator", "--show-sdk-version"], text=True).strip()
+          sdk_match = re.match(r"(\d+)", sdk_ver)
+          sdk_major = int(sdk_match.group(1)) if sdk_match else 0
           data = json.loads(subprocess.check_output(["xcrun", "simctl", "list", "devices", "available", "--json"]))
           candidates = []
           for runtime, devices in data.get("devices", {}).items():
@@ -56,8 +60,7 @@ jobs:
               major, minor = int(m.group(1)), int(m.group(2))
               if major < 17:
                   continue
-              # Prefer iOS 18.x matching Xcode 16 SDK, then 17.x, then newer runtimes
-              sdk_priority = 2 if major == 18 else (1 if major == 17 else 0)
+              sdk_priority = 1 if (sdk_major > 0 and major == sdk_major) else 0
               for dev in devices:
                   name = dev.get("name", "")
                   if dev.get("isAvailable") and "iPhone" in name:
@@ -67,7 +70,7 @@ jobs:
           if not candidates:
               sys.exit("No available iPhone Simulator found")
           best = candidates[0]
-          print(f"{best[5]}|{best[4]} (iOS {best[1]}.{best[2]})")
+          print(f"{best[5]}|{best[4]} (iOS {best[1]}.{best[2]}, SDK {sdk_ver})")
           PY
           )
           SIM_UDID="${SIM_INFO%%|*}"

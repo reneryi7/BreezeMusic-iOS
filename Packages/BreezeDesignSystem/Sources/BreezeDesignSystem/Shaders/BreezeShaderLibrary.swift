@@ -653,7 +653,6 @@ public struct BreezeAmbientBackgroundView<CoverArtwork: View>: View {
 
     /// Progressive iOS 18+ Apple native 3×3 `MeshGradient` aurora with irrational-frequency organic drift.
     @available(iOS 18.0, *)
-    @ViewBuilder
     private func ios18FluidAuroraMesh(
         resolved: CoverMeshColors,
         time t: Double,
@@ -667,36 +666,44 @@ public struct BreezeAmbientBackgroundView<CoverArtwork: View>: View {
         let m3 = resolved.meshTertiarySRGB
 
         let abyss = SRGBColor(rgbHex: 0x060A14)
+        let abyssColor = abyss.swiftUIColor
         let midA = abyss.lerpOKLab(to: p, t: 0.62).swiftUIColor
         let midB = abyss.lerpOKLab(to: s, t: 0.56).swiftUIColor
         let midC = abyss.lerpOKLab(to: q, t: 0.52).swiftUIColor
+        let bottomMidColor = m3.lerpOKLab(to: q, t: 0.38).swiftUIColor
 
-        let mx = Float(0.50 + 0.16 * cos(t * 0.181) + 0.07 * sin(t * 0.293))
-        let my = Float(0.50 + 0.15 * sin(t * 0.211) + 0.06 * cos(t * 0.157))
-        let topMidX = Float(0.50 + 0.14 * sin(t * 0.149))
-        let botMidX = Float(0.50 + 0.14 * cos(t * 0.137))
-        let leftMidY = Float(0.50 + 0.14 * cos(t * 0.163))
-        let rightMidY = Float(0.50 + 0.14 * sin(t * 0.173))
+        let mxD: Double = 0.50 + 0.16 * cos(t * 0.181) + 0.07 * sin(t * 0.293)
+        let myD: Double = 0.50 + 0.15 * sin(t * 0.211) + 0.06 * cos(t * 0.157)
+        let topMidXD: Double = 0.50 + 0.14 * sin(t * 0.149)
+        let botMidXD: Double = 0.50 + 0.14 * cos(t * 0.137)
+        let leftMidYD: Double = 0.50 + 0.14 * cos(t * 0.163)
+        let rightMidYD: Double = 0.50 + 0.14 * sin(t * 0.173)
 
-        ZStack {
+        let points: [SIMD2<Float>] = [
+            SIMD2<Float>(0.0, 0.0), SIMD2<Float>(Float(topMidXD), 0.0), SIMD2<Float>(1.0, 0.0),
+            SIMD2<Float>(0.0, Float(leftMidYD)), SIMD2<Float>(Float(mxD), Float(myD)), SIMD2<Float>(1.0, Float(rightMidYD)),
+            SIMD2<Float>(0.0, 1.0), SIMD2<Float>(Float(botMidXD), 1.0), SIMD2<Float>(1.0, 1.0)
+        ]
+
+        let colors: [Color] = [
+            m1.swiftUIColor, midA, m2.swiftUIColor,
+            midC, midB, m3.swiftUIColor,
+            abyssColor, bottomMidColor, abyssColor
+        ]
+
+        let dimAlpha: Double = min(lyricDim * 0.68, 0.80)
+
+        return ZStack {
             MeshGradient(
                 width: 3,
                 height: 3,
-                points: [
-                    SIMD2<Float>(0.0, 0.0), SIMD2<Float>(topMidX, 0.0), SIMD2<Float>(1.0, 0.0),
-                    SIMD2<Float>(0.0, leftMidY), SIMD2<Float>(mx, my), SIMD2<Float>(1.0, rightMidY),
-                    SIMD2<Float>(0.0, 1.0), SIMD2<Float>(botMidX, 1.0), SIMD2<Float>(1.0, 1.0)
-                ],
-                colors: [
-                    m1.swiftUIColor, midA, m2.swiftUIColor,
-                    midC, midB, m3.swiftUIColor,
-                    abyss.swiftUIColor, m3.lerpOKLab(to: q, t: 0.38).swiftUIColor, abyss.swiftUIColor
-                ],
+                points: points,
+                colors: colors,
                 smoothsColors: true
             )
 
             if lyricDim > 0.005 {
-                Color(rgbHex: 0x060911, alpha: min(lyricDim * 0.68, 0.80))
+                Color(rgbHex: 0x060911, alpha: dimAlpha)
             }
         }
     }

@@ -567,7 +567,12 @@ public actor KugouCommentsRepository {
         specialChildId: String = ""
     ) async throws -> [SongComment] {
         guard !commentId.isEmpty else { return [] }
-        let mixId = commentMixSongIdCache[commentId] ?? (await resolveMixSongId(for: song))
+        let mixId: Int64
+        if let cachedMixId = commentMixSongIdCache[commentId] {
+            mixId = cachedMixId
+        } else {
+            mixId = await resolveMixSongId(for: song)
+        }
         let extData = song.hash.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let session = await sessionManager.context()?.session
         let effectiveChildId = (!specialChildId.isEmpty && specialChildId != "0")

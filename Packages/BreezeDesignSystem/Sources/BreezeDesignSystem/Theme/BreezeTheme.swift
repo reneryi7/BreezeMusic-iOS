@@ -727,10 +727,11 @@ private struct BreezeThemeRootModifier: ViewModifier {
 
 public extension View {
     /// Injects `BreezeThemeManager`, `BreezeColorPalette`, and preferred color scheme down the SwiftUI hierarchy.
+    @MainActor
     func breezeTheme(
-        manager: BreezeThemeManager = .shared,
+        manager: BreezeThemeManager? = nil,
         darkThemeOverride: Bool? = nil
     ) -> some View {
-        modifier(BreezeThemeRootModifier(themeManager: manager, darkThemeOverride: darkThemeOverride))
+        modifier(BreezeThemeRootModifier(themeManager: manager ?? .shared, darkThemeOverride: darkThemeOverride))
     }
 }

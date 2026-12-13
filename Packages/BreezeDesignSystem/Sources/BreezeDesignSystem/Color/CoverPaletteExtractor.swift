@@ -464,7 +464,7 @@ public final class CoverPaletteExtractor: @unchecked Sendable {
             let created = Task<CoverMeshColors?, Never>(priority: .utility) { [weak self] in
                 defer {
                     self?.inFlightLock.withLock {
-                        self?.inFlightTasks.removeValue(forKey: effectiveKey)
+                        _ = self?.inFlightTasks.removeValue(forKey: effectiveKey)
                     }
                 }
                 guard let self else { return nil }
