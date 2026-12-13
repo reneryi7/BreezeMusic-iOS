@@ -825,16 +825,15 @@ private struct MainCommentCardView: View {
                         VStack(alignment: .leading, spacing: 6) {
                             ForEach(comment.replies.prefix(2)) { reply in
                                 let repText = KugouCommentEmojiParser.formatContent(reply.content)
-                                HStack(alignment: .top, spacing: 4) {
-                                    Text("\(reply.userName)：")
-                                        .breezeFont(.labelMedium)
-                                        .foregroundStyle(palette.accent)
-                                    + Text(repText)
-                                        .breezeFont(.bodySmall)
-                                        .foregroundStyle(palette.primaryText.opacity(0.90))
-                                }
-                                .lineLimit(2)
-                                .multilineTextAlignment(.leading)
+                                let authorText = Text("\(reply.userName)：")
+                                    .font(BreezeTypography.labelMedium)
+                                    .foregroundStyle(palette.accent)
+                                let bodyText = Text(repText)
+                                    .font(BreezeTypography.bodySmall)
+                                    .foregroundStyle(palette.primaryText.opacity(0.90))
+                                Text("\(authorText)\(bodyText)")
+                                    .lineLimit(2)
+                                    .multilineTextAlignment(.leading)
                             }
                             HStack(spacing: 4) {
                                 Text("查看全部 \(max(comment.replyCount, comment.replies.count)) 条回复")
@@ -1117,13 +1116,14 @@ private struct FloorTreeRowView: View {
                 VStack(alignment: .leading, spacing: 5) {
                     Group {
                         if let replyToUser, !replyToUser.isEmpty, level >= 2 {
-                            Text("回复 ")
+                            let prefix = Text("回复 ")
                                 .foregroundStyle(palette.secondaryText)
-                            + Text("@\(replyToUser) ")
+                            let mention = Text("@\(replyToUser) ")
                                 .foregroundStyle(branchTint)
                                 .fontWeight(.semibold)
-                            + Text(KugouCommentEmojiParser.formatContent(comment.content))
+                            let body = Text(KugouCommentEmojiParser.formatContent(comment.content))
                                 .foregroundStyle(palette.primaryText)
+                            Text("\(prefix)\(mention)\(body)")
                         } else {
                             Text(KugouCommentEmojiParser.formatContent(comment.content))
                                 .foregroundStyle(palette.primaryText)
@@ -1231,11 +1231,12 @@ public struct CommentDialogueSheet: View {
                                     VStack(alignment: .leading, spacing: 5) {
                                         Group {
                                             if let target = node.comment.replyUserName, !target.isEmpty, node.level >= 2 {
-                                                Text("回复 @\(target)：")
+                                                let prefix = Text("回复 @\(target)：")
                                                     .foregroundStyle(levelColor)
                                                     .fontWeight(.semibold)
-                                                + Text(KugouCommentEmojiParser.formatContent(node.comment.content))
+                                                let body = Text(KugouCommentEmojiParser.formatContent(node.comment.content))
                                                     .foregroundStyle(palette.primaryText)
+                                                Text("\(prefix)\(body)")
                                             } else {
                                                 Text(KugouCommentEmojiParser.formatContent(node.comment.content))
                                                     .foregroundStyle(palette.primaryText)

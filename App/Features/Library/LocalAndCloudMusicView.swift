@@ -332,8 +332,9 @@ public final class LocalAndCloudMusicViewModel {
                 pageSize: 100,
                 enrichMetadata: true,
                 onPageLoaded: { [weak self] partial in
+                    let viewModel = self
                     await MainActor.run {
-                        self?.cloudSummary = partial
+                        viewModel?.cloudSummary = partial
                     }
                 }
             )
@@ -430,6 +431,18 @@ public final class LocalAndCloudMusicViewModel {
     ) {
         let client = kugouClient
         let localService = localMusicService
+        let onUploadProgress: KugouCloudDiskRepository.UploadProgressCallback = { [weak self] stage, progress, uploadedBytes, uploadedParts, totalParts in
+            let viewModel = self
+            Task { @MainActor in
+                viewModel?.updateUploadTask(taskId: taskId) { t in
+                    t.stage = stage
+                    t.progress = progress
+                    t.uploadedBytes = uploadedBytes
+                    t.uploadedParts = uploadedParts
+                    t.totalParts = totalParts
+                }
+            }
+        }
         let job = Task { [weak self] in
             var scopedFolderURL: URL?
             var effectiveFileURL = fileURL
@@ -452,45 +465,29 @@ public final class LocalAndCloudMusicViewModel {
                     durationMs: item.durationMs,
                     bitrateKbps: item.bitrateKbps,
                     autoMatch: true,
-                    onProgress: { stage, progress, uploadedBytes, uploadedParts, totalParts in
-                        Task { @MainActor [weak self] in
-                            self?.updateUploadTask(taskId: taskId) { t in
-                                t.stage = stage
-                                t.progress = progress
-                                t.uploadedBytes = uploadedBytes
-                                t.uploadedParts = uploadedParts
-                                t.totalParts = totalParts
-                            }
-                        }
-                    }
+                    onProgress: onUploadProgress
                 )
-                await MainActor.run { [weak self] in
-                    self?.updateUploadTask(taskId: taskId) { t in
-                        t.stage = result.instantUpload ? .instantCompleted : .completed
-                        t.progress = 1.0
-                        t.isInstantUpload = result.instantUpload
-                        t.matchedOfficialTrack = result.matchedOfficial
-                        t.errorMessage = nil
-                    }
-                    self?.uploadJobs.removeValue(forKey: taskId)
+                self?.updateUploadTask(taskId: taskId) { t in
+                    t.stage = result.instantUpload ? .instantCompleted : .completed
+                    t.progress = 1.0
+                    t.isInstantUpload = result.instantUpload
+                    t.matchedOfficialTrack = result.matchedOfficial
+                    t.errorMessage = nil
                 }
+                self?.uploadJobs.removeValue(forKey: taskId)
                 await self?.loadCloudDisk(force: true)
             } catch is CancellationError {
-                await MainActor.run { [weak self] in
-                    self?.updateUploadTask(taskId: taskId) { t in
-                        t.stage = .cancelled
-                        t.errorMessage = "已取消"
-                    }
-                    self?.uploadJobs.removeValue(forKey: taskId)
+                self?.updateUploadTask(taskId: taskId) { t in
+                    t.stage = .cancelled
+                    t.errorMessage = "已取消"
                 }
+                self?.uploadJobs.removeValue(forKey: taskId)
             } catch {
-                await MainActor.run { [weak self] in
-                    self?.updateUploadTask(taskId: taskId) { t in
-                        t.stage = .failed
-                        t.errorMessage = error.localizedDescription
-                    }
-                    self?.uploadJobs.removeValue(forKey: taskId)
+                self?.updateUploadTask(taskId: taskId) { t in
+                    t.stage = .failed
+                    t.errorMessage = error.localizedDescription
                 }
+                self?.uploadJobs.removeValue(forKey: taskId)
             }
         }
         uploadJobs[taskId] = job

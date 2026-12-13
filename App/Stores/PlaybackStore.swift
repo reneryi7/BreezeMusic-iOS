@@ -540,7 +540,7 @@ public final class PlaybackStore: PlayerStageViewModelProtocol {
 
     public func togglePlayPause() {
         guard let song = currentSong else {
-            if let first = queue.first {
+            if !queue.isEmpty {
                 playQueue(songs: queue, startIndex: 0, sourceKey: activeQueueSourceKey, isPersonalFm: isPersonalFmQueue)
             }
             return

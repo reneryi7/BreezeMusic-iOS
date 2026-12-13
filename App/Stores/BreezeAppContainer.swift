@@ -852,7 +852,7 @@ public final class BreezeAppContainer {
                 guard let self else { return }
                 await self.discoverViewModel.loadDailyRecommend(forceRefresh: false)
                 let songs = self.discoverViewModel.activeDailySongs
-                if let first = songs.first {
+                if !songs.isEmpty {
                     self.playbackStore.playQueue(songs: songs, startIndex: 0, sourceKey: "daily_recommend")
                     self.showToast("开始播放今日每日推荐")
                 } else {
@@ -867,7 +867,7 @@ public final class BreezeAppContainer {
                     ? await self.discoverViewModel.refreshPersonalFm(force: false)
                     : self.discoverViewModel.personalFmCards
                 let songs = cards.map(\.song)
-                if let first = songs.first {
+                if !songs.isEmpty {
                     self.playbackStore.playQueue(
                         songs: songs,
                         startIndex: 0,
@@ -1490,7 +1490,7 @@ public final class BreezeAppContainer {
         for line in lyric.lines {
             let text = line.text.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !text.isEmpty else { continue }
-            let ms = max(0, line.timeMs)
+            let ms = max(0, line.startTimeMs)
             let minutes = ms / 60_000
             let seconds = (ms % 60_000) / 1_000
             let centis = (ms % 1_000) / 10

@@ -113,8 +113,9 @@ public struct DailyRecommendView: View {
         .toolbar(.hidden, for: .navigationBar)
         .task {
             viewModel.bootstrapIfNeeded()
+            let needsDailyLoad = viewModel.dailyRecommendSongs.isEmpty
             async let dailyTask: Void = {
-                if viewModel.dailyRecommendSongs.isEmpty {
+                if needsDailyLoad {
                     await viewModel.loadDailyRecommend(forceRefresh: false)
                 }
             }()
