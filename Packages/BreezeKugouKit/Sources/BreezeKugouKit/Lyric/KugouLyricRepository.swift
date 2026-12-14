@@ -51,6 +51,10 @@ public actor KugouLyricRepository {
         cache.removeAll()
     }
 
+    public func cachedEntryCount() -> Int {
+        cache.count
+    }
+
     /// Searches and downloads the highest-scoring KRC/LRC lyrics for `song`.
     public func fetchLyrics(for song: Song, forceRefresh: Bool = false) async throws -> LyricData {
         let cacheKey = lyricCacheKey(for: song)

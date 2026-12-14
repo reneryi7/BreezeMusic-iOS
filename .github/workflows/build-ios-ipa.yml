@@ -153,6 +153,7 @@ jobs:
             -project BreezeMusic.xcodeproj \
             -scheme BreezeMusic \
             -configuration Release \
+            -destination "generic/platform=iOS" \
             -sdk iphoneos \
             -clonedSourcePackagesDirPath "$PWD/build/SourcePackages" \
             -derivedDataPath "$PWD/build/DerivedData" \
@@ -195,9 +196,18 @@ jobs:
           /usr/libexec/PlistBuddy -c "Print :NSExtension:NSExtensionPointIdentifier" "${APP_PATH}/PlugIns/BreezeWidgets.appex/Info.plist" >/dev/null
           /usr/libexec/PlistBuddy -c "Print :NSExtension:NSExtensionPointIdentifier" "${APP_PATH}/PlugIns/BreezeShareExtension.appex/Info.plist" >/dev/null
 
-          # Verify verification/ WebAssembly sandbox resources are bundled
+          # Verify verification/ WebAssembly sandbox resources & Metal shader bundle are present
           mkdir -p "${APP_PATH}/verification"
           cp -Rf App/Resources/verification/* "${APP_PATH}/verification/"
+          for req_asset in index.html verifycode.js verifycode_bg_ios.wasm; do
+            if [ ! -s "${APP_PATH}/verification/${req_asset}" ]; then
+              echo "Error: Missing or empty verification asset: ${APP_PATH}/verification/${req_asset}" >&2
+              exit 1
+            fi
+          done
+          if [ ! -d "${APP_PATH}/BreezeDesignSystem_BreezeDesignSystem.bundle" ]; then
+            echo "Warning: BreezeDesignSystem_BreezeDesignSystem.bundle not found directly inside ${APP_PATH}"
+          fi
 
           sign_embedded_frameworks() {
             local fw_dir="$1"
@@ -223,7 +233,7 @@ jobs:
                   if [[ "${file_desc}" == *"Mach-O"* ]]; then
                     echo "Pseudo-signing framework binary: ${fw_bin}"
                     codesign --remove-signature "${fw_bin}" >/dev/null 2>&1 || true
-                    ldid -S "${fw_bin}"
+                    ldid -Hsha256 -S "${fw_bin}"
                   fi
                 fi
               elif [ -f "${item}" ] && [ ! -L "${item}" ]; then
@@ -232,7 +242,7 @@ jobs:
                 if [[ "${file_desc}" == *"Mach-O"* ]]; then
                   echo "Pseudo-signing dylib: ${item}"
                   codesign --remove-signature "${item}" >/dev/null 2>&1 || true
-                  ldid -S "${item}"
+                  ldid -Hsha256 -S "${item}"
                 fi
               fi
             done < <(find "${fw_dir}" -depth \( -name "*.dylib" -o -name "*.framework" \) -print0)
@@ -247,7 +257,8 @@ jobs:
           fi
           sign_embedded_frameworks "${APP_PATH}/PlugIns/BreezeWidgets.appex/Frameworks"
           WIDGET_EXEC=$(/usr/libexec/PlistBuddy -c "Print :CFBundleExecutable" "${APP_PATH}/PlugIns/BreezeWidgets.appex/Info.plist")
-          ldid -SExtensions/BreezeWidgets/BreezeWidgets.entitlements "${APP_PATH}/PlugIns/BreezeWidgets.appex/${WIDGET_EXEC}"
+          codesign --remove-signature "${APP_PATH}/PlugIns/BreezeWidgets.appex/${WIDGET_EXEC}" >/dev/null 2>&1 || true
+          ldid -Hsha256 -SExtensions/BreezeWidgets/BreezeWidgets.entitlements "${APP_PATH}/PlugIns/BreezeWidgets.appex/${WIDGET_EXEC}"
 
           if [ ! -d "${APP_PATH}/PlugIns/BreezeShareExtension.appex" ]; then
             echo "Error: BreezeShareExtension.appex not embedded in ${APP_PATH}/PlugIns" >&2
@@ -255,10 +266,25 @@ jobs:
           fi
           sign_embedded_frameworks "${APP_PATH}/PlugIns/BreezeShareExtension.appex/Frameworks"
           SHARE_EXEC=$(/usr/libexec/PlistBuddy -c "Print :CFBundleExecutable" "${APP_PATH}/PlugIns/BreezeShareExtension.appex/Info.plist")
-          ldid -SExtensions/BreezeShareExtension/BreezeShareExtension.entitlements "${APP_PATH}/PlugIns/BreezeShareExtension.appex/${SHARE_EXEC}"
+          codesign --remove-signature "${APP_PATH}/PlugIns/BreezeShareExtension.appex/${SHARE_EXEC}" >/dev/null 2>&1 || true
+          ldid -Hsha256 -SExtensions/BreezeShareExtension/BreezeShareExtension.entitlements "${APP_PATH}/PlugIns/BreezeShareExtension.appex/${SHARE_EXEC}"
 
           MAIN_EXEC=$(/usr/libexec/PlistBuddy -c "Print :CFBundleExecutable" "${APP_PATH}/Info.plist")
-          ldid -SApp/BreezeMusic.entitlements "${APP_PATH}/${MAIN_EXEC}"
+          codesign --remove-signature "${APP_PATH}/${MAIN_EXEC}" >/dev/null 2>&1 || true
+          ldid -Hsha256 -SApp/BreezeMusic.entitlements "${APP_PATH}/${MAIN_EXEC}"
+
+          echo "=== Verified Mach-O arm64 slices ==="
+          for bin in \
+            "${APP_PATH}/${MAIN_EXEC}" \
+            "${APP_PATH}/PlugIns/BreezeWidgets.appex/${WIDGET_EXEC}" \
+            "${APP_PATH}/PlugIns/BreezeShareExtension.appex/${SHARE_EXEC}"; do
+            file_info=$(file -b "${bin}")
+            echo "${bin}: ${file_info}"
+            if [[ "${file_info}" != *"arm64"* ]]; then
+              echo "Error: Binary is not arm64 Mach-O: ${bin}" >&2
+              exit 1
+            fi
+          done
 
           verify_entitlements() {
             local label="$1"

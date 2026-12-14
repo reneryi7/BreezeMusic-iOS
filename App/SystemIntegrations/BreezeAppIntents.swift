@@ -186,9 +186,9 @@ public final class BreezeDeepLinkRouter {
 
 /// Launches BreezeMusic directly into zero-login on-device Audio Recognition.
 public struct RecognizeSongAppIntent: AppIntent {
-    public static var title: LocalizedStringResource = "听歌识曲"
-    public static var description = IntentDescription("打开微风音乐并立即开始免登录端侧听歌识曲。")
-    public static var openAppWhenRun: Bool = true
+    public static let title: LocalizedStringResource = "听歌识曲"
+    public static let description = IntentDescription("打开微风音乐并立即开始免登录端侧听歌识曲。")
+    public static let openAppWhenRun: Bool = true
 
     public init() {}
 
@@ -201,9 +201,9 @@ public struct RecognizeSongAppIntent: AppIntent {
 
 /// Opens BreezeMusic and starts playing today's Daily Recommendation playlist.
 public struct PlayDailyRecommendAppIntent: AppIntent {
-    public static var title: LocalizedStringResource = "播放每日推荐"
-    public static var description = IntentDescription("打开微风音乐并播放今日私人定制每日推荐。")
-    public static var openAppWhenRun: Bool = true
+    public static let title: LocalizedStringResource = "播放每日推荐"
+    public static let description = IntentDescription("打开微风音乐并播放今日私人定制每日推荐。")
+    public static let openAppWhenRun: Bool = true
 
     public init() {}
 
@@ -216,9 +216,9 @@ public struct PlayDailyRecommendAppIntent: AppIntent {
 
 /// Opens BreezeMusic and starts the Personal FM endless radio stream.
 public struct PlayPersonalFmAppIntent: AppIntent {
-    public static var title: LocalizedStringResource = "打开私人 FM"
-    public static var description = IntentDescription("打开微风音乐并开启私人漫游 FM 电台。")
-    public static var openAppWhenRun: Bool = true
+    public static let title: LocalizedStringResource = "打开私人 FM"
+    public static let description = IntentDescription("打开微风音乐并开启私人漫游 FM 电台。")
+    public static let openAppWhenRun: Bool = true
 
     public init() {}
 
@@ -233,9 +233,9 @@ public struct PlayPersonalFmAppIntent: AppIntent {
 /// Users can schedule this in Apple Shortcuts -> Automation (e.g., 00:25 daily, Run Immediately)
 /// with `openAppWhenRun = false` for 100% silent reliable daily renewal.
 public struct ClaimDailyVipAppIntent: AppIntent {
-    public static var title: LocalizedStringResource = "微风每日领 VIP"
-    public static var description = IntentDescription("静默执行酷狗概念版每日 VIP 签到与单日双次续期，推荐配合快捷指令定时自动化每天凌晨自动运行。")
-    public static var openAppWhenRun: Bool = false
+    public static let title: LocalizedStringResource = "微风每日领 VIP"
+    public static let description = IntentDescription("静默执行酷狗概念版每日 VIP 签到与单日双次续期，推荐配合快捷指令定时自动化每天凌晨自动运行。")
+    public static let openAppWhenRun: Bool = false
 
     public init() {}
 
@@ -247,14 +247,15 @@ public struct ClaimDailyVipAppIntent: AppIntent {
 
 /// Background audio playback toggle exposed to Shortcuts, Siri, and iPhone Action Button.
 public struct TogglePlaybackAppIntent: AudioPlaybackIntent {
-    public static var title: LocalizedStringResource = "播放或暂停微风音乐"
-    public static var description = IntentDescription("切换微风音乐当前曲目的播放与暂停状态。")
-    public static var openAppWhenRun: Bool = false
+    public static let title: LocalizedStringResource = "播放或暂停微风音乐"
+    public static let description = IntentDescription("切换微风音乐当前曲目的播放与暂停状态。")
+    public static let openAppWhenRun: Bool = false
 
     public init() {}
 
     @MainActor
     public func perform() async throws -> some IntentResult {
+        await BreezeAppContainer.shared.ensureHeadlessPlaybackReadyIfNeeded()
         BreezeDeepLinkRouter.shared.dispatch(.togglePlayPause)
         return .result()
     }
@@ -263,7 +264,7 @@ public struct TogglePlaybackAppIntent: AudioPlaybackIntent {
 // MARK: - AppShortcutsProvider (Siri Phrases & Spotlight Discovery)
 
 public struct BreezeAppShortcutsProvider: AppShortcutsProvider {
-    public static var shortcutTileColor: ShortcutTileColor = .blue
+    public static let shortcutTileColor: ShortcutTileColor = .blue
 
     @AppShortcutsBuilder
     public static var appShortcuts: [AppShortcut] {

@@ -1489,7 +1489,10 @@ public struct SearchScreenView: View {
         cornerRadius: CGFloat,
         symbol: String
     ) -> some View {
-        let resolvedURL = URL(string: urlString.replacingOccurrences(of: "{size}", with: "240"))
+        let normalized = urlString
+            .replacingOccurrences(of: "{size}", with: "240")
+            .replacingOccurrences(of: "http://", with: "https://")
+        let resolvedURL = URL(string: normalized)
         return AsyncImage(url: resolvedURL) { phase in
             switch phase {
             case .success(let image):

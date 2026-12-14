@@ -73,6 +73,8 @@ public final class LiveActivityLyricsManager {
 
     @ObservationIgnored private var deferredUpdateTask: Task<Void, Never>?
     @ObservationIgnored private var pauseCleanupTask: Task<Void, Never>?
+    @ObservationIgnored private var restartTask: Task<Void, Never>?
+    @ObservationIgnored private var activityGeneration: UInt64 = 0
 
     public init() {
         // Strictly disabled by default per architecture policy
@@ -144,6 +146,9 @@ public final class LiveActivityLyricsManager {
 
     /// Immediately ends all active BreezeMusic Live Activities (e.g., playback stopped or user toggled off).
     public func endAllActivitiesImmediately() {
+        activityGeneration &+= 1
+        restartTask?.cancel()
+        restartTask = nil
         deferredUpdateTask?.cancel()
         deferredUpdateTask = nil
         pauseCleanupTask?.cancel()
@@ -256,6 +261,10 @@ public final class LiveActivityLyricsManager {
         isFavorite: Bool,
         accentHex: UInt32
     ) {
+        activityGeneration &+= 1
+        let expectedGeneration = activityGeneration
+        restartTask?.cancel()
+        restartTask = nil
         deferredUpdateTask?.cancel()
         deferredUpdateTask = nil
 
@@ -276,14 +285,21 @@ public final class LiveActivityLyricsManager {
             accentHex: accentHex
         )
 
-        Task { @MainActor [weak self] in
+        restartTask = Task { @MainActor [weak self] in
             if let previousActivity {
                 await previousActivity.end(nil, dismissalPolicy: .immediate)
             }
             for stray in Activity<BreezeLyricsActivityAttributes>.activities where stray.attributes.songId != song.id {
                 await stray.end(nil, dismissalPolicy: .immediate)
             }
-            guard let self, self.isEnabled else { return }
+            guard let self,
+                  !Task.isCancelled,
+                  self.activityGeneration == expectedGeneration,
+                  self.isEnabled,
+                  self.currentIsPlaying,
+                  self.currentSong?.id == song.id else {
+                return
+            }
 
             do {
                 let content = ActivityContent(state: state, staleDate: Date().addingTimeInterval(600))
@@ -292,6 +308,13 @@ public final class LiveActivityLyricsManager {
                     content: content,
                     pushType: nil
                 )
+                guard !Task.isCancelled,
+                      self.activityGeneration == expectedGeneration,
+                      self.isEnabled,
+                      self.currentSong?.id == song.id else {
+                    await created.end(nil, dismissalPolicy: .immediate)
+                    return
+                }
                 self.currentActivity = created
                 self.isActivityRunning = true
                 self.recordSentState(

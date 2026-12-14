@@ -360,7 +360,12 @@ public final class LocalAndCloudMusicViewModel {
         guard !tracks.isEmpty else { return }
         var enqueued = 0
         for track in tracks {
-            guard let url = URL(string: track.uri) ?? URL(fileURLWithPath: track.uri) as URL? else { continue }
+            let url: URL
+            if track.uri.hasPrefix("/") {
+                url = URL(fileURLWithPath: track.uri)
+            } else {
+                url = URL(string: track.uri) ?? URL(fileURLWithPath: track.uri)
+            }
             let taskId = "cu_\(Int64(Date().timeIntervalSince1970 * 1000))_\(UUID().uuidString.prefix(6))"
             let item = CloudUploadTaskItem(
                 taskId: taskId,
@@ -399,8 +404,8 @@ public final class LocalAndCloudMusicViewModel {
 
         Task { [weak self] in
             guard let self else { return }
-            let stagedItems = await Task.detached(priority: .userInitiated) { () -> [(URL, String, LocalParsedAudioMetadata, Int64)] in
-                var results: [(URL, String, LocalParsedAudioMetadata, Int64)] = []
+            let stagedItems = await Task.detached(priority: .userInitiated) { () -> [(URL, String, ParsedLocalAudioMetadata, Int64)] in
+                var results: [(URL, String, ParsedLocalAudioMetadata, Int64)] = []
                 for rawURL in urls {
                     let accessed = rawURL.startAccessingSecurityScopedResource()
                     defer { if accessed { rawURL.stopAccessingSecurityScopedResource() } }
@@ -419,7 +424,7 @@ public final class LocalAndCloudMusicViewModel {
                     taskId: taskId,
                     sourceUri: stagedURL.absoluteString,
                     fileName: originalName,
-                    title: meta.title.isEmpty ? self.stripKnownAudioFileExtension(originalName) : meta.title,
+                    title: meta.title.isEmpty ? stripKnownAudioFileExtension(originalName) : meta.title,
                     artist: meta.artist,
                     extName: meta.format.lowercased(),
                     fileSizeBytes: size,
@@ -499,7 +504,6 @@ public final class LocalAndCloudMusicViewModel {
                     t.errorMessage = "已取消"
                 }
                 self?.uploadJobs.removeValue(forKey: taskId)
-                self?.cleanupStagedTempUploadFile(forTaskId: taskId)
             } catch {
                 self?.updateUploadTask(taskId: taskId) { t in
                     t.stage = .failed

@@ -51,7 +51,7 @@ public actor VerificationCoordinator {
     /// Suspends the caller until the UI resolves the challenge via `submit(requestId:answer:)`
     /// or cancels it via `cancel(requestId:)`.
     public func requestVerification(
-        type: Int = 1,
+        type: Int = 23,
         txAppId: String,
         message: String = "请完成安全验证",
         timeoutSeconds: TimeInterval = 180

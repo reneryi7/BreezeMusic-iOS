@@ -133,6 +133,7 @@ public final class PlaybackStore: PlayerStageViewModelProtocol {
     @ObservationIgnored public var onCurrentSongChanged: ((Song?) -> Void)?
     @ObservationIgnored public var onLikedSongsChanged: (([Song]) -> Void)?
     @ObservationIgnored public var onLyricPreferencesUpdated: ((LyricDisplayPreferences) -> Void)?
+    @ObservationIgnored public var onPlaybackPreferencesUpdated: ((SettingsPlaybackPreferences) -> Void)?
     @ObservationIgnored public var onCarModeStateUpdated: ((CarInterconnectState) -> Void)?
 
     // MARK: - Internal Bookkeeping, Single-Flight Tasks & Settlement
@@ -281,7 +282,7 @@ public final class PlaybackStore: PlayerStageViewModelProtocol {
         carSessionCoordinator.performColdStartEvaluation(currentPorts: initialPorts)
         carState = carSessionCoordinator.state
 
-        // 3. Restore persisted queue & last track metadata (safe paused ready state)
+        // 3. Restore persisted queue & last track metadata (respects `autoResumeOnLaunch`)
         let store = persistenceStore
         let envelope = await Task.detached(priority: .utility) {
             store.readCodable(PersistedPlaybackEnvelope.self, fromRelativePath: Self.persistenceFileName)
@@ -306,7 +307,7 @@ public final class PlaybackStore: PlayerStageViewModelProtocol {
             engine.setPitchSemitones(self.pitchSemitones)
             engine.setClimaxModeEnabled(self.climaxModeEnabled)
 
-            if !restoredQueue.isEmpty {
+            if playbackPreferences.autoResumeOnLaunch && !restoredQueue.isEmpty {
                 let safeIdx = min(max(snap.currentIndex, 0), restoredQueue.count - 1)
                 let restoredSong = snap.currentSong?.sanitized() ?? restoredQueue[safeIdx]
                 self.queue = restoredQueue
@@ -987,11 +988,21 @@ public final class PlaybackStore: PlayerStageViewModelProtocol {
                             break
                         }
                     }
-                    // Ensure optimistic removal remains applied locally
+                    // Ensure optimistic removal remains applied locally across cache, current track, remote controls & widgets
                     for key in Self.songMatchKeys(for: song) {
                         self.likedSongsByKey.removeValue(forKey: key)
                     }
                     self.cachedLikedSongsList.removeAll { Self.isSameSong($0, song) }
+                    if let cur = self.currentSong, Self.isSameSong(cur, song) {
+                        var patched = cur
+                        patched.isFavorite = false
+                        self.currentSong = patched
+                        self.isFavorite = false
+                        self.nowPlayingController.updateCommandFeedbackStates(isFavorite: false, playMode: self.playMode)
+                        self.syncWidgetSnapshot(forceReload: true, includeCoverUpdate: false)
+                        self.syncLiveActivityIfNeeded()
+                    }
+                    self.onLikedSongsChanged?(self.cachedLikedSongsList)
                 }
                 if targetFileId > 0 {
                     _ = try? await self.kugouClient.playlistsAndAssets.removeSongsFromPlaylist(
@@ -1187,6 +1198,7 @@ public final class PlaybackStore: PlayerStageViewModelProtocol {
             onSetLockScreenAndAvrcpLyricEnabled: { [weak self] on in
                 guard let self else { return }
                 self.playbackPreferences.avrcpLockScreenLyricEnabled = on
+                self.onPlaybackPreferencesUpdated?(self.playbackPreferences)
                 self.syncAvrcpLyricIfNeeded(force: true)
             },
             onUpdateAudioEffectConfig: { [weak self] cfg in self?.updateAudioEffectConfig(cfg) },
@@ -1732,6 +1744,9 @@ public final class PlaybackStore: PlayerStageViewModelProtocol {
             syncAvrcpLyricIfNeeded(force: forceExternalPush)
             syncLiveActivityIfNeeded()
             syncWidgetSnapshotOnLyricChange(force: forceExternalPush)
+            if pipEngine.preferences.enabled && !pipEngine.isPictureInPictureActive {
+                pipEngine.requestImmediateRender()
+            }
         }
     }
 
@@ -1874,7 +1889,7 @@ public final class PlaybackStore: PlayerStageViewModelProtocol {
         let next2Url = next2?.coverUrl ?? ""
         let allowNetwork = permissionCenter.isNetworkAccessEnabled
 
-        widgetCoverSyncTask = Task(priority: .utility) { [weak self] in
+        widgetCoverSyncTask = Task.detached(priority: .utility) { [weak self] in
             if let data = await Self.fetchCoverBytesForWidget(rawUrl: primaryUrl, allowNetwork: allowNetwork),
                let relPath = BreezeAppGroupBridge.shared.saveWidgetCoverData(data, slot: .primary) {
                 await MainActor.run { [weak self] in
@@ -1894,7 +1909,7 @@ public final class PlaybackStore: PlayerStageViewModelProtocol {
         }
     }
 
-    private static func fetchCoverBytesForWidget(rawUrl: String, allowNetwork: Bool) async -> Data? {
+    private nonisolated static func fetchCoverBytesForWidget(rawUrl: String, allowNetwork: Bool) async -> Data? {
         let trimmed = rawUrl.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
         if trimmed.hasPrefix("file://"), let fileURL = URL(string: trimmed) {

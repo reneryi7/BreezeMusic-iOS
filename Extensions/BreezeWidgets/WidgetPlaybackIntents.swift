@@ -83,8 +83,8 @@ enum BreezeWidgetTriStateOption: String, AppEnum {
 /// Allows users to long-press any BreezeMusic Home Screen widget to customize style,
 /// curated presets, and lyrics visibility independently per widget instance.
 struct BreezeWidgetConfigurationIntent: WidgetConfigurationIntent {
-    static var title: LocalizedStringResource = "微风音乐小组件样式"
-    static var description = IntentDescription("自定义当前小组件的视觉风格、精选预设与歌词展示。")
+    static let title: LocalizedStringResource = "微风音乐小组件样式"
+    static let description = IntentDescription("自定义当前小组件的视觉风格、精选预设与歌词展示。")
 
     @Parameter(title: "精选预设", default: .followApp)
     var preset: BreezeWidgetPresetOption

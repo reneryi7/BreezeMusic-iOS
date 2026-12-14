@@ -33,6 +33,7 @@ public final class PlaylistDetailViewModel {
     public var workingReorderSongs: [Song] = []
 
     @ObservationIgnored private var activeUserId: String = ""
+    public var isLoggedIn: Bool { !activeUserId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
 
     public init(
         playlist: Playlist,
@@ -545,12 +546,18 @@ public struct PlaylistDetailView: View {
                     onSelectPlaylist: { target in
                         Task { await viewModel.addSongs(songs, to: target) }
                     },
-                    onCreateNewPlaylist: { showCreatePlaylistSheet = true }
+                    onCreateNewPlaylist: {
+                        addToPlaylistSongs = nil
+                        Task { @MainActor in
+                            try? await Task.sleep(nanoseconds: 220_000_000)
+                            showCreatePlaylistSheet = true
+                        }
+                    }
                 )
             }
         }
         .sheet(isPresented: $showCreatePlaylistSheet) {
-            CreateOrEditPlaylistSheet(canCreateCloudPlaylist: true) { title, desc, scope in
+            CreateOrEditPlaylistSheet(canCreateCloudPlaylist: viewModel.isLoggedIn) { title, desc, scope in
                 if scope == .pureLocal {
                     _ = viewModel.localPlaylistStore.createPureLocalPlaylist(title: title, description: desc)
                     await viewModel.refreshTargetPlaylists()

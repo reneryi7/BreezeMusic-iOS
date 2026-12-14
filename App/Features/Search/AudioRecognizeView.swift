@@ -678,8 +678,11 @@ public struct AudioRecognizeView: View {
         case .permissionDisabledInApp:
             Button {
                 BreezeHaptics.mediumImpact()
-                onEnableInAppMicrophoneSwitch?()
-                viewModel.requestPermissionAndStart()
+                if let onEnableInAppMicrophoneSwitch {
+                    onEnableInAppMicrophoneSwitch()
+                } else {
+                    viewModel.requestPermissionAndStart()
+                }
             } label: {
                 Label("开启麦克风权限并开始识曲", systemImage: "mic.fill")
                     .font(.subheadline.bold())
@@ -1048,8 +1051,11 @@ public struct AudioRecognizeView: View {
             break
         case .permissionDisabledInApp:
             BreezeHaptics.mediumImpact()
-            onEnableInAppMicrophoneSwitch?()
-            viewModel.requestPermissionAndStart()
+            if let onEnableInAppMicrophoneSwitch {
+                onEnableInAppMicrophoneSwitch()
+            } else {
+                viewModel.requestPermissionAndStart()
+            }
         default:
             BreezeHaptics.mediumImpact()
             viewModel.requestPermissionAndStart()

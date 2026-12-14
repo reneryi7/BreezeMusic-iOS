@@ -126,10 +126,9 @@ public final class BreezeAppContainer {
 
     @ObservationIgnored private let enableSystemObservers: Bool
     @ObservationIgnored private var isSyncingPermissions: Bool = false
+    @ObservationIgnored private var isSyncingPreferences: Bool = false
     @ObservationIgnored nonisolated(unsafe) private var toastDismissTask: Task<Void, Never>?
-    @ObservationIgnored nonisolated(unsafe) private var prewarmTask: Task<Void, Never>?
     @ObservationIgnored nonisolated(unsafe) private var shareResolveTask: Task<Void, Never>?
-    @ObservationIgnored nonisolated(unsafe) private var preferenceSyncTask: Task<Void, Never>?
     @ObservationIgnored nonisolated(unsafe) private var memoryWarningObserver: NSObjectProtocol?
 
     // MARK: - Initialization
@@ -355,9 +354,7 @@ public final class BreezeAppContainer {
 
     deinit {
         toastDismissTask?.cancel()
-        prewarmTask?.cancel()
         shareResolveTask?.cancel()
-        preferenceSyncTask?.cancel()
         if let token = memoryWarningObserver {
             NotificationCenter.default.removeObserver(token)
         }
@@ -396,8 +393,11 @@ public final class BreezeAppContainer {
                 guard let self else { return }
                 await self.playbackStore.restorePersistedStateAndPrewarmCover()
             }
-            group.addTask {
-                _ = await localService.scanSharedDocumentsFolder()
+            let allowLocalFiles = permissionCenter.isEnabled(.localFilesAndBookmarks)
+            if allowLocalFiles {
+                group.addTask {
+                    _ = await localService.scanSharedDocumentsFolder()
+                }
             }
             group.addTask { @MainActor [weak self] in
                 guard let self else { return }
@@ -959,19 +959,31 @@ public final class BreezeAppContainer {
             }
 
         case .togglePlayPause:
-            playbackStore.togglePlayPause()
+            performPlaybackIntentAction { $0.togglePlayPause() }
 
         case .nextTrack:
-            playbackStore.playNext(isManualSkip: true)
+            performPlaybackIntentAction { $0.playNext(isManualSkip: true) }
 
         case .previousTrack:
-            playbackStore.playPrevious()
+            performPlaybackIntentAction { $0.playPrevious() }
 
         case .toggleFavorite:
-            playbackStore.toggleFavoriteCurrentSong()
+            performPlaybackIntentAction { $0.toggleFavoriteCurrentSong() }
 
         case .cyclePlayMode:
-            playbackStore.cyclePlayMode()
+            performPlaybackIntentAction { $0.cyclePlayMode() }
+        }
+    }
+
+    private func performPlaybackIntentAction(_ action: @escaping @MainActor (PlaybackStore) -> Void) {
+        if hasCompletedColdStartPrewarm || hasRestoredHeadlessPlayback {
+            action(playbackStore)
+        } else {
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                await self.ensureHeadlessPlaybackReadyIfNeeded()
+                action(self.playbackStore)
+            }
         }
     }
 
@@ -1031,18 +1043,25 @@ public final class BreezeAppContainer {
         }
     }
 
-    public func resolveAndPresentSharedMusicText(_ rawText: String) {
+    public func resolveAndPresentSharedMusicText(
+        _ rawText: String,
+        fallbackToSearchIfUnrecognized: Bool = false
+    ) {
         let trimmed = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
 
         shareResolveTask?.cancel()
-        showToast("正在解析酷狗分享口令…")
+        showToast("正在解析分享内容…")
         shareResolveTask = Task { @MainActor [weak self] in
             guard let self else { return }
             let resolved = await self.kugouClient.share.resolveSharedMusicText(trimmed)
             guard !Task.isCancelled else { return }
             if let resolved {
                 self.activeModal = .sharedMusicImport(resolved)
+            } else if fallbackToSearchIfUnrecognized {
+                self.navigate(to: .search)
+                self.searchViewModel.search(trimmed)
+                self.showToast("已将分享文本填入搜索")
             } else {
                 self.showToast("未能识别该链接中的歌曲或歌单")
             }
@@ -1055,12 +1074,20 @@ public final class BreezeAppContainer {
 
         for payload in payloads {
             switch payload.kind {
-            case .kugouLink, .plainText:
+            case .kugouLink:
                 let candidateText = !payload.rawText.isEmpty
                     ? payload.rawText
                     : (payload.extractedUrls.first ?? "")
                 if !candidateText.isEmpty {
-                    resolveAndPresentSharedMusicText(candidateText)
+                    resolveAndPresentSharedMusicText(candidateText, fallbackToSearchIfUnrecognized: false)
+                }
+
+            case .plainText:
+                let candidateText = !payload.rawText.isEmpty
+                    ? payload.rawText
+                    : (payload.extractedUrls.first ?? "")
+                if !candidateText.isEmpty {
+                    resolveAndPresentSharedMusicText(candidateText, fallbackToSearchIfUnrecognized: true)
                 }
 
             case .audioFiles:
@@ -1071,6 +1098,13 @@ public final class BreezeAppContainer {
 
     private func importSharedInboxAudioFiles(_ items: [BreezePendingAudioFileItem]) {
         guard !items.isEmpty else { return }
+        guard permissionCenter.isEnabled(.localFilesAndBookmarks) else {
+            for item in items {
+                BreezeAppGroupBridge.shared.cleanupSharedInboxFile(relativePath: item.relativeInboxPath)
+            }
+            showToast("「本地文件与外部目录书签」权限已关闭，请先在权限与隐私中心开启")
+            return
+        }
         Task { @MainActor [weak self] in
             guard let self else { return }
             var importedSongs: [Song] = []
@@ -1101,6 +1135,10 @@ public final class BreezeAppContainer {
     }
 
     private func importAndPlayExternalAudioFile(_ url: URL) {
+        guard permissionCenter.isEnabled(.localFilesAndBookmarks) else {
+            showToast("「本地文件与外部目录书签」权限已关闭，请先在权限与隐私中心开启")
+            return
+        }
         Task { @MainActor [weak self] in
             guard let self else { return }
             do {
@@ -1120,7 +1158,10 @@ public final class BreezeAppContainer {
 
     // MARK: - Daily VIP Claim Executor
 
-    public func performDailyVipClaim(triggerSource: String = "微风音乐") async -> VipClaimResult {
+    public func performDailyVipClaim(
+        triggerSource: String = "微风音乐",
+        recordInScheduler: Bool = true
+    ) async -> VipClaimResult {
         guard permissionCenter.isEnabled(.networkAccess) else {
             return VipClaimResult(outcome: .failed, message: "网络访问已关闭，无法领取每日 VIP")
         }
@@ -1129,12 +1170,16 @@ public final class BreezeAppContainer {
         }
         do {
             let result = try await kugouClient.accountAndVip.ensureTodayVipClaimed(expectedContext: activeContext)
-            VipBackgroundScheduler.shared.recordClaimAttempt(result: result, triggerSource: triggerSource)
+            if recordInScheduler {
+                VipBackgroundScheduler.shared.recordClaimAttempt(result: result, triggerSource: triggerSource)
+            }
             await libraryHomeViewModel.refreshAll()
             return result
         } catch {
             let failed = VipClaimResult(outcome: .failed, message: "每日领 VIP 失败：\(error.localizedDescription)")
-            VipBackgroundScheduler.shared.recordClaimAttempt(result: failed, triggerSource: triggerSource)
+            if recordInScheduler {
+                VipBackgroundScheduler.shared.recordClaimAttempt(result: failed, triggerSource: triggerSource)
+            }
             return failed
         }
     }
@@ -1181,11 +1226,17 @@ public final class BreezeAppContainer {
 
         // 2. SettingsViewModel <-> PlaybackStore & Modal Workbench / Car Mode / Caches
         settingsViewModel.onPlaybackPreferencesChanged = { [weak self] prefs in
-            self?.playbackStore.applyPlaybackPreferences(prefs)
+            guard let self, !self.isSyncingPreferences else { return }
+            self.isSyncingPreferences = true
+            defer { self.isSyncingPreferences = false }
+            self.playbackStore.applyPlaybackPreferences(prefs)
         }
 
         settingsViewModel.onLyricPreferencesChanged = { [weak self] prefs in
-            self?.playbackStore.applyLyricPreferences(prefs, notifySettings: false)
+            guard let self, !self.isSyncingPreferences else { return }
+            self.isSyncingPreferences = true
+            defer { self.isSyncingPreferences = false }
+            self.playbackStore.applyLyricPreferences(prefs, notifySettings: false)
         }
 
         settingsViewModel.onOpenAudioEffectStudio = { [weak self] in
@@ -1199,7 +1250,7 @@ public final class BreezeAppContainer {
         settingsViewModel.onFetchExternalCacheBreakdown = { [weak self] in
             let imageMem = Int64(URLCache.shared.currentMemoryUsage)
             let imageDisk = Int64(URLCache.shared.currentDiskUsage)
-            let lyricCount = await self?.kugouClient.lyrics.cachedCountForDiagnostics() ?? 0
+            let lyricCount = await self?.kugouClient.lyrics.cachedEntryCount() ?? 0
             return DetailedCacheStats(
                 imageDiskCacheBytes: imageDisk,
                 imageMemoryCacheBytes: imageMem,
@@ -1263,11 +1314,24 @@ public final class BreezeAppContainer {
             }
         }
 
+        playbackStore.onLikedSongsChanged = { [weak self] likedSongs in
+            self?.discoverViewModel.syncLikedSongs(likedSongs)
+        }
+
         playbackStore.onLyricPreferencesUpdated = { [weak self] nextPrefs in
-            guard let self else { return }
-            if self.settingsViewModel.lyricPreferences != nextPrefs {
-                self.settingsViewModel.lyricPreferences = nextPrefs
-            }
+            guard let self, !self.isSyncingPreferences else { return }
+            guard self.settingsViewModel.lyricPreferences != nextPrefs else { return }
+            self.isSyncingPreferences = true
+            defer { self.isSyncingPreferences = false }
+            self.settingsViewModel.updateLyricPreferences { $0 = nextPrefs }
+        }
+
+        playbackStore.onPlaybackPreferencesUpdated = { [weak self] nextPrefs in
+            guard let self, !self.isSyncingPreferences else { return }
+            guard self.settingsViewModel.playbackPreferences != nextPrefs else { return }
+            self.isSyncingPreferences = true
+            defer { self.isSyncingPreferences = false }
+            self.settingsViewModel.updatePlaybackPreferences { $0 = nextPrefs }
         }
 
         playbackStore.onRequestPersonalFmRefill = { [weak self] anchorSong in
@@ -1332,10 +1396,10 @@ public final class BreezeAppContainer {
             guard let self else {
                 return VipClaimResult(outcome: .failed, message: "应用实例未就绪")
             }
-            guard self.permissionCenter.isEnabled(.backgroundPlaybackAndVip) else {
+            guard self.permissionCenter.isEnabledNonisolated(.backgroundPlaybackAndVip) else {
                 return VipClaimResult(outcome: .pending, message: "后台 VIP 自动续期已在权限中心关闭")
             }
-            return await self.performDailyVipClaim(triggerSource: "后台定时刷新")
+            return await self.performDailyVipClaim(triggerSource: "后台定时刷新", recordInScheduler: false)
         }
 
         // 3. SmartClipboardMonitor zero-prompt paste callback
@@ -1575,14 +1639,5 @@ public final class BreezeAppContainer {
             }
         }
         return rows.joined(separator: "\n")
-    }
-}
-
-// MARK: - KugouLyricRepository Diagnostics Helper
-
-private extension KugouLyricRepository {
-    func cachedCountForDiagnostics() async -> Int {
-        // Lightweight diagnostic hook (KugouLyricRepository caches internally in actor isolation)
-        return 0
     }
 }

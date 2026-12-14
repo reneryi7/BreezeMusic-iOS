@@ -1283,6 +1283,19 @@ public final class DiscoverViewModel {
         }
     }
 
+    /// 同步外部（PlaybackStore）红心收藏列表，保持私人 FM 卡片红心态与全局曲库单一真源一致。
+    public func syncLikedSongs(_ likedSongs: [Song]) {
+        guard !personalFmCards.isEmpty else { return }
+        for idx in personalFmCards.indices {
+            let cardSong = personalFmCards[idx].song
+            let isLiked = likedSongs.contains(where: { DiscoverFormatters.isSameSong($0, cardSong) })
+            if personalFmCards[idx].isCollected != isLiked {
+                personalFmCards[idx].isCollected = isLiked
+                personalFmCards[idx].song.isFavorite = isLiked
+            }
+        }
+    }
+
     /// 喜欢 / 取消喜欢当前猜你喜欢曲目，同步反馈桥与本地卡片红心态。
     public func toggleLikePersonalFmSong(_ song: Song) async -> Bool {
         let currentLiked = personalFmCards.first(where: { DiscoverFormatters.isSameSong($0.song, song) })?.isCollected

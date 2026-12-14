@@ -1066,7 +1066,7 @@ public struct SettingsAboutAndFeedbackView: View {
                         Text("版本 v\(BreezeBuildInfo.appVersion) (Build \(BreezeBuildInfo.buildNumber))")
                             .font(.system(size: 13, weight: .medium, design: .monospaced))
                             .foregroundStyle(palette.textSecondary)
-                        Text("纯原生 iOS 17+ · Swift 6 · SFBAudioEngine · C++17 64-bit DSP")
+                        Text("纯原生 iOS 17+ · Swift 5.10 · SFBAudioEngine · C++17 64-bit DSP")
                             .font(.system(size: 11))
                             .foregroundStyle(palette.textTertiary)
                             .multilineTextAlignment(.center)

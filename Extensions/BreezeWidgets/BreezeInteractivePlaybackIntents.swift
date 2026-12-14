@@ -11,10 +11,10 @@ import WidgetKit
 /// execute reliably in the main application process on iOS 17+.
 
 struct BreezeTogglePlayIntent: AudioPlaybackIntent {
-    static var title: LocalizedStringResource = "小组件播放或暂停"
-    static var description = IntentDescription("从小组件或灵动岛切换微风音乐的播放与暂停状态。")
-    static var openAppWhenRun: Bool = false
-    static var isDiscoverable: Bool = false
+    static let title: LocalizedStringResource = "小组件播放或暂停"
+    static let description = IntentDescription("从小组件或灵动岛切换微风音乐的播放与暂停状态。")
+    static let openAppWhenRun: Bool = false
+    static let isDiscoverable: Bool = false
 
     init() {}
 
@@ -26,10 +26,10 @@ struct BreezeTogglePlayIntent: AudioPlaybackIntent {
 }
 
 struct BreezeNextTrackIntent: AudioPlaybackIntent {
-    static var title: LocalizedStringResource = "小组件下一首"
-    static var description = IntentDescription("从小组件或灵动岛切换到微风音乐队列中的下一首歌曲。")
-    static var openAppWhenRun: Bool = false
-    static var isDiscoverable: Bool = false
+    static let title: LocalizedStringResource = "小组件下一首"
+    static let description = IntentDescription("从小组件或灵动岛切换到微风音乐队列中的下一首歌曲。")
+    static let openAppWhenRun: Bool = false
+    static let isDiscoverable: Bool = false
 
     init() {}
 
@@ -41,10 +41,10 @@ struct BreezeNextTrackIntent: AudioPlaybackIntent {
 }
 
 struct BreezePreviousTrackIntent: AudioPlaybackIntent {
-    static var title: LocalizedStringResource = "小组件上一首"
-    static var description = IntentDescription("从小组件或灵动岛切换到微风音乐队列中的上一首歌曲。")
-    static var openAppWhenRun: Bool = false
-    static var isDiscoverable: Bool = false
+    static let title: LocalizedStringResource = "小组件上一首"
+    static let description = IntentDescription("从小组件或灵动岛切换到微风音乐队列中的上一首歌曲。")
+    static let openAppWhenRun: Bool = false
+    static let isDiscoverable: Bool = false
 
     init() {}
 
@@ -56,10 +56,10 @@ struct BreezePreviousTrackIntent: AudioPlaybackIntent {
 }
 
 struct BreezeToggleFavoriteIntent: AudioPlaybackIntent {
-    static var title: LocalizedStringResource = "小组件收藏歌曲"
-    static var description = IntentDescription("从小组件或灵动岛切换当前播放曲目的红心收藏状态。")
-    static var openAppWhenRun: Bool = false
-    static var isDiscoverable: Bool = false
+    static let title: LocalizedStringResource = "小组件收藏歌曲"
+    static let description = IntentDescription("从小组件或灵动岛切换当前播放曲目的红心收藏状态。")
+    static let openAppWhenRun: Bool = false
+    static let isDiscoverable: Bool = false
 
     init() {}
 
@@ -71,10 +71,10 @@ struct BreezeToggleFavoriteIntent: AudioPlaybackIntent {
 }
 
 struct BreezeCyclePlayModeIntent: AudioPlaybackIntent {
-    static var title: LocalizedStringResource = "小组件切换播放模式"
-    static var description = IntentDescription("在列表循环、单曲循环与随机播放间切换。")
-    static var openAppWhenRun: Bool = false
-    static var isDiscoverable: Bool = false
+    static let title: LocalizedStringResource = "小组件切换播放模式"
+    static let description = IntentDescription("在列表循环、单曲循环与随机播放间切换。")
+    static let openAppWhenRun: Bool = false
+    static let isDiscoverable: Bool = false
 
     init() {}
 
@@ -86,10 +86,10 @@ struct BreezeCyclePlayModeIntent: AudioPlaybackIntent {
 }
 
 struct BreezeOpenRecognizeIntent: AppIntent {
-    static var title: LocalizedStringResource = "小组件听歌识曲"
-    static var description = IntentDescription("立即打开微风音乐并启动端侧听歌识曲。")
-    static var openAppWhenRun: Bool = true
-    static var isDiscoverable: Bool = false
+    static let title: LocalizedStringResource = "小组件听歌识曲"
+    static let description = IntentDescription("立即打开微风音乐并启动端侧听歌识曲。")
+    static let openAppWhenRun: Bool = true
+    static let isDiscoverable: Bool = false
 
     init() {}
 

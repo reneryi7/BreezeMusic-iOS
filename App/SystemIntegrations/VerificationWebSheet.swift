@@ -11,6 +11,7 @@ import WebKit
 /// Isolated custom scheme handler serving **only** the 3 allowlisted verification bundle assets
 /// (`index.html`, `verifycode.js`, `verifycode_bg_ios.wasm`) under `breeze-verify://appassets/...`
 /// with strict security headers and zero `file://` access.
+@MainActor
 private final class BreezeVerificationSchemeHandler: NSObject, WKURLSchemeHandler {
     private struct AllowedAsset {
         let resourceName: String
@@ -88,7 +89,8 @@ private final class BreezeVerificationSchemeHandler: NSObject, WKURLSchemeHandle
             "X-Content-Type-Options": "nosniff",
             "Cache-Control": "no-store, no-cache, must-revalidate",
             "Referrer-Policy": "strict-origin-when-cross-origin",
-            "Cross-Origin-Resource-Policy": "same-origin"
+            "Access-Control-Allow-Origin": "*",
+            "Cross-Origin-Resource-Policy": "cross-origin"
         ]
 
         guard let response = HTTPURLResponse(
@@ -163,6 +165,7 @@ private final class BreezeVerificationSchemeHandler: NSObject, WKURLSchemeHandle
 
 // MARK: - Weak WKScriptMessageHandler Proxy (Prevents WKUserContentController Retain Cycle)
 
+@MainActor
 private final class WeakVerificationMessageHandler: NSObject, WKScriptMessageHandler {
     private weak var delegate: (any WKScriptMessageHandler)?
 
@@ -358,50 +361,42 @@ private struct VerificationWebViewContainer: UIViewRepresentable {
 
         func webView(
             _ webView: WKWebView,
-            decidePolicyFor navigationAction: WKNavigationAction,
-            decisionHandler: @escaping @MainActor (WKNavigationActionPolicy) -> Void
-        ) {
+            decidePolicyFor navigationAction: WKNavigationAction
+        ) async -> WKNavigationActionPolicy {
             guard let url = navigationAction.request.url else {
-                decisionHandler(.cancel)
-                return
+                return .cancel
             }
 
             let scheme = url.scheme?.lowercased() ?? ""
             let host = url.host?.lowercased() ?? ""
+            let isMainFrame = navigationAction.targetFrame?.isMainFrame ?? true
 
-            // Allowlocal verification assets under breeze-verify://appassets
+            // Allow local verification assets under breeze-verify://appassets
             if scheme == KugouProtocolConstants.verificationURLScheme {
                 let isAllowedAssetHost = host == KugouProtocolConstants.verificationAssetHost
-                let isMainFrame = navigationAction.targetFrame?.isMainFrame ?? true
                 if isAllowedAssetHost && (!isMainFrame || url.path == "/index.html" || url.path == "/verification/index.html") {
-                    decisionHandler(.allow)
-                } else {
-                    decisionHandler(.cancel)
+                    return .allow
                 }
-                return
+                return .cancel
             }
 
-            // Allow about:blank only for internal Tencent captcha subframes
-            if scheme == "about" && url.absoluteString.lowercased() == "about:blank" {
-                let isMainFrame = navigationAction.targetFrame?.isMainFrame ?? true
-                decisionHandler(isMainFrame ? .cancel : .allow)
-                return
+            // Allow about:blank and blob: only for internal Tencent captcha subframes
+            if (scheme == "about" && url.absoluteString.lowercased() == "about:blank") || scheme == "blob" {
+                return isMainFrame ? .cancel : .allow
             }
 
             // Strictly HTTPS-only for trusted Tencent captcha domains; block all file:// / http:// / private hosts
             guard scheme == "https",
                   !host.isEmpty,
                   !SecurityGuards.isDisallowedNonPublicHost(host) else {
-                decisionHandler(.cancel)
-                return
+                return .cancel
             }
 
             let isTrustedCaptcha = Self.trustedCaptchaDomains.contains { root in
                 SecurityGuards.matchesDomainOrSubdomain(host: host, rootDomain: root)
             }
             // Main frame must stay pinned to breeze-verify://appassets/index.html
-            let isMainFrame = navigationAction.targetFrame?.isMainFrame ?? true
-            decisionHandler((!isMainFrame && isTrustedCaptcha) ? .allow : .cancel)
+            return (!isMainFrame && isTrustedCaptcha) ? .allow : .cancel
         }
 
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
@@ -608,6 +603,11 @@ public struct VerificationWebSheet: View {
 
 // MARK: - SwiftUI Coordinator Host Modifier
 
+private struct VerificationHostTaskKey: Hashable {
+    let coordinatorId: ObjectIdentifier
+    let isEnabled: Bool
+}
+
 private struct BreezeVerificationHostModifier: ViewModifier {
     let coordinator: VerificationCoordinator
     let isEnabled: Bool
@@ -617,12 +617,18 @@ private struct BreezeVerificationHostModifier: ViewModifier {
 
     func body(content: Content) -> some View {
         content
-            .task(id: ObjectIdentifier(coordinator)) {
+            .task(id: VerificationHostTaskKey(coordinatorId: ObjectIdentifier(coordinator), isEnabled: isEnabled)) {
+                guard isEnabled else {
+                    if !didActuallyPresentSheet {
+                        presentedRequestId = nil
+                        activeRequest = nil
+                    }
+                    return
+                }
                 let stream = await coordinator.observeRequests()
                 for await request in stream {
                     if Task.isCancelled { break }
                     if let request {
-                        guard isEnabled else { continue }
                         didActuallyPresentSheet = false
                         activeRequest = request
                         presentedRequestId = request.id
@@ -631,12 +637,6 @@ private struct BreezeVerificationHostModifier: ViewModifier {
                         didActuallyPresentSheet = false
                         activeRequest = nil
                     }
-                }
-            }
-            .onChange(of: isEnabled) { _, nowEnabled in
-                if !nowEnabled && !didActuallyPresentSheet {
-                    presentedRequestId = nil
-                    activeRequest = nil
                 }
             }
             .sheet(item: $activeRequest, onDismiss: {

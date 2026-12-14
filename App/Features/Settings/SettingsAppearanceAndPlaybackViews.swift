@@ -319,7 +319,7 @@ public struct SettingsLyricsView: View {
                                 viewModel.updateLyricPreferences { $0.fontSize = Float(val) }
                             }
                         ),
-                        in: 18 ... 34,
+                        in: 16 ... 34,
                         step: 1
                     )
                 }

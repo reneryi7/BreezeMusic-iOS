@@ -42,6 +42,26 @@ public struct VipGuardianRecord: Codable, Hashable, Sendable {
     }
 }
 
+private final class OneShotBGTaskCompleter: @unchecked Sendable {
+    private let lock = NSLock()
+    private let task: BGAppRefreshTask
+    private var completed = false
+
+    init(task: BGAppRefreshTask) {
+        self.task = task
+    }
+
+    func complete(success: Bool) {
+        lock.lock()
+        let shouldComplete = !completed
+        completed = true
+        lock.unlock()
+        if shouldComplete {
+            task.setTaskCompleted(success: success)
+        }
+    }
+}
+
 // MARK: - VipBackgroundScheduler (Three-Tier iOS Daily VIP Safeguard)
 
 /// Implements BreezeMusic-iOS's three-tier Concept Edition daily VIP guardian:
@@ -139,14 +159,18 @@ public final class VipBackgroundScheduler {
         activeTaskIdentifier = permittedId
         isBackgroundTaskRegistered = BGTaskScheduler.shared.register(
             forTaskWithIdentifier: permittedId,
-            using: nil
+            using: .main
         ) { [weak self] task in
             guard let refreshTask = task as? BGAppRefreshTask else {
                 task.setTaskCompleted(success: false)
                 return
             }
-            Task { @MainActor [weak self] in
-                self?.handleBackgroundAppRefresh(refreshTask)
+            MainActor.assumeIsolated {
+                guard let self else {
+                    refreshTask.setTaskCompleted(success: false)
+                    return
+                }
+                self.handleBackgroundAppRefresh(refreshTask)
             }
         }
     }
@@ -233,22 +257,29 @@ public final class VipBackgroundScheduler {
             return
         }
 
+        let completer = OneShotBGTaskCompleter(task: task)
+
         let workTask = Task { @MainActor [weak self] in
             guard let self else {
-                task.setTaskCompleted(success: false)
+                completer.complete(success: false)
                 return
             }
             self.isRunningClaim = true
             defer { self.isRunningClaim = false }
 
             let result = await self.runClaimPipeline()
+            guard !Task.isCancelled else {
+                completer.complete(success: false)
+                return
+            }
             self.recordClaimAttempt(result: result, triggerSource: "后台静默刷新")
             let succeeded = (result.outcome == .success || result.outcome == .alreadyDone)
-            task.setTaskCompleted(success: succeeded)
+            completer.complete(success: succeeded)
         }
 
         task.expirationHandler = {
             workTask.cancel()
+            completer.complete(success: false)
         }
     }
 
@@ -263,6 +294,8 @@ public final class VipBackgroundScheduler {
         }
         do {
             return try await client.accountAndVip.ensureTodayVipClaimed(expectedContext: activeContext)
+        } catch is CancellationError {
+            return VipClaimResult(outcome: .pending, message: "后台刷新任务已被系统中断")
         } catch {
             return VipClaimResult(outcome: .failed, message: error.localizedDescription)
         }

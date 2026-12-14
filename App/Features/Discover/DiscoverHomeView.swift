@@ -629,9 +629,12 @@ public struct DiscoverHomeView: View {
             onToggleLike: {
                 guard let song = viewModel.activePersonalFmCard?.song else { return }
                 BreezeHaptics.favoritePop()
-                onToggleFavoriteSong?(song)
-                Task {
-                    _ = await viewModel.toggleLikePersonalFmSong(song)
+                if let onToggleFavoriteSong {
+                    onToggleFavoriteSong(song)
+                } else {
+                    Task {
+                        _ = await viewModel.toggleLikePersonalFmSong(song)
+                    }
                 }
             },
             onDislikeSong: {

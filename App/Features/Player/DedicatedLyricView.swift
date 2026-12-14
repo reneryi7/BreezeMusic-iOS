@@ -1144,14 +1144,14 @@ public struct DedicatedLyricView: View {
     }
 }
 
-private struct LyricRowGeometryMetric: Equatable {
+private struct LyricRowGeometryMetric: Equatable, Sendable {
     let index: Int
     let startTimeMs: Int64
     let midY: CGFloat
 }
 
 private struct LyricRowCenterPreferenceKey: PreferenceKey {
-    static var defaultValue: [LyricRowGeometryMetric] = []
+    static var defaultValue: [LyricRowGeometryMetric] { [] }
     static func reduce(value: inout [LyricRowGeometryMetric], nextValue: () -> [LyricRowGeometryMetric]) {
         value.append(contentsOf: nextValue())
     }

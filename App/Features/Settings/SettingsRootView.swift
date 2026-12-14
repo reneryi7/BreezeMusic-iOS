@@ -481,8 +481,8 @@ public final class SettingsViewModel {
             let currentLimit = await cache.currentCacheLimit()
             audioCacheLimit = currentLimit
             cacheStats = await cache.detailedStats(
-                imageDiskCacheBytes: (external?.imageDiskCacheBytes ?? 0) + urlCacheDisk,
-                imageMemoryCacheBytes: (external?.imageMemoryCacheBytes ?? 0) + urlCacheMem,
+                imageDiskCacheBytes: external?.imageDiskCacheBytes ?? urlCacheDisk,
+                imageMemoryCacheBytes: external?.imageMemoryCacheBytes ?? urlCacheMem,
                 swrPlaylistDiskBytes: external?.swrPlaylistDiskBytes ?? 0,
                 swrPlaylistCount: external?.swrPlaylistCount ?? 0,
                 swrDiscoverBytes: external?.swrDiscoverBytes ?? 0,

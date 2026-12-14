@@ -3,6 +3,9 @@ import BreezeCore
 import BreezeDesignSystem
 import Foundation
 import SwiftUI
+#if canImport(UIKit)
+import UIKit
+#endif
 
 // MARK: - Driving Mode Quick Source Enum & Data Models
 
@@ -419,11 +422,31 @@ public struct CarDrivingModeView: View {
     // MARK: - Stage Subcomponents
 
     private func carCoverArtwork(size: CGFloat) -> some View {
-        let coverString = stageState.song?.coverUrl.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        let coverURL = URL(string: coverString)
+        let rawCover = stageState.song?.coverUrl.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let resolvedCover = PlayerFormatting.upgradeCoverURL(rawCover, sizeToken: "480")
+        #if canImport(UIKit)
+        let localImage: UIImage? = {
+            guard !rawCover.isEmpty else { return nil }
+            if rawCover.hasPrefix("file://"), let fileURL = URL(string: rawCover) {
+                return UIImage(contentsOfFile: fileURL.path)
+            }
+            if rawCover.hasPrefix("/") {
+                return UIImage(contentsOfFile: rawCover)
+            }
+            return nil
+        }()
+        #else
+        let localImage: AnyObject? = nil
+        #endif
+        let coverURL = localImage == nil ? URL(string: resolvedCover) : nil
 
         return Group {
-            if let coverURL, !coverString.isEmpty {
+            #if canImport(UIKit)
+            if let localImage {
+                Image(uiImage: localImage)
+                    .resizable()
+                    .aspectRatio(contentMode: .fill)
+            } else if let coverURL, !resolvedCover.isEmpty {
                 AsyncImage(url: coverURL) { phase in
                     switch phase {
                     case .success(let image):
@@ -437,6 +460,22 @@ public struct CarDrivingModeView: View {
             } else {
                 fallbackCoverPlaceholder(size: size)
             }
+            #else
+            if let coverURL, !resolvedCover.isEmpty {
+                AsyncImage(url: coverURL) { phase in
+                    switch phase {
+                    case .success(let image):
+                        image
+                            .resizable()
+                            .aspectRatio(contentMode: .fill)
+                    default:
+                        fallbackCoverPlaceholder(size: size)
+                    }
+                }
+            } else {
+                fallbackCoverPlaceholder(size: size)
+            }
+            #endif
         }
         .frame(width: size, height: size)
         .clipShape(RoundedRectangle(cornerRadius: 28, style: .continuous))

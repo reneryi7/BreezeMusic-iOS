@@ -78,8 +78,9 @@ public actor KugouAuthRepository {
                 return
             }
             if attempt == 0, let txAppId = extractRiskTxAppId(from: resp) {
+                let resolvedType = resp.data.number("type") ?? (txAppId.isEmpty ? 32 : 23)
                 answer = try await verificationCoordinator.requestVerification(
-                    type: resp.data.number("type") ?? 1,
+                    type: resolvedType,
                     txAppId: txAppId,
                     message: resp.resolveErrorMessage(fallback: "发送验证码需要完成安全验证")
                 )

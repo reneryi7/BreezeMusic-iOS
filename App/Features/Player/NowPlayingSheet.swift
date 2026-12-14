@@ -110,24 +110,11 @@ public struct NowPlayingSheet: View {
                 lastActiveSong = song
             }
             landscapePreferVinyl = state.coverStyle != .square
-            syncIdleTimer(song: activeSong, state: state)
-        }
-        .onDisappear {
-            #if canImport(UIKit)
-            UIApplication.shared.isIdleTimerDisabled = false
-            #endif
         }
         .onChange(of: state.currentSong) { _, newSong in
             if let newSong {
                 lastActiveSong = newSong
             }
-            syncIdleTimer(song: newSong ?? lastActiveSong, state: state)
-        }
-        .onChange(of: selectedPortraitPage) { _, _ in
-            syncIdleTimer(song: activeSong, state: state)
-        }
-        .onChange(of: state.lyricPreferences.keepScreenOn) { _, _ in
-            syncIdleTimer(song: activeSong, state: state)
         }
         .task(id: "\(activeSong?.coverUrl ?? "")_\(state.dynamicCoverAccentEnabled)") {
             await resolveCoverPalette(url: activeSong?.coverUrl, enabled: state.dynamicCoverAccentEnabled)
@@ -148,15 +135,6 @@ public struct NowPlayingSheet: View {
             guard !Task.isCancelled else { return }
             extractedPalette = parsed
         }
-    }
-
-    private func syncIdleTimer(song: Song?, state: PlayerStageState) {
-        #if canImport(UIKit)
-        let shouldKeepAwake = isPresented && song != nil && state.isPlaying
-            && state.lyricPreferences.keepScreenOn
-            && selectedPortraitPage == 1
-        UIApplication.shared.isIdleTimerDisabled = shouldKeepAwake
-        #endif
     }
 }
 

@@ -1,4 +1,4 @@
-import AVFoundation
+@preconcurrency import AVFoundation
 import AVKit
 import BreezeCore
 import CoreGraphics
@@ -334,7 +334,7 @@ private final class PipLyricFrameRenderer: @unchecked Sendable {
 
     private let stateLock = NSLock()
     private var pendingState: PipLyricRenderState?
-    private weak var pendingDisplayLayer: AVSampleBufferDisplayLayer?
+    private weak var pendingRenderer: AVSampleBufferVideoRenderer?
     private var isWorkerScheduled = false
 
     private var pixelBufferPool: CVPixelBufferPool?
@@ -372,11 +372,11 @@ private final class PipLyricFrameRenderer: @unchecked Sendable {
 
     func enqueueRender(
         state: PipLyricRenderState,
-        displayLayer: AVSampleBufferDisplayLayer
+        renderer: AVSampleBufferVideoRenderer
     ) {
         stateLock.lock()
         pendingState = state
-        pendingDisplayLayer = displayLayer
+        pendingRenderer = renderer
         let shouldSchedule = !isWorkerScheduled
         if shouldSchedule {
             isWorkerScheduled = true
@@ -393,9 +393,9 @@ private final class PipLyricFrameRenderer: @unchecked Sendable {
         while true {
             stateLock.lock()
             guard let nextState = pendingState,
-                  let targetLayer = pendingDisplayLayer else {
+                  let renderer = pendingRenderer else {
                 pendingState = nil
-                pendingDisplayLayer = nil
+                pendingRenderer = nil
                 isWorkerScheduled = false
                 stateLock.unlock()
                 return
@@ -403,7 +403,6 @@ private final class PipLyricFrameRenderer: @unchecked Sendable {
             pendingState = nil
             stateLock.unlock()
 
-            let renderer = targetLayer.sampleBufferRenderer
             if renderer.status == .failed {
                 renderer.flush()
             }
@@ -414,12 +413,12 @@ private final class PipLyricFrameRenderer: @unchecked Sendable {
         }
     }
 
-    func flush(displayLayer: AVSampleBufferDisplayLayer) {
+    func flush(renderer: AVSampleBufferVideoRenderer) {
         stateLock.lock()
         pendingState = nil
         stateLock.unlock()
-        renderQueue.async { [weak displayLayer] in
-            displayLayer?.sampleBufferRenderer.flush(removingDisplayedImage: true)
+        renderQueue.async { [weak renderer] in
+            renderer?.flush(removingDisplayedImage: true, completionHandler: nil)
         }
     }
 
@@ -848,6 +847,20 @@ private final class PipLyricFrameRenderer: @unchecked Sendable {
     }
 }
 
+private final class WeakPipDisplayLinkTarget: NSObject {
+    private let onTick: () -> Void
+
+    init(onTick: @escaping () -> Void) {
+        self.onTick = onTick
+        super.init()
+    }
+
+    @objc
+    func handleTick() {
+        onTick()
+    }
+}
+
 // MARK: - PipFloatingLyricEngine (@MainActor @Observable)
 
 /// Cross-app Picture-in-Picture floating karaoke lyric engine powered by `AVPictureInPictureController`,
@@ -905,7 +918,6 @@ public final class PipFloatingLyricEngine: NSObject {
     @ObservationIgnored nonisolated(unsafe) private var possibleObservation: NSKeyValueObservation?
     @ObservationIgnored private let frameRenderer = PipLyricFrameRenderer()
     @ObservationIgnored nonisolated(unsafe) private var displayLink: CADisplayLink?
-    @ObservationIgnored private var lastStaticRenderSignature: Int = 0
 
     public override init() {
         self.isPictureInPictureSupported = AVPictureInPictureController.isPictureInPictureSupported()
@@ -936,7 +948,7 @@ public final class PipFloatingLyricEngine: NSObject {
         if !enabled {
             stopPictureInPicture()
             stopDisplayLink()
-            frameRenderer.flush(displayLayer: displayLayer)
+            frameRenderer.flush(renderer: displayLayer.sampleBufferRenderer)
         } else {
             requestImmediateRender()
             if isPlaying && startImmediatelyIfPlaying {
@@ -1070,7 +1082,7 @@ public final class PipFloatingLyricEngine: NSObject {
             preferences: preferences,
             frameTimestampSec: nowSec
         )
-        frameRenderer.enqueueRender(state: renderState, displayLayer: displayLayer)
+        frameRenderer.enqueueRender(state: renderState, renderer: displayLayer.sampleBufferRenderer)
     }
 
     // MARK: - Internal PiP & CADisplayLink Plumbing
@@ -1103,7 +1115,12 @@ public final class PipFloatingLyricEngine: NSObject {
 
     private func startDisplayLinkIfNeeded() {
         guard displayLink == nil, preferences.enabled, isPlaying, isPictureInPictureActive else { return }
-        let link = CADisplayLink(target: self, selector: #selector(handleDisplayLinkTick))
+        let proxy = WeakPipDisplayLinkTarget { [weak self] in
+            MainActor.assumeIsolated {
+                self?.handleDisplayLinkTick()
+            }
+        }
+        let link = CADisplayLink(target: proxy, selector: #selector(WeakPipDisplayLinkTarget.handleTick))
         link.preferredFrameRateRange = CAFrameRateRange(minimum: 15, maximum: 30, preferred: 30)
         link.add(to: .main, forMode: .common)
         self.displayLink = link

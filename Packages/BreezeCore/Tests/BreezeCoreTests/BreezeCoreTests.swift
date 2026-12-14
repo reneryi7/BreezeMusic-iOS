@@ -17,4 +17,25 @@ final class BreezeCoreTests: XCTestCase {
         let groupID = BreezeBuildInfo.resolvedAppGroupIdentifier(bundle: Bundle(for: BreezeCoreTests.self))
         XCTAssertEqual(groupID, BreezeBuildInfo.appGroupIdentifier)
     }
+
+    func testDeriveAppGroupIdentifierSupportsResignedHostAndExtensionFormats() {
+        XCTAssertNil(BreezeBuildInfo.deriveAppGroupIdentifier(fromBundleIdentifier: "com.concept.music.ios"))
+        XCTAssertNil(BreezeBuildInfo.deriveAppGroupIdentifier(fromBundleIdentifier: "com.concept.music.ios.widgets"))
+        XCTAssertEqual(
+            BreezeBuildInfo.deriveAppGroupIdentifier(fromBundleIdentifier: "com.concept.music.ios.ABC123DEF4"),
+            "group.com.concept.music.ios.ABC123DEF4"
+        )
+        XCTAssertEqual(
+            BreezeBuildInfo.deriveAppGroupIdentifier(fromBundleIdentifier: "com.concept.music.ios.ABC123DEF4.widgets"),
+            "group.com.concept.music.ios.ABC123DEF4"
+        )
+        XCTAssertEqual(
+            BreezeBuildInfo.deriveAppGroupIdentifier(fromBundleIdentifier: "com.concept.music.ios.widgets.ABC123DEF4"),
+            "group.com.concept.music.ios.ABC123DEF4"
+        )
+        XCTAssertEqual(
+            BreezeBuildInfo.deriveAppGroupIdentifier(fromBundleIdentifier: "com.concept.music.ios.share.ABC123DEF4"),
+            "group.com.concept.music.ios.ABC123DEF4"
+        )
+    }
 }
