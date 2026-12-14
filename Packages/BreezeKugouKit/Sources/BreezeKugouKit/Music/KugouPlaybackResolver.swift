@@ -723,6 +723,10 @@ public actor KugouPlaybackResolver {
             responseQuality: respQuality
         )
 
+        let normalizedHashKey = resolvedHash.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        let normalizedQualityKey = deduced.quality.apiValue.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let unifiedCacheKey = "kg_v2_\(normalizedHashKey.isEmpty ? "UNKNOWN" : normalizedHashKey)_\(normalizedQualityKey.isEmpty ? "128" : normalizedQualityKey)_\(isFreePart ? "trial" : "full")"
+
         let climax = Self.extractClimaxRange(from: dataObj)
         return ResolvedPlaybackSource(
             url: rawUrl,
@@ -734,7 +738,7 @@ public actor KugouPlaybackResolver {
             isFreePart: isFreePart,
             resolvedHash: resolvedHash,
             isLocalFile: false,
-            cacheKey: "\(resolvedHash)_\(deduced.quality.apiValue)",
+            cacheKey: unifiedCacheKey,
             headers: ["User-Agent": KugouTransport.defaultUserAgent]
         )
     }

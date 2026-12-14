@@ -82,8 +82,8 @@ CI 仅维护并同源产出包含主 App、`BreezeWidgets` 与 `BreezeShareExten
 ## 从源码构建（macOS / CI）
 
 ### 环境要求
-- macOS 15+ 与 Xcode 16+（支持 iOS 17.0+ SDK）
-- Homebrew 安装 [XcodeGen](https://github.com/yonaskolb/XcodeGen) 与 `ldid`（仅无证书伪签打包需要）
+- macOS 15.4+ / macOS 26+ 与 Xcode 26+（兼容 `SFBAudioEngine 0.15.0+` 传递依赖的 Swift 6.1+ 工具链与 iOS 17.0+ 部署目标）
+- Homebrew 安装 [XcodeGen](https://github.com/yonaskolb/XcodeGen) 与 `ldid-procursus`（仅无证书伪签打包需要）
 
 ### 本地生成工程与运行测试
 ```bash
@@ -103,7 +103,7 @@ xcodebuild test \
 ```
 
 ### GitHub Actions 云端流水线
-推送至 `main` 或打 `v*` 标签后，[`.github/workflows/build-ios-ipa.yml`](.github/workflows/build-ios-ipa.yml) 会自动在 `macos-15` 运行：
+推送至 `main` 或打 `v*` 标签后，[`.github/workflows/build-ios-ipa.yml`](.github/workflows/build-ios-ipa.yml) 会自动在 `macos-26`（Xcode 26+）运行：
 1. 生成工程并解析 6 个本地包与远程 `SFBAudioEngine`；
 2. 在 iOS Simulator 上自动解析各包 Scheme 并运行全部 6 个本地 Package 与 `BreezeMusicTests` 单元测试；
 3. 编译 `arm64` Release 无签 App Bundle，使用 `ldid` 由内向外对动态库、扩展与主程序注入各自 Entitlements 伪签；

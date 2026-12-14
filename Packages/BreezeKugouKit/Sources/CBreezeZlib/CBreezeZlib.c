@@ -102,10 +102,6 @@ int32_t breeze_zlib_inflate_bounded(
             break;
         }
         if (status != Z_OK) {
-            if (status == Z_BUF_ERROR && stream.avail_in == 0 && in_offset >= input_len && produced == 0) {
-                final_status = Z_OK;
-                break;
-            }
             final_status = (int32_t)status;
             break;
         }

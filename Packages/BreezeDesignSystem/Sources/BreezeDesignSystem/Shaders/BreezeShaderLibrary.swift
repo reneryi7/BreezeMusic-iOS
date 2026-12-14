@@ -5,11 +5,38 @@ import BreezeCore
 
 // MARK: - Typed ShaderLibrary Wrapper (Bundle.module)
 
+private final class BreezeDesignSystemShaderBundleToken {}
+
 /// Type-safe factory for BreezeMusic's compiled Metal `[[stitchable]]` SwiftUI shaders.
-/// Always resolves against `Bundle.module` so shaders load cleanly from the SwiftPM package in both App & Widgets.
+/// Safely locates the compiled resource bundle across Main App, App Extensions (`.appex`),
+/// Unit Test bundles, and SwiftUI Previews without ever calling `Bundle.module` `fatalError`.
 public enum BreezeShaderLibrary: Sendable {
+    private static let cachedBundle: Bundle? = {
+        let bundleName = "BreezeDesignSystem_BreezeDesignSystem"
+        let candidates: [URL?] = [
+            Bundle.main.resourceURL,
+            Bundle(for: BreezeDesignSystemShaderBundleToken.self).resourceURL,
+            Bundle.main.bundleURL,
+            // App Extension (`BreezeMusic.app/PlugIns/*.appex`) -> host `BreezeMusic.app/`
+            Bundle.main.bundleURL.deletingLastPathComponent().deletingLastPathComponent(),
+            // Dynamic `_PackageProduct.framework` (`BreezeMusic.app/Frameworks/*.framework`) -> host `BreezeMusic.app/`
+            Bundle(for: BreezeDesignSystemShaderBundleToken.self).bundleURL.deletingLastPathComponent().deletingLastPathComponent()
+        ]
+        for root in candidates {
+            guard let root else { continue }
+            let direct = root.appendingPathComponent("\(bundleName).bundle")
+            if let found = Bundle(url: direct) {
+                return found
+            }
+        }
+        return nil
+    }()
+
     private static var moduleLibrary: ShaderLibrary {
-        ShaderLibrary.bundle(.module)
+        if let bundle = cachedBundle {
+            return ShaderLibrary.bundle(bundle)
+        }
+        return ShaderLibrary.default
     }
 
     /// 1. `breezeFluidAurora`: Organic 3-color fluid aurora with GPU 680ms dual-slot OKLab dissolve.

@@ -610,8 +610,10 @@ public struct VerificationWebSheet: View {
 
 private struct BreezeVerificationHostModifier: ViewModifier {
     let coordinator: VerificationCoordinator
+    let isEnabled: Bool
     @State private var activeRequest: VerificationRequest?
     @State private var presentedRequestId: String?
+    @State private var didActuallyPresentSheet: Bool = false
 
     func body(content: Content) -> some View {
         content
@@ -619,37 +621,63 @@ private struct BreezeVerificationHostModifier: ViewModifier {
                 let stream = await coordinator.observeRequests()
                 for await request in stream {
                     if Task.isCancelled { break }
-                    activeRequest = request
-                    presentedRequestId = request?.id
+                    if let request {
+                        guard isEnabled else { continue }
+                        didActuallyPresentSheet = false
+                        activeRequest = request
+                        presentedRequestId = request.id
+                    } else {
+                        presentedRequestId = nil
+                        didActuallyPresentSheet = false
+                        activeRequest = nil
+                    }
+                }
+            }
+            .onChange(of: isEnabled) { _, nowEnabled in
+                if !nowEnabled && !didActuallyPresentSheet {
+                    presentedRequestId = nil
+                    activeRequest = nil
                 }
             }
             .sheet(item: $activeRequest, onDismiss: {
+                let wasVisible = didActuallyPresentSheet
+                didActuallyPresentSheet = false
                 if let pendingId = presentedRequestId {
                     presentedRequestId = nil
-                    Task { await coordinator.cancel(requestId: pendingId) }
+                    if wasVisible {
+                        Task { await coordinator.cancel(requestId: pendingId) }
+                    }
                 }
             }) { req in
                 VerificationWebSheet(
                     request: req,
                     onAnswer: { answer in
                         presentedRequestId = nil
+                        didActuallyPresentSheet = false
                         activeRequest = nil
                         Task { await coordinator.submit(requestId: req.id, answer: answer) }
                     },
                     onCancel: {
                         presentedRequestId = nil
+                        didActuallyPresentSheet = false
                         activeRequest = nil
                         Task { await coordinator.cancel(requestId: req.id) }
                     }
                 )
+                .onAppear {
+                    didActuallyPresentSheet = true
+                }
             }
     }
 }
 
 public extension View {
-    /// Attaches a global `VerificationCoordinator` observer that automatically presents
+    /// Attaches a `VerificationCoordinator` observer that automatically presents
     /// `VerificationWebSheet` whenever Kugou risk-control verification is triggered.
-    func breezeVerificationHost(coordinator: VerificationCoordinator) -> some View {
-        modifier(BreezeVerificationHostModifier(coordinator: coordinator))
+    func breezeVerificationHost(
+        coordinator: VerificationCoordinator,
+        isEnabled: Bool = true
+    ) -> some View {
+        modifier(BreezeVerificationHostModifier(coordinator: coordinator, isEnabled: isEnabled))
     }
 }

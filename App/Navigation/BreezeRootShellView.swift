@@ -26,11 +26,13 @@ public struct BreezeRootShellView: View {
                 // Keep AVSampleBufferDisplayLayer mounted in the window hierarchy for instant PiP startup
                 PipLyricHostView(engine: PipFloatingLyricEngine.shared)
                     .frame(width: 1, height: 1)
-                    .opacity(0.001)
                     .allowsHitTesting(false)
                     .accessibilityHidden(true)
             }
-            .breezeVerificationHost(coordinator: container.kugouClient.verificationCoordinator)
+            .breezeVerificationHost(
+                coordinator: container.kugouClient.verificationCoordinator,
+                isEnabled: !container.isPresentingSelfHostedVerificationModal
+            )
             .breezeProvideAdaptiveLayout()
             .breezeTheme(manager: container.themeManager)
     }
@@ -243,7 +245,7 @@ private struct BreezeRootShellContentView: View {
             syncIdleTimerPolicy()
         }
         .onChange(of: isDualPaneMode) { _, newValue in
-            container.isDualPaneNavigationActive = newValue
+            container.transitionNavigationMode(toDualPane: newValue)
         }
         .onChange(of: container.playbackStore.currentSong?.id) { _, newSongId in
             if newSongId == nil && container.isNowPlayingPresented {
@@ -392,6 +394,9 @@ private struct BreezeRootShellContentView: View {
             },
             onSongMoreClick: { song in
                 container.activeModal = .songActions(song)
+            },
+            onToggleFavoriteSong: { song in
+                container.playbackStore.toggleFavorite(song: song)
             }
         )
         .toolbar(.hidden, for: .navigationBar)

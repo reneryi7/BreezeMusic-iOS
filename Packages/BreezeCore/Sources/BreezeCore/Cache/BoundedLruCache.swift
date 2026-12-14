@@ -61,6 +61,13 @@ public final class BoundedLruCache<Key: Hashable & Sendable, Value: Sendable>: @
         return node.value
     }
 
+    /// O(1) read-only lookup that does NOT mutate recency ordering (safe for disk snapshot serialization).
+    public func peekValue(forKey key: Key) -> Value? {
+        lock.lock()
+        defer { lock.unlock() }
+        return table[key]?.value
+    }
+
     public func setValue(_ value: Value, forKey key: Key) {
         _ = put(value, forKey: key)
     }

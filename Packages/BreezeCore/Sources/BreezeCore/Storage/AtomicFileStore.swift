@@ -205,12 +205,18 @@ public final class AtomicFileStore: Sendable {
         guard fm.fileExists(atPath: targetURL.path) else {
             return nil
         }
+        let data: Data
         do {
-            let data = try Data(contentsOf: targetURL)
-            guard !data.isEmpty else {
-                _ = quarantineCorruptFile(at: targetURL)
-                return nil
-            }
+            data = try Data(contentsOf: targetURL)
+        } catch {
+            // Transient I/O or pre-first-unlock file protection error: NEVER quarantine intact files.
+            return nil
+        }
+        guard !data.isEmpty else {
+            _ = quarantineCorruptFile(at: targetURL)
+            return nil
+        }
+        do {
             let decoded = try JSONDecoder().decode(type, from: data)
             return sanitize?(decoded) ?? decoded
         } catch {

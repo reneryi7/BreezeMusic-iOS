@@ -64,19 +64,22 @@ BreezeAmbientEngine::BreezeAmbientEngine(double initialSampleRate) noexcept
       paramBuffer_(makeDefaultAmbientParams()),
       activeParams_(makeDefaultAmbientParams()) {
     ensureRateCoeffs(sampleRate_.load(std::memory_order_relaxed));
-    reset();
+    resetStateInternal();
 }
 
 void BreezeAmbientEngine::configure(double sampleRate) noexcept {
     if (sampleRate > 0.0 && std::isfinite(sampleRate)) {
         const double sr = sanitizeSampleRate(sampleRate);
         sampleRate_.store(sr, std::memory_order_release);
-        ensureRateCoeffs(sr);
     }
-    reset();
+    pendingReset_.store(true, std::memory_order_release);
 }
 
 void BreezeAmbientEngine::reset() noexcept {
+    pendingReset_.store(true, std::memory_order_release);
+}
+
+void BreezeAmbientEngine::resetStateInternal() noexcept {
     leftVoice_.reset(kLeftSeed);
     rightVoice_.reset(kRightSeed);
     smoothRainGain_ = 0.0f;
@@ -210,6 +213,9 @@ void BreezeAmbientEngine::processMonoF32(float *outputChannel, uint32_t frameCou
         return;
     }
 
+    if (pendingReset_.exchange(false, std::memory_order_acquire)) {
+        resetStateInternal();
+    }
     paramBuffer_.consumeIfUpdated(activeParams_);
     const double sr = sampleRate_.load(std::memory_order_acquire);
     ensureRateCoeffs(sr);
@@ -299,6 +305,9 @@ void BreezeAmbientEngine::processStereoF32(
         return;
     }
 
+    if (pendingReset_.exchange(false, std::memory_order_acquire)) {
+        resetStateInternal();
+    }
     paramBuffer_.consumeIfUpdated(activeParams_);
     const double sr = sampleRate_.load(std::memory_order_acquire);
     ensureRateCoeffs(sr);

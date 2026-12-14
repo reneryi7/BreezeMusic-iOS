@@ -23,8 +23,6 @@
           "date": "2026-12-12T00:00:00Z",
           "localizedDescription": "v2.0.0 100% 纯原生 iOS / iPadOS 17.0+ 全面重构发布：落地 6 大本地 Swift Packages、SFBAudioEngine + AVAudioEngine 全格式高解析播放、C++17 无锁 64-bit Pure LTI 母带 DSP、Metal 动态背景与精密黑胶舞台、WidgetKit 交互小组件与灵动岛歌词、60fps PiP 悬浮歌词、免登录听歌识曲、本地与个人云盘音乐中心、手机端车载驾驶模式、iPadOS 双栏自适应以及严格 ATS 域名白名单安全加固。",
           "downloadURL": "https://github.com/reneryi7/BreezeMusic-iOS/releases/download/v2.0.0/BreezeMusic-v2.0.0-iOS-sideload.ipa",
-          "size": 0,
-          "sha256": "",
           "minOSVersion": "17.0"
         }
       ],

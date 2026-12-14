@@ -70,7 +70,7 @@ struct BreezeToggleFavoriteIntent: AudioPlaybackIntent {
     }
 }
 
-struct BreezeCyclePlayModeIntent: AppIntent {
+struct BreezeCyclePlayModeIntent: AudioPlaybackIntent {
     static var title: LocalizedStringResource = "小组件切换播放模式"
     static var description = IntentDescription("在列表循环、单曲循环与随机播放间切换。")
     static var openAppWhenRun: Bool = false

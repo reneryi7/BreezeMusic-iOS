@@ -102,7 +102,11 @@ public actor LocalMusicLibraryService {
         self.coverDirectoryURL = store.baseDirectory
             .appendingPathComponent(Self.coverSubdirectoryName, isDirectory: true)
         self.krcLyricDecoder = krcLyricDecoder
-        if let loaded = Self.loadPersistedIndex(from: store) {
+        if let loaded = Self.loadPersistedIndex(
+            from: store,
+            currentDocumentsURL: self.sharedDocumentsURL,
+            currentCoverDirectoryURL: self.coverDirectoryURL
+        ) {
             self.folders = loaded.folders
             self.lyricFolders = loaded.lyricFolders
             self.tracks = loaded.tracks
@@ -311,7 +315,7 @@ public actor LocalMusicLibraryService {
         let sizeBytes = (attrs?[.size] as? NSNumber)?.int64Value ?? 0
         let modMs = Int64(((attrs?[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0) * 1000)
         let uriStr = targetURL.absoluteString
-        let trackId = shortSha1Hex(uriStr)
+        let trackId = stableTrackId(for: targetURL, fallbackUri: uriStr)
 
         let parsed = await LocalAudioMetadataParser.parse(
             url: targetURL,
@@ -620,7 +624,7 @@ public actor LocalMusicLibraryService {
                 reused.sidecarLyricUri = sidecarUri
                 folderTracks.append(reused)
             } else {
-                let trackId = shortSha1Hex(uriStr)
+                let trackId = existing?.id ?? stableTrackId(for: doc.url, fallbackUri: uriStr)
                 let parsed = await LocalAudioMetadataParser.parse(
                     url: doc.url,
                     fileName: doc.fileName,
@@ -1036,26 +1040,96 @@ public actor LocalMusicLibraryService {
         let nextAddedOrder: Int64
     }
 
-    private static func loadPersistedIndex(from store: AtomicFileStore) -> LoadedIndexState? {
+    private static func remapSandboxFileUriIfNeeded(_ rawUri: String, currentDocumentsURL: URL) -> String {
+        let trimmed = rawUri.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, let parsed = URL(string: trimmed), parsed.isFileURL else {
+            return trimmed
+        }
+        if FileManager.default.fileExists(atPath: parsed.path) {
+            return parsed.standardizedFileURL.absoluteString
+        }
+        let normalizedPath = parsed.path.replacingOccurrences(of: "\\", with: "/")
+        if let range = normalizedPath.range(of: "/Documents/") {
+            let relativeSubpath = String(normalizedPath[range.upperBound...])
+            if !relativeSubpath.isEmpty {
+                let candidate = currentDocumentsURL.appendingPathComponent(relativeSubpath).standardizedFileURL
+                if FileManager.default.fileExists(atPath: candidate.path) {
+                    return candidate.absoluteString
+                }
+            }
+        }
+        return trimmed
+    }
+
+    private static func remapSandboxCoverPathIfNeeded(_ rawPath: String, currentCoverDirectoryURL: URL) -> String {
+        let trimmed = rawPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "" }
+        if FileManager.default.fileExists(atPath: trimmed) {
+            return trimmed
+        }
+        let fileName = URL(fileURLWithPath: trimmed).lastPathComponent
+        guard !fileName.isEmpty else { return trimmed }
+        let candidate = currentCoverDirectoryURL.appendingPathComponent(fileName).standardizedFileURL
+        if FileManager.default.fileExists(atPath: candidate.path) {
+            return candidate.path
+        }
+        return trimmed
+    }
+
+    private func stableTrackId(for fileURL: URL, fallbackUri: String) -> String {
+        let stdFile = fileURL.standardizedFileURL.path
+        let stdDocs = sharedDocumentsURL.standardizedFileURL.path
+        let docsPrefix = stdDocs.hasSuffix("/") ? stdDocs : stdDocs + "/"
+        if stdFile.hasPrefix(docsPrefix) {
+            let rel = String(stdFile.dropFirst(docsPrefix.count))
+            let legacyId = shortSha1Hex(fallbackUri)
+            if tracksById[legacyId] != nil {
+                return legacyId
+            }
+            return shortSha1Hex("breeze-docs://\(rel)")
+        }
+        return shortSha1Hex(fallbackUri)
+    }
+
+    private static func loadPersistedIndex(
+        from store: AtomicFileStore,
+        currentDocumentsURL: URL,
+        currentCoverDirectoryURL: URL
+    ) -> LoadedIndexState? {
         guard let payload = store.readCodable(
             PersistedIndexPayload.self,
             fromRelativePath: Self.indexRelativePath
         ) else {
             return nil
         }
+        let migratedFolders = payload.folders.map { raw -> LocalMusicFolder in
+            var f = raw.sanitized()
+            if f.isSharedDocumentsRoot || f.id == Self.sharedDocumentsFolderId {
+                f.treeUri = currentDocumentsURL.standardizedFileURL.absoluteString
+            }
+            return f
+        }
         let safeTracks = payload.tracks.map { raw -> LocalAudioTrack in
             var t = raw.sanitized()
+            t.uri = remapSandboxFileUriIfNeeded(t.uri, currentDocumentsURL: currentDocumentsURL)
+            t.sidecarLyricUri = remapSandboxFileUriIfNeeded(t.sidecarLyricUri, currentDocumentsURL: currentDocumentsURL)
+            t.manualLyricUri = remapSandboxFileUriIfNeeded(t.manualLyricUri, currentDocumentsURL: currentDocumentsURL)
+            t.coverFilePath = remapSandboxCoverPathIfNeeded(t.coverFilePath, currentCoverDirectoryURL: currentCoverDirectoryURL)
             if t.artists.isEmpty {
                 t.artists = LocalMusicQueryEngine.splitArtistNames(t.artist)
             }
             return t
         }
         let maxOrder = safeTracks.map(\.addedOrder).max() ?? 0
+        var uniqueById: [String: LocalAudioTrack] = [:]
+        for t in safeTracks {
+            uniqueById[t.id] = t
+        }
         return LoadedIndexState(
-            folders: payload.folders.map { $0.sanitized() },
+            folders: migratedFolders,
             lyricFolders: payload.lyricFolders.map { $0.sanitized() },
             tracks: safeTracks,
-            tracksById: Dictionary(uniqueKeysWithValues: safeTracks.map { ($0.id, $0) }),
+            tracksById: uniqueById,
             externalLyricIndex: payload.externalLyricIndex,
             nextAddedOrder: max(payload.nextAddedOrder, maxOrder + 1)
         )

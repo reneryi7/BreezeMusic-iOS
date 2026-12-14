@@ -332,9 +332,13 @@ private final class PipLyricFrameRenderer: @unchecked Sendable {
     )
     private let colorSpace = CGColorSpaceCreateDeviceRGB()
 
+    private let stateLock = NSLock()
+    private var pendingState: PipLyricRenderState?
+    private weak var pendingDisplayLayer: AVSampleBufferDisplayLayer?
+    private var isWorkerScheduled = false
+
     private var pixelBufferPool: CVPixelBufferPool?
     private var cachedFormatDescription: CMVideoFormatDescription?
-    private var isRenderingFrame = false
     private var lastPtsSeconds: Double = -1.0
 
     init() {
@@ -370,20 +374,52 @@ private final class PipLyricFrameRenderer: @unchecked Sendable {
         state: PipLyricRenderState,
         displayLayer: AVSampleBufferDisplayLayer
     ) {
-        renderQueue.async { [weak self, weak displayLayer] in
-            guard let self, let displayLayer else { return }
-            if self.isRenderingFrame { return }
-            self.isRenderingFrame = true
-            defer { self.isRenderingFrame = false }
+        stateLock.lock()
+        pendingState = state
+        pendingDisplayLayer = displayLayer
+        let shouldSchedule = !isWorkerScheduled
+        if shouldSchedule {
+            isWorkerScheduled = true
+        }
+        stateLock.unlock()
 
-            let renderer = displayLayer.sampleBufferRenderer
+        guard shouldSchedule else { return }
+        renderQueue.async { [weak self] in
+            self?.drainLatestPendingFrame()
+        }
+    }
+
+    private func drainLatestPendingFrame() {
+        while true {
+            stateLock.lock()
+            guard let nextState = pendingState,
+                  let targetLayer = pendingDisplayLayer else {
+                pendingState = nil
+                pendingDisplayLayer = nil
+                isWorkerScheduled = false
+                stateLock.unlock()
+                return
+            }
+            pendingState = nil
+            stateLock.unlock()
+
+            let renderer = targetLayer.sampleBufferRenderer
             if renderer.status == .failed {
                 renderer.flush()
             }
-            guard renderer.isReadyForMoreMediaData else { return }
+            if renderer.isReadyForMoreMediaData,
+               let sampleBuffer = renderSampleBuffer(state: nextState) {
+                renderer.enqueue(sampleBuffer)
+            }
+        }
+    }
 
-            guard let sampleBuffer = self.renderSampleBuffer(state: state) else { return }
-            renderer.enqueue(sampleBuffer)
+    func flush(displayLayer: AVSampleBufferDisplayLayer) {
+        stateLock.lock()
+        pendingState = nil
+        stateLock.unlock()
+        renderQueue.async { [weak displayLayer] in
+            displayLayer?.sampleBufferRenderer.flush(removingDisplayedImage: true)
         }
     }
 
@@ -900,13 +936,13 @@ public final class PipFloatingLyricEngine: NSObject {
         if !enabled {
             stopPictureInPicture()
             stopDisplayLink()
+            frameRenderer.flush(displayLayer: displayLayer)
         } else {
             requestImmediateRender()
-            if isPlaying {
+            if isPlaying && startImmediatelyIfPlaying {
+                startPictureInPicture()
+            } else if isPlaying && isPictureInPictureActive {
                 startDisplayLinkIfNeeded()
-                if startImmediatelyIfPlaying {
-                    startPictureInPicture()
-                }
             }
         }
     }
@@ -986,12 +1022,14 @@ public final class PipFloatingLyricEngine: NSObject {
             pipController?.invalidatePlaybackState()
         }
 
-        if preferences.enabled && (isPlaying || isPictureInPictureActive) {
-            if isPlaying {
+        if preferences.enabled {
+            if isPictureInPictureActive && isPlaying {
                 startDisplayLinkIfNeeded()
             } else {
                 stopDisplayLink()
-                requestImmediateRender()
+                if stateChanged || isPictureInPictureActive {
+                    requestImmediateRender()
+                }
             }
         } else {
             stopDisplayLink()
@@ -1064,7 +1102,7 @@ public final class PipFloatingLyricEngine: NSObject {
     }
 
     private func startDisplayLinkIfNeeded() {
-        guard displayLink == nil, preferences.enabled, isPlaying else { return }
+        guard displayLink == nil, preferences.enabled, isPlaying, isPictureInPictureActive else { return }
         let link = CADisplayLink(target: self, selector: #selector(handleDisplayLinkTick))
         link.preferredFrameRateRange = CAFrameRateRange(minimum: 15, maximum: 30, preferred: 30)
         link.add(to: .main, forMode: .common)
@@ -1124,6 +1162,7 @@ extension PipFloatingLyricEngine: AVPictureInPictureControllerDelegate {
             self?.isPictureInPictureActive = true
             self?.onPiPActiveStateChanged?(true)
             self?.requestImmediateRender()
+            self?.startDisplayLinkIfNeeded()
         }
     }
 
@@ -1146,9 +1185,7 @@ extension PipFloatingLyricEngine: AVPictureInPictureControllerDelegate {
             guard let self else { return }
             self.isPictureInPictureActive = false
             self.onPiPActiveStateChanged?(false)
-            if !self.isPlaying {
-                self.stopDisplayLink()
-            }
+            self.stopDisplayLink()
         }
     }
 }
@@ -1241,7 +1278,7 @@ public final class PipLyricDisplayHostUIView: UIView {
         super.init(frame: CGRect(x: 0, y: 0, width: 1, height: 1))
         isUserInteractionEnabled = false
         backgroundColor = .clear
-        alpha = 0.01 // Non-zero alpha keeps the layer eligible for automatic inline PiP
+        alpha = 0.015 // Above UIKit 0.01 visibility threshold so inline PiP stays eligible without visible artifacts
         attachDisplayLayerIfNeeded(displayLayer)
     }
 

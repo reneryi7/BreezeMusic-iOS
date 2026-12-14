@@ -42,6 +42,10 @@ jobs:
       - name: Generate Xcode Project via XcodeGen & Resolve Swift Packages
         run: |
           xcodegen generate --spec project.yml
+          # Guard against XcodeGen accidentally overwriting static Info.plist or entitlements files
+          git diff --exit-code App/Info.plist App/BreezeMusic.entitlements Extensions/
+          /usr/libexec/PlistBuddy -c "Print :NSExtension:NSExtensionPointIdentifier" Extensions/BreezeWidgets/Info.plist
+          /usr/libexec/PlistBuddy -c "Print :NSExtension:NSExtensionPointIdentifier" Extensions/BreezeShareExtension/Info.plist
           xcodebuild -resolvePackageDependencies \
             -project BreezeMusic.xcodeproj \
             -scheme BreezeMusic \
@@ -180,9 +184,16 @@ jobs:
           fi
           echo "Found built .app at: ${APP_PATH}"
 
-          # Ensure copied XCFrameworks / bundles are user-writable and strip stale upstream _CodeSignature directories
+          # Ensure copied XCFrameworks / bundles are user-writable and strip stale upstream signatures / provisioning profiles
           chmod -R u+w "${APP_PATH}"
           find "${APP_PATH}" -depth -type d -name "_CodeSignature" -exec rm -rf {} +
+          find "${APP_PATH}" -type f -name "embedded.mobileprovision" -delete
+
+          # Verify built Info.plists preserve critical App & Extension dictionaries
+          /usr/libexec/PlistBuddy -c "Print :NSAppTransportSecurity:NSExceptionDomains" "${APP_PATH}/Info.plist" >/dev/null
+          /usr/libexec/PlistBuddy -c "Print :UIBackgroundModes" "${APP_PATH}/Info.plist" >/dev/null
+          /usr/libexec/PlistBuddy -c "Print :NSExtension:NSExtensionPointIdentifier" "${APP_PATH}/PlugIns/BreezeWidgets.appex/Info.plist" >/dev/null
+          /usr/libexec/PlistBuddy -c "Print :NSExtension:NSExtensionPointIdentifier" "${APP_PATH}/PlugIns/BreezeShareExtension.appex/Info.plist" >/dev/null
 
           # Verify verification/ WebAssembly sandbox resources are bundled
           mkdir -p "${APP_PATH}/verification"
@@ -211,6 +222,7 @@ jobs:
                   file_desc=$(file -b "${fw_bin}" || true)
                   if [[ "${file_desc}" == *"Mach-O"* ]]; then
                     echo "Pseudo-signing framework binary: ${fw_bin}"
+                    codesign --remove-signature "${fw_bin}" >/dev/null 2>&1 || true
                     ldid -S "${fw_bin}"
                   fi
                 fi
@@ -219,6 +231,7 @@ jobs:
                 file_desc=$(file -b "${item}" || true)
                 if [[ "${file_desc}" == *"Mach-O"* ]]; then
                   echo "Pseudo-signing dylib: ${item}"
+                  codesign --remove-signature "${item}" >/dev/null 2>&1 || true
                   ldid -S "${item}"
                 fi
               fi
@@ -252,8 +265,9 @@ jobs:
             local bin_path="$2"
             local ents=""
             ents=$(ldid -e "${bin_path}")
-            if [ -z "${ents}" ] || [[ "${ents}" != *"<plist"* ]]; then
-              echo "Error: Embedded entitlements missing or invalid for ${label} (${bin_path})" >&2
+            if [ -z "${ents}" ] || [[ "${ents}" != *"<plist"* ]] || [[ "${ents}" != *"com.apple.security.application-groups"* ]] || [[ "${ents}" != *"group.com.concept.music.ios"* ]]; then
+              echo "Error: Embedded App Group entitlements missing or invalid for ${label} (${bin_path})" >&2
+              printf '%s\n' "${ents}" >&2
               exit 1
             fi
             echo "--- ${label} ---"

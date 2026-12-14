@@ -135,10 +135,13 @@ public final class KugouClient: Sendable {
         self.cloudDisk = cloudDisk
         self.share = share
 
-        // Wire single-flight 20010/20018 session token refresher automatically
-        Task {
-            await sessionManager.setTokenRefresher { staleSession, device in
-                try await auth.refreshToken(for: staleSession, device: device)
+        // Wire single-flight 20010/20018 session token refresher automatically without retain cycle
+        Task { [weak auth] in
+            await sessionManager.setTokenRefresher { [weak auth] staleSession, device in
+                guard let auth else {
+                    throw CancellationError()
+                }
+                return try await auth.refreshToken(for: staleSession, device: device)
             }
         }
     }

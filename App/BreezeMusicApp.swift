@@ -36,7 +36,8 @@ public final class BreezeAppDelegate: NSObject, UIApplicationDelegate {
         // 2. Register BGAppRefreshTask synchronously during launch (required by Apple BGTaskScheduler contract)
         VipBackgroundScheduler.shared.registerBackgroundTask()
 
-        // 3. Ensure cross-process Darwin observers (WidgetKit & Share Extension) are active immediately
+        // 3. Ensure main app composition root & cross-process Darwin observers (WidgetKit & Share Extension) are active immediately
+        _ = BreezeAppContainer.shared
         BreezeDeepLinkRouter.shared.startObservingCrossProcessBridges()
 
         // 4. Route cold-start Home Screen Quick Action (e.g., long-press "听歌识曲")
@@ -101,6 +102,8 @@ private struct BreezeMainSceneRootView: View {
             .task {
                 if scenePhase != .background {
                     await container.performForegroundColdStartPrewarm()
+                } else {
+                    await container.ensureHeadlessPlaybackReadyIfNeeded()
                 }
             }
             .onChange(of: scenePhase) { _, newPhase in

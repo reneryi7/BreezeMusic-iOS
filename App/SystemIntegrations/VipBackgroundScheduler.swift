@@ -60,8 +60,10 @@ public final class VipBackgroundScheduler {
 
     public private(set) var record: VipGuardianRecord
     public private(set) var isBackgroundTaskRegistered: Bool = false
+    public private(set) var activeTaskIdentifier: String = BreezeBuildInfo.vipRefreshTaskIdentifier
     public private(set) var isRunningClaim: Bool = false
     public private(set) var nextScheduledDate: Date?
+    @ObservationIgnored private var hasAttemptedRegistration: Bool = false
 
     /// Pluggable async claim executor supplied by the main app container (falls back to direct `KugouClient`).
     @ObservationIgnored public var claimHandler: (@Sendable () async -> VipClaimResult)?
@@ -105,16 +107,38 @@ public final class VipBackgroundScheduler {
 
     // MARK: - BGTaskScheduler Registration & Scheduling
 
+    private static func resolvePermittedTaskIdentifier(bundle: Bundle = .main) -> String? {
+        guard let permitted = bundle.object(forInfoDictionaryKey: "BGTaskSchedulerPermittedIdentifiers") as? [String],
+              !permitted.isEmpty else {
+            return nil
+        }
+        if permitted.contains(taskIdentifier) {
+            return taskIdentifier
+        }
+        if let resignedMatch = permitted.first(where: { $0.hasSuffix(".vip.refresh") }) {
+            return resignedMatch
+        }
+        return nil
+    }
+
     /// Registers `com.concept.music.ios.vip.refresh` once during application startup before launch completes.
+    /// Safely skips registration without crashing if sideloading stripped or modified `BGTaskSchedulerPermittedIdentifiers`.
     public func registerBackgroundTask(
         claimHandler: (@Sendable () async -> VipClaimResult)? = nil
     ) {
         if let claimHandler {
             self.claimHandler = claimHandler
         }
-        guard !isBackgroundTaskRegistered else { return }
+        guard !hasAttemptedRegistration else { return }
+        hasAttemptedRegistration = true
+
+        guard let permittedId = Self.resolvePermittedTaskIdentifier() else {
+            isBackgroundTaskRegistered = false
+            return
+        }
+        activeTaskIdentifier = permittedId
         isBackgroundTaskRegistered = BGTaskScheduler.shared.register(
-            forTaskWithIdentifier: Self.taskIdentifier,
+            forTaskWithIdentifier: permittedId,
             using: nil
         ) { [weak self] task in
             guard let refreshTask = task as? BGAppRefreshTask else {
@@ -133,8 +157,12 @@ public final class VipBackgroundScheduler {
             cancelScheduledRefresh()
             return
         }
+        guard isBackgroundTaskRegistered else {
+            nextScheduledDate = nil
+            return
+        }
 
-        let request = BGAppRefreshTaskRequest(identifier: Self.taskIdentifier)
+        let request = BGAppRefreshTaskRequest(identifier: activeTaskIdentifier)
         let targetDate = Date(timeIntervalSinceNow: Self.refreshIntervalSeconds)
         request.earliestBeginDate = targetDate
 
@@ -148,7 +176,7 @@ public final class VipBackgroundScheduler {
     }
 
     public func cancelScheduledRefresh() {
-        BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: Self.taskIdentifier)
+        BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: activeTaskIdentifier)
         nextScheduledDate = nil
     }
 

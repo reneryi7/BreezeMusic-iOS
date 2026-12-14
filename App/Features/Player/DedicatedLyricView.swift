@@ -785,18 +785,20 @@ public struct DedicatedLyricView: View {
                                             .blur(radius: blurRadius)
                                             .opacity(isUserScrubbing ? (idx == scrubTargetIndex ? 1.0 : 0.62) : (isCurrent ? 1.0 : max(0.36, 0.78 - Double(distance) * 0.14)))
                                             .padding(.horizontal, isLandscapeCompactPane ? 16 : 24)
-                                            .background(
-                                                GeometryReader { rowGeo in
-                                                    Color.clear.preference(
-                                                        key: LyricRowCenterPreferenceKey.self,
-                                                        value: [LyricRowGeometryMetric(
-                                                            index: idx,
-                                                            startTimeMs: item.startTimeMs,
-                                                            midY: rowGeo.frame(in: .named("breezeLyricStage")).midY
-                                                        )]
-                                                    )
+                                            .background {
+                                                if isUserScrubbing {
+                                                    GeometryReader { rowGeo in
+                                                        Color.clear.preference(
+                                                            key: LyricRowCenterPreferenceKey.self,
+                                                            value: [LyricRowGeometryMetric(
+                                                                index: idx,
+                                                                startTimeMs: item.startTimeMs,
+                                                                midY: rowGeo.frame(in: .named("breezeLyricStage")).midY
+                                                            )]
+                                                        )
+                                                    }
                                                 }
-                                            )
+                                            }
                                             .id(item.id)
                                         }
 
@@ -836,6 +838,17 @@ public struct DedicatedLyricView: View {
                                         startPoint: .top,
                                         endPoint: .bottom
                                     )
+                                }
+                                .onChange(of: song?.id) { _, _ in
+                                    scrubHideTask?.cancel()
+                                    scrubHideTask = nil
+                                    isUserScrubbing = false
+                                    scrubTargetIndex = 0
+                                    scrubTargetTimeMs = 0
+                                    lastAutoScrolledKey = ""
+                                    if let firstKey = timeline.items.first?.id {
+                                        scrollProxy.scrollTo(firstKey, anchor: UnitPoint(x: 0.5, y: 0.42))
+                                    }
                                 }
                                 .onChange(of: activeTimelineIdx) { _, newIdx in
                                     guard !isUserScrubbing,

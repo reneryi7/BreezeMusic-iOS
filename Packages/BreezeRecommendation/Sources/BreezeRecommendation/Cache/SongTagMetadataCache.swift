@@ -951,7 +951,7 @@ public actor SongTagMetadataCache {
         var snapshot: [String: SongTagMetadata] = [:]
         snapshot.reserveCapacity(keys.count)
         for key in keys {
-            if let val = lruCache.value(forKey: key) {
+            if let val = lruCache.peekValue(forKey: key) {
                 snapshot[key] = val
             }
         }

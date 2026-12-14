@@ -42,7 +42,7 @@ public enum KugouJSON: Equatable, Hashable, Sendable {
             let objCType = String(cString: num.objCType)
             if objCType == "f" || objCType == "d" {
                 let d = num.doubleValue
-                if d.rounded() == d && d >= Double(Int64.min) && d <= Double(Int64.max) {
+                if d.isFinite && d.rounded() == d && d >= Double(Int64.min) && d < 9_223_372_036_854_775_808.0 {
                     return .int(Int64(d))
                 }
                 return .double(d)
@@ -128,7 +128,9 @@ public enum KugouJSON: Equatable, Hashable, Sendable {
     public var intValue: Int? {
         switch self {
         case .int(let i): return Int(clamping: i)
-        case .double(let d): return Int(d)
+        case .double(let d):
+            guard d.isFinite, d >= Double(Int.min), d < Double(Int.max) else { return nil }
+            return Int(d)
         case .string(let s): return Int(s.trimmingCharacters(in: .whitespacesAndNewlines))
         case .bool(let b): return b ? 1 : 0
         default: return nil
@@ -138,7 +140,9 @@ public enum KugouJSON: Equatable, Hashable, Sendable {
     public var int64Value: Int64? {
         switch self {
         case .int(let i): return i
-        case .double(let d): return Int64(d)
+        case .double(let d):
+            guard d.isFinite, d >= Double(Int64.min), d < 9_223_372_036_854_775_808.0 else { return nil }
+            return Int64(d)
         case .string(let s): return Int64(s.trimmingCharacters(in: .whitespacesAndNewlines))
         case .bool(let b): return b ? 1 : 0
         default: return nil

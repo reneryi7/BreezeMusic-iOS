@@ -473,6 +473,10 @@ public final class CoverPaletteExtractor: @unchecked Sendable {
                     if url.isFileURL {
                         data = try Data(contentsOf: url, options: .mappedIfSafe)
                     } else {
+                        guard SecurityGuards.isSafeExternalMediaUrl(url.absoluteString) else {
+                            self.failureCache.setValue(Date().timeIntervalSince1970, forKey: effectiveKey)
+                            return nil
+                        }
                         var request = URLRequest(url: url)
                         request.cachePolicy = .returnCacheDataElseLoad
                         request.timeoutInterval = 10
@@ -484,7 +488,8 @@ public final class CoverPaletteExtractor: @unchecked Sendable {
                         data = fetched
                     }
 
-                    guard let cgImage = Self.decodeDownsampledThumbnail(from: data, maxPixelSize: Self.sampleDimension),
+                    guard SecurityGuards.isSafeImagePayload(data, maxBytes: 16 * 1024 * 1024),
+                          let cgImage = Self.decodeDownsampledThumbnail(from: data, maxPixelSize: Self.sampleDimension),
                           let extracted = Self.extractFromCGImage(cgImage) else {
                         self.failureCache.setValue(Date().timeIntervalSince1970, forKey: effectiveKey)
                         return nil

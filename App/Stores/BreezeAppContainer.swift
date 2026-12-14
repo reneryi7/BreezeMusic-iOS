@@ -109,6 +109,18 @@ public final class BreezeAppContainer {
 
     public private(set) var hasCompletedColdStartPrewarm: Bool = false
     public private(set) var isColdStartPrewarming: Bool = false
+    @ObservationIgnored private var hasRestoredHeadlessPlayback: Bool = false
+
+    /// True when the currently presented global modal hosts its own `breezeVerificationHost` sheet
+    /// (so the underlying root shell pauses its host modifier to avoid dual-sheet cancellation).
+    public var isPresentingSelfHostedVerificationModal: Bool {
+        switch activeModal {
+        case .login, .vipCenter:
+            return true
+        default:
+            return false
+        }
+    }
 
     // MARK: - Private Runtime Coordination
 
@@ -361,6 +373,7 @@ public final class BreezeAppContainer {
         defer {
             isColdStartPrewarming = false
             hasCompletedColdStartPrewarm = true
+            hasRestoredHeadlessPlayback = true
         }
 
         // Apply saved playback & lyric preferences before restoring persisted queue
@@ -433,6 +446,31 @@ public final class BreezeAppContainer {
         }
     }
 
+    /// Lightweight headless hydration when iOS wakes the app in `.background` for an `AudioPlaybackIntent`
+    /// (Home Screen Widget, Lock Screen, Control Center, or Action Button).
+    public func ensureHeadlessPlaybackReadyIfNeeded() async {
+        guard !hasCompletedColdStartPrewarm && !hasRestoredHeadlessPlayback else {
+            if enableSystemObservers {
+                BreezeDeepLinkRouter.shared.drainPendingWidgetCommands()
+                if let pending = BreezeDeepLinkRouter.shared.consumePendingAction() {
+                    handleDeepLinkAction(pending)
+                }
+            }
+            return
+        }
+        hasRestoredHeadlessPlayback = true
+        playbackStore.applyPlaybackPreferences(settingsViewModel.playbackPreferences)
+        playbackStore.applyLyricPreferences(settingsViewModel.lyricPreferences, notifySettings: false)
+        await streamDiskCache.ensureLoaded()
+        await playbackStore.restorePersistedStateAndPrewarmCover()
+        if enableSystemObservers {
+            BreezeDeepLinkRouter.shared.drainPendingWidgetCommands()
+            if let pending = BreezeDeepLinkRouter.shared.consumePendingAction() {
+                handleDeepLinkAction(pending)
+            }
+        }
+    }
+
     // MARK: - Scene Lifecycle & Memory Pressure Trimming
 
     public func handleScenePhaseChange(_ phase: ScenePhase) {
@@ -461,7 +499,8 @@ public final class BreezeAppContainer {
             }
 
         case .inactive:
-            playbackStore.flushPlaybackPersistenceAndSettlement()
+            // Persist queue & playhead snapshot only; do NOT lock `activeTrackSettled` on transient Notification/Control Center pull-downs
+            playbackStore.persistPlaybackStateOnly()
 
         case .background:
             // Stop active microphone capture on backgrounding to protect user privacy & audio session
@@ -534,6 +573,32 @@ public final class BreezeAppContainer {
                 }
             }
         }
+    }
+
+    /// Migrates active detail stack smoothly when iPad rotates or Split View crosses the dual-pane breakpoint.
+    public func transitionNavigationMode(toDualPane: Bool) {
+        guard isDualPaneNavigationActive != toDualPane else { return }
+        if toDualPane {
+            let activeCompactStack = selectedTab == .discover ? discoverPath : libraryPath
+            if dualPanePath.isEmpty && !activeCompactStack.isEmpty {
+                dualPanePath = activeCompactStack
+                if selectedTab == .discover {
+                    discoverPath.removeAll()
+                } else {
+                    libraryPath.removeAll()
+                }
+            }
+        } else {
+            if !dualPanePath.isEmpty {
+                if selectedTab == .discover {
+                    if discoverPath.isEmpty { discoverPath = dualPanePath }
+                } else {
+                    if libraryPath.isEmpty { libraryPath = dualPanePath }
+                }
+                dualPanePath.removeAll()
+            }
+        }
+        isDualPaneNavigationActive = toDualPane
     }
 
     public func popCurrentRoute() {
@@ -1259,10 +1324,16 @@ public final class BreezeAppContainer {
 
         BreezeDeepLinkRouter.shared.startObservingCrossProcessBridges()
 
-        // 2. VipBackgroundScheduler claim handler
+        // 2. VipBackgroundScheduler claim handler & permission gate
+        VipBackgroundScheduler.shared.isPermissionEnabledProvider = { [weak self] in
+            self?.permissionCenter.isEnabled(.backgroundPlaybackAndVip) ?? true
+        }
         VipBackgroundScheduler.shared.claimHandler = { [weak self] in
             guard let self else {
                 return VipClaimResult(outcome: .failed, message: "应用实例未就绪")
+            }
+            guard self.permissionCenter.isEnabled(.backgroundPlaybackAndVip) else {
+                return VipClaimResult(outcome: .pending, message: "后台 VIP 自动续期已在权限中心关闭")
             }
             return await self.performDailyVipClaim(triggerSource: "后台定时刷新")
         }

@@ -63,6 +63,7 @@ struct BreezeDspEngine {
     ) noexcept;
 
 private:
+    void resetStateInternal() noexcept;
     void ensureTimeConstantsForRate(double sampleRate) noexcept;
     void clearTransientState() noexcept;
     void updateDspCoefficients(const BreezeDspParams &params, double sampleRate) noexcept;
@@ -75,6 +76,7 @@ private:
 
     // Cross-thread atomic control & telemetry state
     std::atomic<double> sampleRate_{48000.0};
+    std::atomic<bool> pendingReset_{false};
     std::atomic<bool> bypassed_{true};
     std::atomic<bool> paramsPureBypass_{true};
     std::atomic<bool> telemetryEnabled_{false};

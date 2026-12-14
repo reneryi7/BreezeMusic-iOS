@@ -104,6 +104,8 @@ public final class LocalAndCloudMusicViewModel {
     public private(set) var uploadTasks: [CloudUploadTaskItem] = []
     @ObservationIgnored private var uploadJobs: [String: Task<Void, Never>] = [:]
     @ObservationIgnored private var uploadSourceURLs: [String: URL] = [:]
+    @ObservationIgnored private var uploadLocalTracks: [String: LocalAudioTrack] = [:]
+    @ObservationIgnored private var uploadStagedTempURLs: [String: URL] = [:]
 
     // Playlists target for mounting local/cloud tracks
     public private(set) var availablePlaylists: [Playlist] = []
@@ -375,6 +377,7 @@ public final class LocalAndCloudMusicViewModel {
             )
             uploadTasks.insert(item, at: 0)
             uploadSourceURLs[taskId] = url
+            uploadLocalTracks[taskId] = track
             startUploadJob(taskId: taskId, item: item, fileURL: url, localTrack: track)
             enqueued += 1
         }
@@ -384,42 +387,55 @@ public final class LocalAndCloudMusicViewModel {
         }
     }
 
-    /// Dual-source upload path B: Upload audio files chosen via iOS Files App (`fileImporter`).
+    /// Dual-source upload path B: Upload audio files chosen via iOS Files App (`fileImporter`) without blocking `@MainActor`.
     public func enqueueCloudUpload(fromFileURLs urls: [URL]) {
         guard isLoggedIn else {
             toastMessage = "请先登录酷狗账号后再上传至音乐云盘"
             return
         }
-        var enqueued = 0
-        for rawURL in urls {
-            let accessed = rawURL.startAccessingSecurityScopedResource()
-            defer { if accessed { rawURL.stopAccessingSecurityScopedResource() } }
-            guard let stagedURL = stageExternalAudioForUpload(sourceURL: rawURL) else { continue }
-            let meta = LocalAudioMetadataParser.parseSync(url: stagedURL)
-            let size = (try? FileManager.default.attributesOfItem(atPath: stagedURL.path)[.size] as? NSNumber)?.int64Value ?? 0
-            let taskId = "cu_\(Int64(Date().timeIntervalSince1970 * 1000))_\(UUID().uuidString.prefix(6))"
-            let item = CloudUploadTaskItem(
-                taskId: taskId,
-                sourceUri: stagedURL.absoluteString,
-                fileName: rawURL.lastPathComponent,
-                title: meta.title.isEmpty ? stripKnownAudioFileExtension(rawURL.lastPathComponent) : meta.title,
-                artist: meta.artist,
-                extName: meta.format.lowercased(),
-                fileSizeBytes: size,
-                durationMs: meta.durationMs,
-                bitrateKbps: meta.bitrateKbps,
-                stage: .queued
-            )
-            uploadTasks.insert(item, at: 0)
-            uploadSourceURLs[taskId] = stagedURL
-            startUploadJob(taskId: taskId, item: item, fileURL: stagedURL, localTrack: nil)
-            enqueued += 1
-        }
-        if enqueued > 0 {
-            activeTab = .cloud
-            toastMessage = "已添加 \(enqueued) 个文件至云盘上传队列"
-        } else {
-            toastMessage = "未能读取所选音频文件"
+        guard !urls.isEmpty else { return }
+        activeTab = .cloud
+        toastMessage = "正在后台准备 \(urls.count) 个上传文件…"
+
+        Task { [weak self] in
+            guard let self else { return }
+            let stagedItems = await Task.detached(priority: .userInitiated) { () -> [(URL, String, LocalParsedAudioMetadata, Int64)] in
+                var results: [(URL, String, LocalParsedAudioMetadata, Int64)] = []
+                for rawURL in urls {
+                    let accessed = rawURL.startAccessingSecurityScopedResource()
+                    defer { if accessed { rawURL.stopAccessingSecurityScopedResource() } }
+                    guard let stagedURL = Self.stageExternalAudioForUploadStatic(sourceURL: rawURL) else { continue }
+                    let meta = LocalAudioMetadataParser.parseSync(url: stagedURL)
+                    let size = (try? FileManager.default.attributesOfItem(atPath: stagedURL.path)[.size] as? NSNumber)?.int64Value ?? 0
+                    results.append((stagedURL, rawURL.lastPathComponent, meta, size))
+                }
+                return results
+            }.value
+
+            var enqueued = 0
+            for (stagedURL, originalName, meta, size) in stagedItems {
+                let taskId = "cu_\(Int64(Date().timeIntervalSince1970 * 1000))_\(UUID().uuidString.prefix(6))"
+                let item = CloudUploadTaskItem(
+                    taskId: taskId,
+                    sourceUri: stagedURL.absoluteString,
+                    fileName: originalName,
+                    title: meta.title.isEmpty ? self.stripKnownAudioFileExtension(originalName) : meta.title,
+                    artist: meta.artist,
+                    extName: meta.format.lowercased(),
+                    fileSizeBytes: size,
+                    durationMs: meta.durationMs,
+                    bitrateKbps: meta.bitrateKbps,
+                    stage: .queued
+                )
+                self.uploadTasks.insert(item, at: 0)
+                self.uploadSourceURLs[taskId] = stagedURL
+                self.uploadStagedTempURLs[taskId] = stagedURL
+                self.startUploadJob(taskId: taskId, item: item, fileURL: stagedURL, localTrack: nil)
+                enqueued += 1
+            }
+            self.toastMessage = enqueued > 0
+                ? "已添加 \(enqueued) 个文件至云盘上传队列"
+                : "未能读取所选音频文件"
         }
     }
 
@@ -475,6 +491,7 @@ public final class LocalAndCloudMusicViewModel {
                     t.errorMessage = nil
                 }
                 self?.uploadJobs.removeValue(forKey: taskId)
+                self?.cleanupStagedTempUploadFile(forTaskId: taskId)
                 await self?.loadCloudDisk(force: true)
             } catch is CancellationError {
                 self?.updateUploadTask(taskId: taskId) { t in
@@ -482,6 +499,7 @@ public final class LocalAndCloudMusicViewModel {
                     t.errorMessage = "已取消"
                 }
                 self?.uploadJobs.removeValue(forKey: taskId)
+                self?.cleanupStagedTempUploadFile(forTaskId: taskId)
             } catch {
                 self?.updateUploadTask(taskId: taskId) { t in
                     t.stage = .failed
@@ -521,10 +539,16 @@ public final class LocalAndCloudMusicViewModel {
             t.progress = 0
             t.errorMessage = nil
         }
-        startUploadJob(taskId: taskId, item: task, fileURL: url, localTrack: nil)
+        startUploadJob(taskId: taskId, item: task, fileURL: url, localTrack: uploadLocalTracks[taskId])
     }
 
     public func clearFinishedUploads() {
+        let finishedIds = uploadTasks.filter { !$0.stage.isActive }.map(\.taskId)
+        for id in finishedIds {
+            cleanupStagedTempUploadFile(forTaskId: id)
+            uploadSourceURLs.removeValue(forKey: id)
+            uploadLocalTracks.removeValue(forKey: id)
+        }
         uploadTasks.removeAll { !$0.stage.isActive }
     }
 
@@ -583,7 +607,7 @@ public final class LocalAndCloudMusicViewModel {
         mutate(&uploadTasks[idx])
     }
 
-    private func stageExternalAudioForUpload(sourceURL: URL) -> URL? {
+    private nonisolated static func stageExternalAudioForUploadStatic(sourceURL: URL) -> URL? {
         let dir = AtomicFileStore.resolveDirectoryURL(for: .caches(subdirectory: "cloud_upload_staging"))
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let safeName = SecurityGuards.sanitizeFilename(sourceURL.lastPathComponent)
@@ -594,6 +618,12 @@ public final class LocalAndCloudMusicViewModel {
             return target
         } catch {
             return nil
+        }
+    }
+
+    private func cleanupStagedTempUploadFile(forTaskId taskId: String) {
+        if let staged = uploadStagedTempURLs.removeValue(forKey: taskId) {
+            try? FileManager.default.removeItem(at: staged)
         }
     }
 

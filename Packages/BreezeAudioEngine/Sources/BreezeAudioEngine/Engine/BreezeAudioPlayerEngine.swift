@@ -105,7 +105,16 @@ private enum DeckSlot: Int {
 @MainActor
 private final class DeckState {
     let slot: DeckSlot
-    let playerNode: AVAudioPlayerNode
+    private var _playerNode: AVAudioPlayerNode?
+    var existingPlayerNode: AVAudioPlayerNode? { _playerNode }
+    var playerNode: AVAudioPlayerNode {
+        if let existing = _playerNode {
+            return existing
+        }
+        let created = AVAudioPlayerNode()
+        _playerNode = created
+        return created
+    }
     let pipeline: BreezeAudioDecoderPipeline
     var song: Song?
     var formatInfo: BreezeAudioFormatInfo?
@@ -119,7 +128,6 @@ private final class DeckState {
 
     init(slot: DeckSlot, streamCache: StreamDiskCache) {
         self.slot = slot
-        self.playerNode = AVAudioPlayerNode()
         self.pipeline = BreezeAudioDecoderPipeline(streamCache: streamCache)
     }
 }
@@ -149,16 +157,53 @@ public final class BreezeAudioPlayerEngine {
 
     public var onEvent: ((BreezePlaybackEvent) -> Void)?
 
-    // Audio graph components
-    nonisolated(unsafe) private let audioEngine = AVAudioEngine()
+    // Audio graph components (lazily allocated on first playback/graph preparation to avoid 20s+ CoreAudio HAL stalls in idle/test states)
+    nonisolated(unsafe) private var _audioEngine: AVAudioEngine?
+    nonisolated(unsafe) private var configChangeObserver: NSObjectProtocol?
     private let deckA: DeckState
     private let deckB: DeckState
-    private let deckMixer = AVAudioMixerNode()
-    private let timePitchNode = AVAudioUnitTimePitch()
+    private var _deckMixer: AVAudioMixerNode?
+    private var _timePitchNode: AVAudioUnitTimePitch?
     private var masteringAVAudioUnit: AVAudioUnit?
     private var masteringAudioUnit: BreezeMasteringAUAudioUnit?
     nonisolated(unsafe) private let ambientHost: BreezeAmbientSynthHost
     private var ambientSourceNode: AVAudioSourceNode?
+
+    private var audioEngine: AVAudioEngine {
+        if let existing = _audioEngine {
+            return existing
+        }
+        let created = AVAudioEngine()
+        _audioEngine = created
+        configChangeObserver = NotificationCenter.default.addObserver(
+            forName: .AVAudioEngineConfigurationChange,
+            object: created,
+            queue: nil
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                await self?.handleEngineConfigurationChange()
+            }
+        }
+        return created
+    }
+
+    private var deckMixer: AVAudioMixerNode {
+        if let existing = _deckMixer {
+            return existing
+        }
+        let created = AVAudioMixerNode()
+        _deckMixer = created
+        return created
+    }
+
+    private var timePitchNode: AVAudioUnitTimePitch {
+        if let existing = _timePitchNode {
+            return existing
+        }
+        let created = AVAudioUnitTimePitch()
+        _timePitchNode = created
+        return created
+    }
 
     private var graphPrepared: Bool = false
     private var graphSampleRate: Double = 48_000.0
@@ -195,8 +240,11 @@ public final class BreezeAudioPlayerEngine {
         progressTask?.cancel()
         crossfadeTask?.cancel()
         sleepTimerTask?.cancel()
+        if let observer = configChangeObserver {
+            NotificationCenter.default.removeObserver(observer)
+        }
         ambientHost.invalidate()
-        audioEngine.stop()
+        _audioEngine?.stop()
     }
 
     private var activeDeck: DeckState {
@@ -209,9 +257,22 @@ public final class BreezeAudioPlayerEngine {
 
     // MARK: - Graph Lifecycle
 
+    private static func normalizeDownstreamGraphSampleRate(_ requestedRate: Double) -> Double {
+        guard requestedRate.isFinite, requestedRate >= 8_000.0 else {
+            return 48_000.0
+        }
+        var rate = min(requestedRate, 384_000.0)
+        // AVAudioUnitTimePitch (NewTimePitch) reliably supports up to 96 kHz without throwing -10868;
+        // fold DSD/DXD rates (e.g. 352.8 kHz -> 88.2 kHz, 192/384 kHz -> 96 kHz) cleanly by integer factors.
+        while rate > 96_000.0 {
+            rate *= 0.5
+        }
+        return max(rate, 8_000.0)
+    }
+
     /// Lazily instantiates the custom C++17 `BreezeMasteringAUAudioUnit` and connects the unified `AVAudioEngine` graph.
     public func prepareAudioGraphIfNeeded(targetSampleRate: Double = 48_000.0) async throws {
-        let safeRate = (targetSampleRate >= 8_000.0 && targetSampleRate <= 384_000.0) ? targetSampleRate : 48_000.0
+        let safeRate = Self.normalizeDownstreamGraphSampleRate(targetSampleRate)
         if graphPrepared && abs(safeRate - graphSampleRate) < 1.0 {
             return
         }
@@ -314,6 +375,27 @@ public final class BreezeAudioPlayerEngine {
         masteringAudioUnit = nil
         ambientSourceNode = nil
         try? await prepareAudioGraphIfNeeded(targetSampleRate: graphSampleRate)
+    }
+
+    /// Recovers the `AVAudioEngine` graph automatically after Bluetooth/AirPods/DAC route or interruption format changes.
+    private func handleEngineConfigurationChange() async {
+        guard _audioEngine != nil else { return }
+        let shouldResumeDeck = state.isPlaying && activeDeck.song != nil
+        let shouldKeepAlive = shouldResumeDeck || standaloneAmbientActive
+        graphPrepared = false
+        guard shouldKeepAlive else { return }
+        do {
+            try await prepareAudioGraphIfNeeded(targetSampleRate: graphSampleRate)
+            try ensureEngineRunning()
+            if shouldResumeDeck,
+               let node = activeDeck.existingPlayerNode,
+               node.engine === _audioEngine,
+               !node.isPlaying {
+                node.play()
+            }
+        } catch {
+            // Leave state intact for next explicit play/route transition attempt
+        }
     }
 
     private func attachIfNeeded(_ node: AVAudioNode) {
@@ -514,11 +596,13 @@ public final class BreezeAudioPlayerEngine {
     public func play() {
         guard activeDeck.song != nil,
               graphPrepared,
-              activeDeck.playerNode.engine === audioEngine else { return }
+              let engine = _audioEngine,
+              let node = activeDeck.existingPlayerNode,
+              node.engine === engine else { return }
         do {
             try ensureEngineRunning()
-            if !activeDeck.playerNode.isPlaying {
-                activeDeck.playerNode.play()
+            if !node.isPlaying {
+                node.play()
             }
             state.isPlaying = true
             startProgressLoop()
@@ -536,11 +620,13 @@ public final class BreezeAudioPlayerEngine {
     }
 
     public func pause() {
-        if activeDeck.playerNode.engine === audioEngine && activeDeck.playerNode.isPlaying {
-            activeDeck.playerNode.pause()
-        }
-        if standbyDeck.playerNode.engine === audioEngine && standbyDeck.playerNode.isPlaying {
-            standbyDeck.playerNode.pause()
+        if let engine = _audioEngine {
+            if let activeNode = activeDeck.existingPlayerNode, activeNode.engine === engine && activeNode.isPlaying {
+                activeNode.pause()
+            }
+            if let standbyNode = standbyDeck.existingPlayerNode, standbyNode.engine === engine && standbyNode.isPlaying {
+                standbyNode.pause()
+            }
         }
         state.isPlaying = false
         pauseEngineIfIdle()
@@ -1034,6 +1120,13 @@ public final class BreezeAudioPlayerEngine {
                         let climaxEnd = song.effectiveClimaxEndMs
                         let fadeWindowMs: Int64 = 1_800
                         if clampedPos >= climaxEnd {
+                            deck.feedTask?.cancel()
+                            deck.feedTask = nil
+                            if let engine = self._audioEngine,
+                               let node = deck.existingPlayerNode,
+                               node.engine === engine {
+                                node.stop()
+                            }
                             self.climaxFadeVolumeScale = 1.0
                             self.updateDeckMixerVolume()
                             self.handleActiveDeckFinished(deck: deck, generation: deck.generation)
@@ -1072,10 +1165,13 @@ public final class BreezeAudioPlayerEngine {
         deck.generation &+= 1
         deck.feedTask?.cancel()
         deck.feedTask = nil
-        if deck.playerNode.engine === audioEngine {
-            deck.playerNode.stop()
+        if let engine = _audioEngine,
+           let node = deck.existingPlayerNode {
+            if node.engine === engine {
+                node.stop()
+            }
+            node.volume = 1.0
         }
-        deck.playerNode.volume = 1.0
         deck.inFlightBuffers = 0
         deck.reachedEOF = false
         deck.song = nil
@@ -1097,14 +1193,16 @@ public final class BreezeAudioPlayerEngine {
         dA.feedTask = nil
         dB.feedTask?.cancel()
         dB.feedTask = nil
-        if dA.playerNode.engine === audioEngine {
-            dA.playerNode.stop()
+        if let engine = _audioEngine {
+            if let nA = dA.existingPlayerNode {
+                if nA.engine === engine { nA.stop() }
+                nA.volume = 1.0
+            }
+            if let nB = dB.existingPlayerNode {
+                if nB.engine === engine { nB.stop() }
+                nB.volume = 1.0
+            }
         }
-        if dB.playerNode.engine === audioEngine {
-            dB.playerNode.stop()
-        }
-        dA.playerNode.volume = 1.0
-        dB.playerNode.volume = 1.0
         dA.inFlightBuffers = 0
         dB.inFlightBuffers = 0
         dA.reachedEOF = false
@@ -1133,12 +1231,13 @@ public final class BreezeAudioPlayerEngine {
     }
 
     private func applyTimePitchSettings() {
+        guard let tp = _timePitchNode else { return }
         let rate = state.playbackSpeed
         let pitchCents = state.pitchSemitones * 100.0
         let isUnity = abs(rate - 1.0) < 0.005 && abs(pitchCents) < 0.5
-        timePitchNode.rate = rate
-        timePitchNode.pitch = pitchCents
-        timePitchNode.bypass = isUnity
+        tp.rate = rate
+        tp.pitch = pitchCents
+        tp.bypass = isUnity
     }
 
     private func pushDspParamsToAudioUnit() {
@@ -1163,14 +1262,15 @@ public final class BreezeAudioPlayerEngine {
 
     private func refreshPowerOptimizationPolicy() {
         let pureBypass = masteringAudioUnit?.isPureBypass ?? state.isPureBypass
-        let useLowPowerMode = isBackgroundOrScreenOff && pureBypass && timePitchNode.bypass
+        let tpBypassed = _timePitchNode?.bypass ?? (abs(state.playbackSpeed - 1.0) < 0.005 && abs(state.pitchSemitones) < 0.005)
+        let useLowPowerMode = isBackgroundOrScreenOff && pureBypass && tpBypassed
         masteringAudioUnit?.telemetryEnabled = useLowPowerMode ? false : userRequestedTelemetry
         let preferredIOBuffer: TimeInterval = useLowPowerMode ? 0.023 : 0.005
         onEvent?(.preferredIOBufferDurationChanged(preferredIOBuffer))
     }
 
     private func updateDeckMixerVolume() {
-        deckMixer.outputVolume = min(max(sleepFadeVolumeScale * climaxFadeVolumeScale, 0.0), 1.0)
+        _deckMixer?.outputVolume = min(max(sleepFadeVolumeScale * climaxFadeVolumeScale, 0.0), 1.0)
     }
 
     private func ensureEngineRunning() throws {
@@ -1181,8 +1281,8 @@ public final class BreezeAudioPlayerEngine {
     }
 
     private func pauseEngineIfIdle() {
-        if !state.isPlaying && !standaloneAmbientActive && audioEngine.isRunning {
-            audioEngine.pause()
+        if !state.isPlaying && !standaloneAmbientActive, let engine = _audioEngine, engine.isRunning {
+            engine.pause()
         }
     }
 

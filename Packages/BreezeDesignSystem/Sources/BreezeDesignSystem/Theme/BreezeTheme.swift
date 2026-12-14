@@ -538,14 +538,20 @@ public final class BreezeThemeManager {
         }
     }
 
-    public init(userDefaults: UserDefaults? = nil) {
-        let store: UserDefaults
-        if let userDefaults {
-            store = userDefaults
-        } else {
-            let groupID = BreezeBuildInfo.resolvedAppGroupIdentifier()
-            store = UserDefaults(suiteName: groupID) ?? .standard
+    private nonisolated static func resolveSharedOrStandardDefaults(custom: UserDefaults?) -> UserDefaults {
+        if let custom {
+            return custom
         }
+        let groupID = BreezeBuildInfo.resolvedAppGroupIdentifier()
+        if AtomicFileStore.resolveAppGroupContainerURL(identifier: groupID) != nil,
+           let shared = UserDefaults(suiteName: groupID) {
+            return shared
+        }
+        return .standard
+    }
+
+    public init(userDefaults: UserDefaults? = nil) {
+        let store = Self.resolveSharedOrStandardDefaults(custom: userDefaults)
         self.defaults = store
 
         if let rawTheme = store.string(forKey: StorageKey.themeMode),
@@ -584,7 +590,7 @@ public final class BreezeThemeManager {
 
     /// Reads the persisted `BreezeThemeMode` synchronously from App Group storage (for WidgetKit extensions).
     public nonisolated static func readSharedThemeMode(userDefaults: UserDefaults? = nil) -> BreezeThemeMode {
-        let store = userDefaults ?? UserDefaults(suiteName: BreezeBuildInfo.resolvedAppGroupIdentifier()) ?? .standard
+        let store = resolveSharedOrStandardDefaults(custom: userDefaults)
         guard let raw = store.string(forKey: StorageKey.themeMode),
               let parsed = BreezeThemeMode(rawValue: raw) else {
             return .darkAbyss
@@ -594,7 +600,7 @@ public final class BreezeThemeManager {
 
     /// Reads the persisted dynamic cover color toggle synchronously from App Group storage (for WidgetKit extensions).
     public nonisolated static func readSharedDynamicCoverColorEnabled(userDefaults: UserDefaults? = nil) -> Bool {
-        let store = userDefaults ?? UserDefaults(suiteName: BreezeBuildInfo.resolvedAppGroupIdentifier()) ?? .standard
+        let store = resolveSharedOrStandardDefaults(custom: userDefaults)
         guard store.object(forKey: StorageKey.dynamicCoverColor) != nil else {
             return true
         }

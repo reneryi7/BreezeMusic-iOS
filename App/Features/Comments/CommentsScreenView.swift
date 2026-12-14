@@ -353,7 +353,7 @@ public final class CommentsViewModel {
 
 /// 单曲全三层动态封面配色评论区：0ms 同步提取 `CommentThemePalette`、最热/最新、楼中楼树形集群与多级对话流。
 public struct CommentsScreenView: View {
-    @Bindable public var viewModel: CommentsViewModel
+    @State private var viewModel: CommentsViewModel
     public let dynamicCoverAccentEnabled: Bool
 
     public init(
@@ -361,7 +361,7 @@ public struct CommentsScreenView: View {
         kugouClient: KugouClient,
         dynamicCoverAccentEnabled: Bool = true
     ) {
-        self.viewModel = CommentsViewModel(source: .song(song), kugouClient: kugouClient)
+        _viewModel = State(initialValue: CommentsViewModel(source: .song(song), kugouClient: kugouClient))
         self.dynamicCoverAccentEnabled = dynamicCoverAccentEnabled
     }
 
@@ -369,7 +369,7 @@ public struct CommentsScreenView: View {
         viewModel: CommentsViewModel,
         dynamicCoverAccentEnabled: Bool = true
     ) {
-        self.viewModel = viewModel
+        _viewModel = State(initialValue: viewModel)
         self.dynamicCoverAccentEnabled = dynamicCoverAccentEnabled
     }
 
@@ -386,7 +386,7 @@ public struct CommentsScreenView: View {
 
 /// 专辑与歌单资源评论区（共享三层动态封面配色引擎、表情解析与动图预览）。
 public struct ResourceCommentsScreenView: View {
-    @Bindable public var viewModel: CommentsViewModel
+    @State private var viewModel: CommentsViewModel
     public let dynamicCoverAccentEnabled: Bool
 
     public init(
@@ -394,7 +394,7 @@ public struct ResourceCommentsScreenView: View {
         kugouClient: KugouClient,
         dynamicCoverAccentEnabled: Bool = true
     ) {
-        self.viewModel = CommentsViewModel(source: .resource(target), kugouClient: kugouClient)
+        _viewModel = State(initialValue: CommentsViewModel(source: .resource(target), kugouClient: kugouClient))
         self.dynamicCoverAccentEnabled = dynamicCoverAccentEnabled
     }
 
@@ -402,7 +402,7 @@ public struct ResourceCommentsScreenView: View {
         viewModel: CommentsViewModel,
         dynamicCoverAccentEnabled: Bool = true
     ) {
-        self.viewModel = viewModel
+        _viewModel = State(initialValue: viewModel)
         self.dynamicCoverAccentEnabled = dynamicCoverAccentEnabled
     }
 
@@ -878,6 +878,8 @@ public struct CommentFloorSheet: View {
     @State private var replyTarget: (commentId: String, userName: String)?
     @State private var inputText: String = ""
     @State private var showEmojiPicker: Bool = false
+    @State private var floorDialogueChain: CommentConversationChain?
+    @State private var floorPreviewAttachment: CommentAttachment?
 
     public init(
         rootComment: SongComment,
@@ -922,7 +924,7 @@ public struct CommentFloorSheet: View {
                                     CommentAttachmentsStrip(
                                         attachments: rootComment.attachments,
                                         palette: palette,
-                                        onSelect: onPreviewAttachment
+                                        onSelect: { floorPreviewAttachment = $0 }
                                     )
                                     .padding(.leading, 46)
                                 }
@@ -967,14 +969,14 @@ public struct CommentFloorSheet: View {
                                                     }
                                                 }
                                                 : nil,
-                                            onOpenDialogue: directChain.map { ch in { onOpenDialogue(ch) } },
-                                            onPreviewAttachment: onPreviewAttachment
+                                            onOpenDialogue: directChain.map { ch in { floorDialogueChain = ch } },
+                                            onPreviewAttachment: { floorPreviewAttachment = $0 }
                                         )
 
                                     case let .viewDeepDialogueBadgeRow(_, level, hiddenDeepCount, _, chain):
                                         Button {
                                             BreezeHaptics.selection()
-                                            onOpenDialogue(chain)
+                                            floorDialogueChain = chain
                                         } label: {
                                             HStack(spacing: 6) {
                                                 Image(systemName: "bubble.left.and.bubble.right.fill")
@@ -1048,6 +1050,17 @@ public struct CommentFloorSheet: View {
         }
         .task(id: rootComment.id) {
             await fetchPage(1)
+        }
+        .sheet(item: $floorDialogueChain) { chain in
+            CommentDialogueSheet(
+                chain: chain,
+                viewModel: viewModel,
+                palette: palette,
+                onPreviewAttachment: { floorPreviewAttachment = $0 }
+            )
+        }
+        .fullScreenCover(item: $floorPreviewAttachment) { att in
+            CommentImagePreviewSheet(attachment: att)
         }
     }
 
@@ -1184,6 +1197,7 @@ public struct CommentDialogueSheet: View {
     @State private var showEmojiPicker: Bool = false
     @State private var replyTarget: (commentId: String, userName: String)?
     @State private var appendedNodes: [CommentConversationNode] = []
+    @State private var dialoguePreviewAttachment: CommentAttachment?
 
     public init(
         chain: CommentConversationChain,
@@ -1248,7 +1262,7 @@ public struct CommentDialogueSheet: View {
                                             CommentAttachmentsStrip(
                                                 attachments: node.comment.attachments,
                                                 palette: palette,
-                                                onSelect: onPreviewAttachment
+                                                onSelect: { dialoguePreviewAttachment = $0 }
                                             )
                                         }
 
@@ -1304,6 +1318,9 @@ public struct CommentDialogueSheet: View {
                     Button("关闭") { dismiss() }
                 }
             }
+        }
+        .fullScreenCover(item: $dialoguePreviewAttachment) { att in
+            CommentImagePreviewSheet(attachment: att)
         }
     }
 }

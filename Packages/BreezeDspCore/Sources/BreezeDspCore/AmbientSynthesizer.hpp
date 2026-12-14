@@ -57,6 +57,7 @@ private:
         }
     };
 
+    void resetStateInternal() noexcept;
     void ensureRateCoeffs(double sampleRate) noexcept;
     float renderVoiceSample(
         VoiceState &voice,
@@ -68,6 +69,7 @@ private:
     ) const noexcept;
 
     std::atomic<double> sampleRate_{48000.0};
+    std::atomic<bool> pendingReset_{false};
     breeze::dsp::TripleBuffer<BreezeAmbientParams> paramBuffer_;
     BreezeAmbientParams activeParams_;
 

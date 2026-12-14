@@ -911,6 +911,17 @@ public final class PlaybackStore: PlayerStageViewModelProtocol {
         let currentlyFav = isSongFavorite(song)
         let nextFav = !currentlyFav
 
+        // Capture server-assigned playlist fileId BEFORE optimistic removal from `likedSongsByKey`
+        var existingCloudFileId = song.fileId
+        if existingCloudFileId <= 0 {
+            for key in Self.songMatchKeys(for: song) {
+                if let matched = likedSongsByKey[key], matched.fileId > 0 {
+                    existingCloudFileId = matched.fileId
+                    break
+                }
+            }
+        }
+
         // Optimistic update
         var updatedSong = song
         updatedSong.isFavorite = nextFav
@@ -960,16 +971,27 @@ public final class PlaybackStore: PlayerStageViewModelProtocol {
             guard targetListId > 0 else { return }
 
             if nextFav {
-                _ = try? await self.kugouClient.playlistsAndAssets.addSongsToPlaylist(listId: targetListId, songs: [song])
+                let addedCount = (try? await self.kugouClient.playlistsAndAssets.addSongsToPlaylist(listId: targetListId, songs: [song])) ?? 0
+                if addedCount > 0 {
+                    // Hydrate server-assigned `fileId` so immediate subsequent un-favorite works cleanly
+                    await self.refreshCloudLikedSongsIndex()
+                }
             } else {
-                var targetFileId = song.fileId
+                var targetFileId = existingCloudFileId
                 if targetFileId <= 0 {
+                    // Fallback: refresh cloud liked index once if local song snapshot lacked `fileId`
+                    await self.refreshCloudLikedSongsIndex()
                     for key in Self.songMatchKeys(for: song) {
                         if let matched = self.likedSongsByKey[key], matched.fileId > 0 {
                             targetFileId = matched.fileId
                             break
                         }
                     }
+                    // Ensure optimistic removal remains applied locally
+                    for key in Self.songMatchKeys(for: song) {
+                        self.likedSongsByKey.removeValue(forKey: key)
+                    }
+                    self.cachedLikedSongsList.removeAll { Self.isSameSong($0, song) }
                 }
                 if targetFileId > 0 {
                     _ = try? await self.kugouClient.playlistsAndAssets.removeSongsFromPlaylist(
@@ -1045,6 +1067,12 @@ public final class PlaybackStore: PlayerStageViewModelProtocol {
                 self.onToast?(reason)
             }
         }
+    }
+
+    /// Persists queue & position snapshot immediately (safe for transient `.inactive` transitions
+    /// like Notification Center pull-down without prematurely locking `activeTrackSettled`).
+    public func persistPlaybackStateOnly() {
+        persistPlaybackStateImmediate()
     }
 
     public func flushPlaybackPersistenceAndSettlement() {

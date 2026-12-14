@@ -305,21 +305,26 @@ BreezeDspEngine::BreezeDspEngine(double initialSampleRate) noexcept
       paramBuffer_(makeDefaultDspParams()),
       activeParams_(makeDefaultDspParams()) {
     ensureTimeConstantsForRate(sampleRate_.load(std::memory_order_relaxed));
-    reset();
+    resetStateInternal();
 }
 
 void BreezeDspEngine::configure(double sampleRate) noexcept {
     if (sampleRate > 0.0 && std::isfinite(sampleRate)) {
         const double sr = sanitizeSampleRate(sampleRate);
         sampleRate_.store(sr, std::memory_order_release);
-        ensureTimeConstantsForRate(sr);
     }
-    lastConfiguredSampleRate_ = -1.0;
-    coeffsDirty_ = true;
     reset();
 }
 
 void BreezeDspEngine::reset() noexcept {
+    lowEnergy_.store(0.0f, std::memory_order_relaxed);
+    midEnergy_.store(0.0f, std::memory_order_relaxed);
+    highEnergy_.store(0.0f, std::memory_order_relaxed);
+    pendingReset_.store(true, std::memory_order_release);
+}
+
+void BreezeDspEngine::resetStateInternal() noexcept {
+    lastConfiguredSampleRate_ = -1.0;
     rotationPhase_ = 0.0;
     smoothedEnvelope_ = 0.22;
     currentNormGain_ = 1.0;
@@ -855,6 +860,10 @@ void BreezeDspEngine::processNonInterleavedF32(
 ) noexcept {
     if (frameCount == 0U || (leftChannel == nullptr && rightChannel == nullptr)) {
         return;
+    }
+
+    if (pendingReset_.exchange(false, std::memory_order_acquire)) {
+        resetStateInternal();
     }
 
     const double sampleRate = sampleRate_.load(std::memory_order_acquire);

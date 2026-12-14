@@ -298,7 +298,13 @@ public final class BreezeAppGroupBridge: @unchecked Sendable {
             bundle: bundle,
             excludeFromBackup: true
         )
-        self.defaults = userDefaults ?? UserDefaults(suiteName: resolvedId)
+        if let userDefaults {
+            self.defaults = userDefaults
+        } else if AtomicFileStore.resolveAppGroupContainerURL(identifier: resolvedId, bundle: bundle) != nil {
+            self.defaults = UserDefaults(suiteName: resolvedId) ?? .standard
+        } else {
+            self.defaults = .standard
+        }
     }
 
     public var isRealAppGroupContainerAvailable: Bool {

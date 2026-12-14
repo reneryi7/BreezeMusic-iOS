@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### 修复 (Fixed)
+- **XcodeGen 与 GitHub Actions 构建修复**：将 `project.yml` 中主程序与两个扩展的 `info:` / `entitlements:` 生成器块改为 `INFOPLIST_FILE` 与 `CODE_SIGN_ENTITLEMENTS` 静态引用，解决 `xcodegen generate` 覆盖清空 `NSExtension`、`NSAppTransportSecurity` 及 App Group Entitlements 导致模拟器安装报错 `IXErrorDomain Code: 2 (extensionDictionary must be set)` 的问题；为 `BreezeMusicTests` 补齐 `GENERATE_INFOPLIST_FILE: YES` 与宿主优先 `@executable_path/Frameworks` `LD_RUNPATH_SEARCH_PATHS`，消除测试动态框架重复加载；移除仓库静态 `altstore-source.json` 中的空 `sha256` 字段，避免 SideStore/AltStore 订阅源哈希校验失败。
+- **侧载兼容性与安全存储加固**：增强 `BreezeBuildInfo.resolvedAppGroupIdentifier` 对 AltStore/SideStore 重签后缀的动态探测；修复无 App Group 免费证书侧载时 `UserDefaults(suiteName:)` 返回无容器实例导致主题外观设置重启丢失的问题；修复 `AtomicFileStore.readCodable` 在瞬态 I/O 或首次解锁前误隔离完好文件的问题；修复 7 天续签更换沙盒容器 UUID 后本地曲库与封面路径失效的问题；为 `BreezeShaderLibrary` 增加跨 `.appex` 安全资源包探测，并为 `CoverPaletteExtractor` 补齐 SSRF 与图像头尺寸防护。
+- **酷狗协议栈与推荐缓存修复**：为 `KugouSigner` 1024-bit RSA (`rsaEncryptRaw` / `rsaEncryptPKCS1`) 增加多块分片加密，解决长 Token 账号云盘上传、续期与歌单同步超长报错；修复 `KugouJSON` 双精度浮点转 `Int64` 在 `2^63` 边界的运行时溢出崩溃；统一 `KugouPlaybackResolver` 与 `StreamDiskCache` 的 `kg_v2_*_full/trial` 缓存键；修复 `CBreezeZlib` 截断流误判、`KugouClient` 循环引用、场景歌单游标重复拉取与 `SongTagMetadataCache` 落盘反转 LRU 顺序的问题。
+- **C++17 DSP 与高解析音频引擎修复**：将 `BreezeDspEngine` 与 `BreezeAmbientEngine` 的 `reset()` 改为无锁原子标志由实时音频线程消费，彻底消除跨线程数据竞争；为 `BreezeAudioPlayerEngine` 增加按需延迟实例化（消除模拟器单元测试 23.6s CoreAudio HAL 阻塞）、`AVAudioEngineConfigurationChange` 蓝牙/打断自动重连恢复、DSD/超高采样率安全折算与 30s 高潮模式终点停播静音；将 `StereoSchroederReverb` 梳状延迟线扩容至 `16384` 样本。
+- **主应用交互与系统集成修复**：解决根视图与登录/VIP 弹窗双重 `.breezeVerificationHost` 导致滑块验证码刚弹出即被误取消的问题；修复 `PlaybackStore.toggleFavorite` 乐观删除顺序导致取消「我喜欢」无法同步云端的问题及发现页私人 FM 红心同步；避免 `scenePhase == .inactive` 提前锁死单曲完播统计结算；修复评论页后台重绘重置与楼中楼多弹窗冲突；优化画中画悬浮歌词在未开启小窗时的 0 FPS 停表节电与单槽丢帧合并；加固 `VipBackgroundScheduler` 防二次注册崩溃与权限中心联动；将云盘外部大文件暂存移至后台线程并自动清理临时缓存。
+
 ## [2.0.0] - 2026-12-12
 
 ### 新增 (Added)

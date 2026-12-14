@@ -563,30 +563,41 @@ public enum KugouSigner: Sendable {
     }
 
     /// Raw textbook RSA encryption with RIGHT zero-padding (`bytes.copyOf(blockSize)` -> `m^e mod n` -> lowercase hex).
-    /// Matches Android `KugouSigner.rsa(text, useStandardKey)` 100% bit-for-bit.
+    /// Supports multi-block chunking when plaintext exceeds 128 bytes (long OAuth/QR tokens).
     public static func rsaEncryptRaw(_ text: String, useStandardKey: Bool = false) throws -> String {
         let keyBase64 = useStandardKey ? publicKeyStandard : publicKey
         let secKey = try createPublicSecKey(fromBase64DER: keyBase64)
         let blockSize = SecKeyGetBlockSize(secKey)
+        guard blockSize > 0 else {
+            throw KugouCryptoError.invalidPublicKey
+        }
         let rawBytes = Array(text.utf8)
-        guard blockSize > 0, rawBytes.count <= blockSize else {
-            throw KugouCryptoError.invalidInput("RSA 明文超出密钥块长度 (\(rawBytes.count) > \(blockSize))")
+        let totalChunks = max(1, (rawBytes.count + blockSize - 1) / blockSize)
+        var outHex = ""
+        outHex.reserveCapacity(totalChunks * blockSize * 2)
+
+        for chunkIdx in 0 ..< totalChunks {
+            let start = chunkIdx * blockSize
+            let end = min(start + blockSize, rawBytes.count)
+            var padded = [UInt8](repeating: 0, count: blockSize)
+            if start < end {
+                for i in 0 ..< (end - start) {
+                    padded[i] = rawBytes[start + i]
+                }
+            }
+            var error: Unmanaged<CFError>?
+            guard let cipher = SecKeyCreateEncryptedData(
+                secKey,
+                .rsaEncryptionRaw,
+                Data(padded) as CFData,
+                &error
+            ) as Data? else {
+                let reason = error?.takeRetainedValue().localizedDescription ?? "unknown"
+                throw KugouCryptoError.rsaEncryptionFailed(reason)
+            }
+            outHex.append(bytesToHex(Array(cipher)))
         }
-        var padded = [UInt8](repeating: 0, count: blockSize)
-        for i in 0 ..< rawBytes.count {
-            padded[i] = rawBytes[i]
-        }
-        var error: Unmanaged<CFError>?
-        guard let cipher = SecKeyCreateEncryptedData(
-            secKey,
-            .rsaEncryptionRaw,
-            Data(padded) as CFData,
-            &error
-        ) as Data? else {
-            let reason = error?.takeRetainedValue().localizedDescription ?? "unknown"
-            throw KugouCryptoError.rsaEncryptionFailed(reason)
-        }
-        return bytesToHex(Array(cipher))
+        return outHex
     }
 
     /// Convenience alias matching Android `KugouSigner.rsa`.
@@ -594,21 +605,34 @@ public enum KugouSigner: Sendable {
         try rsaEncryptRaw(text, useStandardKey: useStandardKey)
     }
 
-    /// RSA PKCS#1 v1.5 encryption returning lowercase hex (matches Android `KugouSigner.rsaPkcs1`).
+    /// RSA PKCS#1 v1.5 encryption returning lowercase hex (supports 117-byte multi-block chunking for 1024-bit keys).
     public static func rsaEncryptPKCS1(_ text: String, lite: Bool = true) throws -> String {
         let keyBase64 = lite ? publicKey : publicKeyStandard
         let secKey = try createPublicSecKey(fromBase64DER: keyBase64)
-        var error: Unmanaged<CFError>?
-        guard let cipher = SecKeyCreateEncryptedData(
-            secKey,
-            .rsaEncryptionPKCS1,
-            Data(text.utf8) as CFData,
-            &error
-        ) as Data? else {
-            let reason = error?.takeRetainedValue().localizedDescription ?? "unknown"
-            throw KugouCryptoError.rsaEncryptionFailed(reason)
+        let blockSize = SecKeyGetBlockSize(secKey)
+        let maxChunkSize = max(1, blockSize - 11)
+        let rawBytes = Array(text.utf8)
+        let totalChunks = max(1, (rawBytes.count + maxChunkSize - 1) / maxChunkSize)
+        var outHex = ""
+        outHex.reserveCapacity(totalChunks * max(blockSize, 128) * 2)
+
+        for chunkIdx in 0 ..< totalChunks {
+            let start = chunkIdx * maxChunkSize
+            let end = min(start + maxChunkSize, rawBytes.count)
+            let chunkData = start < end ? Data(rawBytes[start ..< end]) : Data()
+            var error: Unmanaged<CFError>?
+            guard let cipher = SecKeyCreateEncryptedData(
+                secKey,
+                .rsaEncryptionPKCS1,
+                chunkData as CFData,
+                &error
+            ) as Data? else {
+                let reason = error?.takeRetainedValue().localizedDescription ?? "unknown"
+                throw KugouCryptoError.rsaEncryptionFailed(reason)
+            }
+            outHex.append(bytesToHex(Array(cipher)))
         }
-        return bytesToHex(Array(cipher))
+        return outHex
     }
 
     /// RSA OAEP-SHA256 encryption returning Base64 (matches Android `KugouSigner.rsaOaepBase64`).

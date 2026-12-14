@@ -160,27 +160,31 @@ public actor PersonalTasteProfileRepository {
         var segStart = 0
         var i = 0
 
+        let bracketPadding: Set<Character> = ["(", ")", "（", "）", "[", "]", "【", "】"]
+
         func flush(endIdx: Int) {
             var s = segStart
             var e = endIdx
-            while s < e && chars[s].isWhitespace { s += 1 }
-            while e > s && chars[e - 1].isWhitespace { e -= 1 }
+            while s < e && (chars[s].isWhitespace || bracketPadding.contains(chars[s])) { s += 1 }
+            while e > s && (chars[e - 1].isWhitespace || bracketPadding.contains(chars[e - 1])) { e -= 1 }
             if s < e {
                 result.append(String(chars[s ..< e]))
             }
         }
 
-        func matchesLiteral(at idx: Int, _ literal: [Character]) -> Bool {
-            guard idx + literal.count <= count else { return false }
-            for offset in 0 ..< literal.count where chars[idx + offset] != literal[offset] {
-                return false
+        func matchesCaseInsensitiveASCII(at idx: Int, _ lowerLiteral: [Character]) -> Bool {
+            guard idx + lowerLiteral.count <= count else { return false }
+            for offset in 0 ..< lowerLiteral.count {
+                let c = String(chars[idx + offset]).lowercased()
+                if c != String(lowerLiteral[offset]) {
+                    return false
+                }
             }
             return true
         }
 
-        let featLower: [Character] = Array("feat.")
-        let featCap: [Character] = Array("Feat.")
-        let ftUpper: [Character] = Array("FT.")
+        let featToken: [Character] = Array("feat.")
+        let ftToken: [Character] = Array("ft.")
 
         while i < count {
             let ch = chars[i]
@@ -190,13 +194,13 @@ public actor PersonalTasteProfileRepository {
                 segStart = i
                 continue
             }
-            if (ch == "f" || ch == "F") && (matchesLiteral(at: i, featLower) || matchesLiteral(at: i, featCap)) {
+            if (ch == "f" || ch == "F") && matchesCaseInsensitiveASCII(at: i, featToken) {
                 flush(endIdx: i)
                 i += 5
                 segStart = i
                 continue
             }
-            if ch == "F" && matchesLiteral(at: i, ftUpper) {
+            if (ch == "f" || ch == "F") && matchesCaseInsensitiveASCII(at: i, ftToken) {
                 flush(endIdx: i)
                 i += 3
                 segStart = i

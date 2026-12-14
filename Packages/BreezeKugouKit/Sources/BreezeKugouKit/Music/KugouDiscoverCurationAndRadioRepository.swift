@@ -633,7 +633,34 @@ public actor KugouDiscoverCurationAndRadioRepository {
         }
 
         var groupPages = remainingGroupPages ?? Dictionary(uniqueKeysWithValues: targetGroups.map { ($0, 1) })
-        let cursor = targetGroups.isEmpty ? 0 : (nextGroupCursor % targetGroups.count)
+        guard !groupPages.isEmpty, !targetGroups.isEmpty else {
+            return ScenePlaylistPage(
+                entries: [],
+                remainingGroupPages: [:],
+                nextGroupCursor: 0,
+                hasMore: false,
+                failed: false
+            )
+        }
+
+        var selectedIndex: Int?
+        let baseIndex = max(0, nextGroupCursor) % targetGroups.count
+        for step in 0 ..< targetGroups.count {
+            let candidateIdx = (baseIndex + step) % targetGroups.count
+            if groupPages[targetGroups[candidateIdx]] != nil {
+                selectedIndex = candidateIdx
+                break
+            }
+        }
+        guard let cursor = selectedIndex else {
+            return ScenePlaylistPage(
+                entries: [],
+                remainingGroupPages: [:],
+                nextGroupCursor: 0,
+                hasMore: false,
+                failed: false
+            )
+        }
         let activeGroup = targetGroups[cursor]
         let pageNum = groupPages[activeGroup] ?? 1
 

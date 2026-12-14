@@ -37,6 +37,7 @@ public struct DiscoverHomeView: View {
     public var onPlayPersonalFm: (_ song: Song, _ queue: [Song]) -> Void
     public var onTogglePlayPause: () -> Void
     public var onSongMoreClick: (_ song: Song) -> Void
+    public var onToggleFavoriteSong: ((_ song: Song) -> Void)?
 
     @State private var showPersonalFmQueueSheet = false
     @State private var quickRadioSheetChannel: FmChannel?
@@ -63,7 +64,8 @@ public struct DiscoverHomeView: View {
         onPlaySongs: @escaping (_ song: Song, _ queue: [Song], _ sourceKey: String) -> Void = { _, _, _ in },
         onPlayPersonalFm: @escaping (_ song: Song, _ queue: [Song]) -> Void = { _, _ in },
         onTogglePlayPause: @escaping () -> Void = {},
-        onSongMoreClick: @escaping (_ song: Song) -> Void = { _ in }
+        onSongMoreClick: @escaping (_ song: Song) -> Void = { _ in },
+        onToggleFavoriteSong: ((_ song: Song) -> Void)? = nil
     ) {
         self.viewModel = viewModel
         self.currentSong = currentSong
@@ -83,6 +85,7 @@ public struct DiscoverHomeView: View {
         self.onPlayPersonalFm = onPlayPersonalFm
         self.onTogglePlayPause = onTogglePlayPause
         self.onSongMoreClick = onSongMoreClick
+        self.onToggleFavoriteSong = onToggleFavoriteSong
     }
 
     private var isWideStandaloneDiscover: Bool {
@@ -626,6 +629,7 @@ public struct DiscoverHomeView: View {
             onToggleLike: {
                 guard let song = viewModel.activePersonalFmCard?.song else { return }
                 BreezeHaptics.favoritePop()
+                onToggleFavoriteSong?(song)
                 Task {
                     _ = await viewModel.toggleLikePersonalFmSong(song)
                 }

@@ -50,7 +50,7 @@ public:
     static constexpr uint32_t kMaxBlockFrames = 512U;
     static constexpr uint32_t kMaxPreDelaySamples = 16384U;
     static constexpr uint32_t kPreDelayMask = kMaxPreDelaySamples - 1U;
-    static constexpr uint32_t kMaxCombSamples = 8192U;
+    static constexpr uint32_t kMaxCombSamples = 16384U;
     static constexpr uint32_t kMaxAllpassSamples = 4096U;
 
     StereoSchroederReverb() noexcept {
