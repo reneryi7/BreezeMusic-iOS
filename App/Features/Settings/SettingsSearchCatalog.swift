@@ -83,18 +83,18 @@ public enum SettingsCategory: String, CaseIterable, Identifiable, Hashable, Send
 
     public var subtitle: String {
         switch self {
-        case .appearance: return "深浅主题、黑胶/方封/沉浸封面、4 款动态背景"
-        case .lyrics: return "逐字流光、蓝牙偏移、画中画歌词与灵动岛"
-        case .widgets: return "5 款预设、液态杂志/水彩画廊实时预览与同步"
-        case .recommendation: return "推荐模式、语种/曲风权重、黑名单与口味重置"
-        case .audioQuality: return "默认在线音质、蜂窝省流与 64-bit 调音台"
-        case .playbackControl: return "Crossfade 淡入淡出、续播、高潮速刷与焦点模式"
-        case .carInterconnect: return "手机端车载驾驶模式、座舱声学与蓝牙 AVRCP 歌词"
-        case .storage: return "分项缓存统计、512MB–10GB 上限与本地曲库策略"
-        case .download: return "下载音质、封面歌词内嵌、Files 目录与队列"
-        case .permissions: return "iOS 8 项透明隐私控制与系统授权管理"
-        case .vipGuardian: return "前台补签、后台刷新与快捷指令 00:25 自动化"
-        case .about: return "版本检测、更新日志、诊断反馈与 GPL-3.0 开源协议"
+        case .appearance: return "深浅主题、封面与动态背景"
+        case .lyrics: return "逐字歌词、画中画与灵动岛"
+        case .widgets: return "桌面与锁屏小组件样式"
+        case .recommendation: return "推荐偏好与口味权重"
+        case .audioQuality: return "在线音质与 64-bit 调音台"
+        case .playbackControl: return "淡入淡出、续播与播放偏好"
+        case .carInterconnect: return "驾驶模式与蓝牙歌词"
+        case .storage: return "缓存清理与本地曲库策略"
+        case .download: return "下载音质、目录与队列"
+        case .permissions: return "透明隐私与系统权限控制"
+        case .vipGuardian: return "每日 VIP 自动续期守护"
+        case .about: return "版本更新、日志与开源协议"
         }
     }
 

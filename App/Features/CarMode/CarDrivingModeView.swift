@@ -172,7 +172,7 @@ public struct CarDrivingModeView: View {
                 // High-contrast dark cockpit canvas minimizing nighttime windshield glare
                 cockpitBackdrop
 
-                VStack(spacing: isLandscape ? 12 : 16) {
+                VStack(spacing: isLandscape ? 12 : 18) {
                     topCockpitStatusBar(isLandscape: isLandscape)
 
                     if isLandscape {
@@ -183,6 +183,7 @@ public struct CarDrivingModeView: View {
                 }
                 .padding(.horizontal, isLandscape ? 24 : 20)
                 .padding(.vertical, isLandscape ? 12 : 14)
+                .frame(width: proxy.size.width, height: proxy.size.height)
             }
         }
         .preferredColorScheme(.dark)
@@ -260,46 +261,48 @@ public struct CarDrivingModeView: View {
     // MARK: - Top Status Bar
 
     private func topCockpitStatusBar(isLandscape: Bool) -> some View {
-        HStack(spacing: 12) {
+        HStack(spacing: 10) {
             Button {
                 BreezeHaptics.mediumImpact()
                 performExit()
             } label: {
-                HStack(spacing: 6) {
+                HStack(spacing: 5) {
                     Image(systemName: "chevron.down")
-                        .font(.system(size: 16, weight: .bold))
-                    Text("退出驾驶模式")
+                        .font(.system(size: 15, weight: .bold))
+                    Text("退出")
                         .font(.system(size: 15, weight: .bold))
                 }
                 .foregroundStyle(.white)
-                .padding(.horizontal, 16)
-                .frame(height: 46)
+                .padding(.horizontal, 14)
+                .frame(height: 44)
                 .background(Color.white.opacity(0.12), in: Capsule())
             }
             .buttonStyle(.plain)
+            .accessibilityLabel("退出驾驶模式")
             .accessibilityIdentifier("breeze.carmode.exit")
 
-            Spacer()
+            Spacer(minLength: 6)
 
-            // Active cabin & Bluetooth connection status pill
+            // Active cabin & Bluetooth connection status pill (taps open 4-mode acoustics & Bluetooth quick sheet)
             Button {
                 BreezeHaptics.selection()
                 showCabinQuickSheet = true
             } label: {
-                HStack(spacing: 8) {
+                HStack(spacing: 7) {
                     Circle()
                         .fill(cyanAccent)
-                        .frame(width: 9, height: 9)
+                        .frame(width: 8, height: 8)
                     Text(activeConnectionHeadline)
-                        .font(.system(size: 14, weight: .bold))
+                        .font(.system(size: 13.5, weight: .bold))
                         .foregroundStyle(cyanAccent)
                         .lineLimit(1)
+                        .minimumScaleFactor(0.85)
                     Image(systemName: "slider.horizontal.3")
-                        .font(.system(size: 14, weight: .semibold))
+                        .font(.system(size: 13.5, weight: .semibold))
                         .foregroundStyle(cyanAccent)
                 }
-                .padding(.horizontal, 15)
-                .frame(height: 46)
+                .padding(.horizontal, 13)
+                .frame(height: 44)
                 .background(cyanAccent.opacity(0.16), in: Capsule())
             }
             .buttonStyle(.plain)
@@ -310,9 +313,9 @@ public struct CarDrivingModeView: View {
                     showQuickSourceDrawer = true
                 } label: {
                     Image(systemName: "square.grid.2x2.fill")
-                        .font(.system(size: 18, weight: .bold))
+                        .font(.system(size: 17, weight: .bold))
                         .foregroundStyle(.white)
-                        .frame(width: 46, height: 46)
+                        .frame(width: 44, height: 44)
                         .background(Color.white.opacity(0.12), in: Circle())
                 }
                 .buttonStyle(.plain)
@@ -327,26 +330,28 @@ public struct CarDrivingModeView: View {
         if !device.isEmpty {
             return "\(device) · \(cabinBadge)"
         }
-        return "车载驾驶模式 · \(cabinBadge)"
+        return cabinBadge
     }
 
     // MARK: - Portrait Driving Stage
 
     private func portraitDrivingStage(size: CGSize) -> some View {
-        let coverEdge = min(max(size.width * 0.48, 172), 248)
+        let coverEdge = min(max(size.width * 0.48, 176), 240)
 
-        return VStack(spacing: 16) {
+        return VStack(spacing: 18) {
+            Spacer(minLength: 0)
+
             // Large cover art + track title
             VStack(spacing: 14) {
                 carCoverArtwork(size: coverEdge)
 
                 VStack(spacing: 5) {
                     Text(stageState.song?.title ?? "未在播放")
-                        .font(.system(size: 26, weight: .heavy))
+                        .font(.system(size: 25, weight: .heavy))
                         .foregroundStyle(.white)
                         .lineLimit(1)
-                    Text(stageState.song?.artist ?? "轻点下方切源开始驾驶音乐")
-                        .font(.system(size: 17, weight: .semibold))
+                    Text(stageState.song?.artist ?? "轻点右上切源开始驾驶音乐")
+                        .font(.system(size: 16.5, weight: .semibold))
                         .foregroundStyle(Color.white.opacity(0.72))
                         .lineLimit(1)
                 }
@@ -357,8 +362,7 @@ public struct CarDrivingModeView: View {
             // High-contrast oversized 2-line lyric panel
             drivingLyricPanel(isLandscape: false)
 
-            // 4-mode 64-bit cabin acoustics quick capsule strip
-            cabinAcousticCapsuleRow
+            Spacer(minLength: 0)
 
             // Smooth non-distracting progress bar
             drivingProgressBar

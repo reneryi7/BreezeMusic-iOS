@@ -104,7 +104,6 @@ public struct NowPlayingSheet: View {
             onDismiss: onDismiss
         )
         .breezeAnimatedCoverColorRoles(targetRoles: targetRoles)
-        .clipped()
         .onAppear {
             if let song = state.currentSong {
                 lastActiveSong = song
@@ -163,6 +162,9 @@ private struct NowPlayingStageInner: View {
         let isImmersiveMode = state.coverStyle == .immersive
         let immersiveInk = ImmersiveInkPalette.resolve(from: meshColors)
 
+        let dragProgress = min(max(Double(dismissDragOffsetY) / 360.0, 0), 1)
+        let dragScale: CGFloat = isDismissDragging ? CGFloat(1.0 - dragProgress * 0.045) : 1.0
+
         GeometryReader { geo in
             let isWideDualPane = geo.size.width > geo.size.height && geo.size.width >= 560
             let showLyricOverlay = !isWideDualPane && selectedPortraitPage == 1
@@ -178,12 +180,11 @@ private struct NowPlayingStageInner: View {
             let bottomTrackBg = useImmersiveForeground ? immersiveInk.bottomTrackBg : Color.white.opacity(0.22)
             let stageAccent = useImmersiveForeground ? immersiveInk.bottomAccent : roles.controlAccent
 
-            let dragProgress = min(max(Double(dismissDragOffsetY) / 360.0, 0), 1)
-            let dragCornerRadius: CGFloat = isDismissDragging ? CGFloat(min(36.0, dragProgress * 44.0)) : 0
-            let dragScale: CGFloat = isDismissDragging ? CGFloat(1.0 - dragProgress * 0.045) : 1.0
-
             ZStack {
-                // 1. 底层动态舞台背景（沉浸渐变封面模式 vs 4 款 Metal/GPU 氛围背景）
+                // 1. 底层动态舞台背景（无 clipShape 裁剪，真正铺满顶部刘海与底部 Home Indicator 安全区）
+                Color(rgbHex: 0x070B14)
+                    .ignoresSafeArea()
+
                 if isImmersiveMode && !isWideDualPane {
                     ImmersiveFadeCoverStageView(
                         coverUrl: song?.coverUrl ?? "",
@@ -192,6 +193,7 @@ private struct NowPlayingStageInner: View {
                         lyricDimAlpha: Double(state.lyricPreferences.backgroundDim),
                         topSafeInset: geo.safeAreaInsets.top
                     )
+                    .ignoresSafeArea()
                 } else {
                     BreezeAmbientBackgroundView(
                         style: state.backgroundStyle,
@@ -212,6 +214,7 @@ private struct NowPlayingStageInner: View {
                             placeholderSymbolSize: 48
                         )
                     }
+                    .ignoresSafeArea()
                 }
 
                 // 2. 前景核心交互舞台
@@ -222,25 +225,23 @@ private struct NowPlayingStageInner: View {
                         stageAccent: roles.controlAccent
                     )
                 } else {
-            portraitTwoPageStage(
-                geo: geo,
-                state: state,
-                isImmersiveMode: isImmersiveMode,
-                isLightBottomSurface: useImmersiveForeground && immersiveInk.isLightBottom,
-                topPrimaryInk: topPrimaryInk,
-                topSecondaryInk: topSecondaryInk,
-                topFill: topFill,
-                bottomPrimaryInk: bottomPrimaryInk,
-                bottomSecondaryInk: bottomSecondaryInk,
-                bottomControlFill: bottomControlFill,
-                bottomTrackBg: bottomTrackBg,
-                stageAccent: stageAccent
-            )
+                    portraitTwoPageStage(
+                        geo: geo,
+                        state: state,
+                        isImmersiveMode: isImmersiveMode,
+                        isLightBottomSurface: useImmersiveForeground && immersiveInk.isLightBottom,
+                        topPrimaryInk: topPrimaryInk,
+                        topSecondaryInk: topSecondaryInk,
+                        topFill: topFill,
+                        bottomPrimaryInk: bottomPrimaryInk,
+                        bottomSecondaryInk: bottomSecondaryInk,
+                        bottomControlFill: bottomControlFill,
+                        bottomTrackBg: bottomTrackBg,
+                        stageAccent: stageAccent
+                    )
                 }
             }
-            .frame(width: geo.size.width, height: geo.size.height)
-            .clipShape(RoundedRectangle(cornerRadius: dragCornerRadius, style: .continuous))
-            .clipped()
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
             .scaleEffect(dragScale)
             .offset(y: max(0, dismissDragOffsetY))
             .preferredColorScheme(useImmersiveForeground && immersiveInk.isLightTop ? .light : .dark)
@@ -287,7 +288,7 @@ private struct NowPlayingStageInner: View {
                 secondaryInk: topSecondaryInk,
                 pillFill: topFill
             )
-            .padding(.top, max(geo.safeAreaInsets.top, 12) + 4)
+            .padding(.top, 10)
             .padding(.horizontal, 18)
             .padding(.bottom, 6)
             .gesture(pullToDismissGesture)
@@ -569,7 +570,7 @@ private struct NowPlayingStageInner: View {
             .padding(.horizontal, 22)
             .padding(.top, 12)
 
-            // 7. 底部次级快捷栏（PiP 悬浮歌词 / 2K 歌词海报 / 睡眠定时 / 更多控制）
+            // 7. 底部精简次级快捷栏（PiP 悬浮歌词 / 睡眠定时 / 更多控制；海报收纳至歌词页与更多菜单）
             HStack(spacing: 0) {
                 bottomIconChip(
                     icon: "pip.enter",
@@ -580,17 +581,6 @@ private struct NowPlayingStageInner: View {
                 ) {
                     BreezeHaptics.lightImpact(intensity: 0.7)
                     bindings.actions.onTogglePipFloatingLyric()
-                }
-
-                bottomIconChip(
-                    icon: "photo.artframe",
-                    label: "海报",
-                    isActive: false,
-                    primaryInk: secondaryInk,
-                    accent: stageAccent
-                ) {
-                    BreezeHaptics.selection()
-                    activeSubSheet = .lyricPoster
                 }
 
                 bottomIconChip(
@@ -615,7 +605,7 @@ private struct NowPlayingStageInner: View {
                     activeSubSheet = .more
                 }
             }
-            .padding(.horizontal, 18)
+            .padding(.horizontal, 28)
             .padding(.top, 10)
             .padding(.bottom, max(geo.safeAreaInsets.bottom, 12) + 6)
         }

@@ -2214,11 +2214,13 @@ public final class PlaybackStore: PlayerStageViewModelProtocol {
             let wasPlaying = isPlaying
             isPlaying = engState.isPlaying
             isBuffering = engState.isBuffering
-            positionMs = engState.positionMs
+            if engState.durationMs > 0 || engState.isPlaying || engState.positionMs > 0 {
+                positionMs = engState.positionMs
+                bufferedPositionMs = engState.bufferedPositionMs
+            }
             if engState.durationMs > 0 {
                 durationMs = engState.durationMs
             }
-            bufferedPositionMs = engState.bufferedPositionMs
             sleepTimer = engState.sleepTimer
 
             if wasPlaying != isPlaying {

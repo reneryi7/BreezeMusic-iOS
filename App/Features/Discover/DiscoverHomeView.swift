@@ -112,17 +112,7 @@ public struct DiscoverHomeView: View {
 
                         quickMatrixSection
 
-                        if isWideStandaloneDiscover {
-                            HStack(alignment: .top, spacing: 16) {
-                                dailyRecommendHeroBanner
-                                    .frame(maxWidth: .infinity)
-                                personalFmStageCard
-                                    .frame(maxWidth: .infinity)
-                            }
-                        } else {
-                            dailyRecommendHeroBanner
-                            personalFmStageCard
-                        }
+                        personalFmStageCard
 
                         inspirationPreviewGallerySection
 
@@ -138,7 +128,7 @@ public struct DiscoverHomeView: View {
                     }
                     .padding(.horizontal, adaptiveLayout.horizontalContentPadding)
                     .padding(.top, 10)
-                    .padding(.bottom, adaptiveLayout.navigationMode == .dualPaneHome ? 110 : 148)
+                    .padding(.bottom, adaptiveLayout.navigationMode == .dualPaneHome ? 120 : 172)
                     .frame(maxWidth: adaptiveLayout.navigationMode == .dualPaneHome ? .infinity : 920)
                     .frame(maxWidth: .infinity)
                 }
@@ -241,26 +231,12 @@ public struct DiscoverHomeView: View {
     // MARK: - 1. Top Header (Greeting + Search Bar + Audio Match Button + Optional Settings)
 
     private var discoverTopHeaderSection: some View {
-        let greeting = DiscoverFormatters.timeGreeting(palette: palette)
-
-        return VStack(alignment: .leading, spacing: 14) {
+        VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .center, spacing: 10) {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("发现")
-                        .breezeFont(.headlineLarge)
-                        .foregroundStyle(palette.textPrimary)
-
-                    HStack(spacing: 6) {
-                        Circle()
-                            .fill(greeting.accent)
-                            .frame(width: 6.5, height: 6.5)
-                        Text(greeting.message)
-                            .breezeFont(.labelSmall)
-                            .foregroundStyle(palette.textSecondary)
-                            .lineLimit(1)
-                    }
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
+                Text("发现")
+                    .breezeFont(.headlineLarge)
+                    .foregroundStyle(palette.textPrimary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
 
                 BreezeAudioMatchEntryButton(
                     containerSize: 40,
@@ -298,17 +274,11 @@ public struct DiscoverHomeView: View {
                     Image(systemName: "magnifyingglass")
                         .font(.system(size: 15, weight: .bold))
                         .foregroundStyle(palette.brandPrimary)
-                    Text("搜索歌曲、歌手、专辑、歌单或一句歌词...")
+                    Text("搜索歌曲、歌手、专辑或歌词")
                         .breezeFont(.bodyMedium)
                         .foregroundStyle(palette.textSecondary)
                         .lineLimit(1)
                     Spacer()
-                    Text("搜歌")
-                        .font(.caption.bold())
-                        .foregroundStyle(palette.brandPrimary)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 4)
-                        .background(palette.brandPrimary.opacity(palette.isDark ? 0.16 : 0.10), in: Capsule())
                 }
                 .padding(.horizontal, 14)
                 .frame(height: 44)
@@ -433,39 +403,6 @@ public struct DiscoverHomeView: View {
                     action: { onOpenRankSquare(nil) }
                 )
             }
-
-            // 新歌速递快捷轻量条（与四大金刚无缝联动）
-            Button {
-                BreezeHaptics.selection()
-                onOpenNewSongExpress()
-            } label: {
-                HStack(spacing: 10) {
-                    Image(systemName: "sparkles")
-                        .font(.system(size: 14, weight: .bold))
-                        .foregroundStyle(palette.violetAccent)
-                        .frame(width: 28, height: 28)
-                        .background(palette.violetAccent.opacity(palette.isDark ? 0.20 : 0.12), in: Circle())
-
-                    Text("新歌速递")
-                        .breezeFont(.titleSmall)
-                        .foregroundStyle(palette.textPrimary)
-
-                    Text("华语 · 欧美 · 日语 · 韩语 · \(DiscoverFormatters.recentSevenDayRangeText())")
-                        .breezeFont(.labelSmall)
-                        .foregroundStyle(palette.textSecondary)
-                        .lineLimit(1)
-
-                    Spacer()
-
-                    Image(systemName: "chevron.right")
-                        .font(.system(size: 12, weight: .bold))
-                        .foregroundStyle(palette.textTertiary)
-                }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 9)
-                .background(palette.cardSurface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-            }
-            .buttonStyle(.plain)
         }
     }
 
@@ -1494,16 +1431,6 @@ public struct PersonalFmStageCardView: View {
                     .buttonStyle(.plain)
 
                     Spacer(minLength: 4)
-
-                    // 默认开启的「自动续杯」微开关胶囊
-                    PersonalFmAutoRefillTogglePill(
-                        enabled: autoRefillEnabled,
-                        accent: style.accent,
-                        onToggle: {
-                            BreezeHaptics.selection()
-                            onToggleAutoRefill()
-                        }
-                    )
 
                     // 换一批按钮（严格仅刷新候选列表，绝不自动起播）
                     Button {

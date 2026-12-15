@@ -65,10 +65,32 @@ private struct BreezeRootShellContentView: View {
         }
     }
 
+    private var activeTopRoute: BreezeRoute? {
+        if isDualPaneMode {
+            return container.dualPanePath.last
+        }
+        switch container.selectedTab {
+        case .discover:
+            return container.discoverPath.last
+        case .library:
+            return container.libraryPath.last
+        }
+    }
+
+    private var isCurrentRouteHidingMiniPlayer: Bool {
+        switch activeTopRoute {
+        case .settings, .accountManagement:
+            return true
+        default:
+            return false
+        }
+    }
+
     private var shouldShowFloatingMiniPlayer: Bool {
         container.playbackStore.currentSong != nil
             && !container.isNowPlayingPresented
             && !container.isCarDrivingModePresented
+            && !isCurrentRouteHidingMiniPlayer
     }
 
     private var shouldShowBottomTabBar: Bool {
@@ -219,24 +241,27 @@ private struct BreezeRootShellContentView: View {
             }
 
             // Top overlay: Zero-prompt Smart Clipboard UIPasteControl banner + transient Toast pill
-            VStack(spacing: 8) {
-                SmartClipboardBannerView(monitor: SmartClipboardMonitor.shared)
+            // (Hidden over Car Driving Mode so toast pills never obscure the top-left exit button.)
+            if !container.isCarDrivingModePresented {
+                VStack(spacing: 8) {
+                    SmartClipboardBannerView(monitor: SmartClipboardMonitor.shared)
 
-                if let toast = container.toastMessage, !toast.isEmpty {
-                    BreezeToastBannerView(message: toast)
-                        .transition(
-                            reduceMotion
-                                ? .opacity
-                                : .move(edge: .top).combined(with: .opacity)
-                        )
+                    if let toast = container.toastMessage, !toast.isEmpty {
+                        BreezeToastBannerView(message: toast)
+                            .transition(
+                                reduceMotion
+                                    ? .opacity
+                                    : .move(edge: .top).combined(with: .opacity)
+                            )
+                    }
+
+                    Spacer(minLength: 0)
                 }
-
-                Spacer(minLength: 0)
+                .padding(.top, 8)
+                .padding(.horizontal, 16)
+                .animation(.spring(response: 0.30, dampingFraction: 0.86), value: container.toastMessage)
+                .zIndex(90)
             }
-            .padding(.top, 8)
-            .padding(.horizontal, 16)
-            .animation(.spring(response: 0.30, dampingFraction: 0.86), value: container.toastMessage)
-            .zIndex(90)
         }
         .animation(.spring(response: 0.38, dampingFraction: 0.88), value: container.isNowPlayingPresented)
         .animation(.easeInOut(duration: 0.24), value: container.isCarDrivingModePresented)

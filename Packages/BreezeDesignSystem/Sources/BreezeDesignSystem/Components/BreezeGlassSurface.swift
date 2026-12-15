@@ -54,6 +54,8 @@ public struct BreezeFrostedSurface<Content: View, SurfaceShape: InsettableShape>
         content()
             .background {
                 ZStack {
+                    // Keep Apple's live hardware Material completely outside any Metal `.colorEffect`
+                    // so Light Mode never flattens into an opaque dark-grey offscreen buffer.
                     materialBackdrop
 
                     // Subtle theme-adaptive translucent backing to anchor legibility over bright/busy artwork
@@ -72,15 +74,15 @@ public struct BreezeFrostedSurface<Content: View, SurfaceShape: InsettableShape>
                                 endPoint: .bottomTrailing
                             )
                         )
+                        .modifier(
+                            OptionalMetalGlassTintModifier(
+                                enabled: enableMetalEdgeSheen && isDark,
+                                cornerRadius: cornerRadiusForShader,
+                                isDark: isDark,
+                                tintColor: activeTint
+                            )
+                        )
                 }
-                .modifier(
-                    OptionalMetalGlassTintModifier(
-                        enabled: enableMetalEdgeSheen,
-                        cornerRadius: cornerRadiusForShader,
-                        isDark: isDark,
-                        tintColor: activeTint
-                    )
-                )
             }
             .clipShape(shape)
             .overlay {
@@ -111,10 +113,10 @@ public struct BreezeFrostedSurface<Content: View, SurfaceShape: InsettableShape>
 
     private func resolvedBaseVeilOpacity() -> Double {
         switch (variant, isDark) {
-        case (.floatingCapsule, true): return 0.34
-        case (.floatingCapsule, false): return 0.56
-        case (.dockedBottomBar, true): return 0.52
-        case (.dockedBottomBar, false): return 0.68
+        case (.floatingCapsule, true): return 0.42
+        case (.floatingCapsule, false): return 0.80
+        case (.dockedBottomBar, true): return 0.56
+        case (.dockedBottomBar, false): return 0.88
         }
     }
 
@@ -122,9 +124,9 @@ public struct BreezeFrostedSurface<Content: View, SurfaceShape: InsettableShape>
         let hasCoverTint = coverTintSRGB != nil
         switch (variant, isDark) {
         case (.floatingCapsule, true): return hasCoverTint ? 0.14 : 0.06
-        case (.floatingCapsule, false): return hasCoverTint ? 0.10 : 0.05
+        case (.floatingCapsule, false): return hasCoverTint ? 0.06 : 0.03
         case (.dockedBottomBar, true): return hasCoverTint ? 0.10 : 0.04
-        case (.dockedBottomBar, false): return hasCoverTint ? 0.07 : 0.03
+        case (.dockedBottomBar, false): return hasCoverTint ? 0.04 : 0.02
         }
     }
 

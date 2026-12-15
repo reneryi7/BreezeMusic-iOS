@@ -1128,12 +1128,12 @@ public struct DedicatedLyricView: View {
 
     private func resolvedDepthBlur(distance: Int, prefs: LyricDisplayPreferences, isScrubbing: Bool) -> CGFloat {
         guard prefs.blurEnabled && !reduceMotion && !isScrubbing else { return 0 }
-        let intensity = CGFloat(min(max(prefs.blurIntensity, 0), 1.6))
+        let intensity = CGFloat(min(max(prefs.blurIntensity, 0), 1.4))
         switch distance {
         case 0: return 0
-        case 1: return 1.1 * intensity
-        case 2: return 2.3 * intensity
-        default: return 3.6 * intensity
+        case 1: return 0.55 * intensity
+        case 2: return 1.25 * intensity
+        default: return 1.95 * intensity
         }
     }
 
@@ -1247,23 +1247,9 @@ private struct DedicatedLyricBottomControls: View {
             }
             .padding(.horizontal, isLandscapeCompactPane ? 14 : 20)
 
-            // 竖屏独立歌词页底部内置轻量化播控（横屏双栏左侧已有完整 Dock，此处不重复）
+            // 竖屏独立歌词页底部内置轻量化播控（横屏双栏左侧已有完整 Dock，顶部胶囊已支持回切封面）
             if !isLandscapeCompactPane {
-                HStack(spacing: 28) {
-                    if let onTapReturnToCover {
-                        Button {
-                            BreezeHaptics.selection()
-                            onTapReturnToCover()
-                        } label: {
-                            Image(systemName: "record.circle")
-                                .font(.system(size: 20, weight: .medium))
-                                .foregroundStyle(Color.white.opacity(0.82))
-                                .frame(width: 40, height: 40)
-                        }
-                        .buttonStyle(BreezeSoftPressButtonStyle())
-                        .accessibilityLabel("返回唱片封面")
-                    }
-
+                HStack(spacing: 32) {
                     Button {
                         BreezeHaptics.lightImpact(intensity: 0.72)
                         bindings.actions.onPrevious()

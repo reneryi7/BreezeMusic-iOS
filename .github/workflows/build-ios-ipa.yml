@@ -289,6 +289,22 @@ jobs:
           exported.sort()
           print(f"Exported {len(exported)} screenshot(s): {exported}")
 
+          # Auto-rotate portrait-framebuffer iPad landscape captures upright (90° CCW = 270° CW)
+          import subprocess
+          for name in exported:
+              if "landscape" not in name.lower():
+                  continue
+              img_path = out_root / name
+              try:
+                  info = subprocess.check_output(["sips", "-g", "pixelWidth", "-g", "pixelHeight", str(img_path)], text=True)
+                  mw = re.search(r"pixelWidth:\s*(\d+)", info)
+                  mh = re.search(r"pixelHeight:\s*(\d+)", info)
+                  if mw and mh and int(mh.group(1)) > int(mw.group(1)):
+                      subprocess.run(["sips", "-r", "270", str(img_path)], check=True, stdout=subprocess.DEVNULL)
+                      print(f"Auto-rotated landscape screenshot upright: {name}")
+              except Exception as rot_exc:
+                  print(f"Warning: failed rotating {name}: {rot_exc}")
+
           cards = []
           for name in exported:
               label = name.rsplit(".", 1)[0].replace("_", " ")

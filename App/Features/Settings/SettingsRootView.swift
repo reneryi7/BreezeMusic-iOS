@@ -727,15 +727,18 @@ public struct SettingsRootView: View {
 
     @Bindable public var viewModel: SettingsViewModel
     public var onDismiss: (() -> Void)?
+    public var showsTrailingDismissButton: Bool
 
     @State private var activePhoneSubPage: SettingsSubPageTarget?
 
     public init(
         viewModel: SettingsViewModel,
-        onDismiss: (() -> Void)? = nil
+        onDismiss: (() -> Void)? = nil,
+        showsTrailingDismissButton: Bool = false
     ) {
         self.viewModel = viewModel
         self.onDismiss = onDismiss
+        self.showsTrailingDismissButton = showsTrailingDismissButton
     }
 
     public var body: some View {
@@ -784,9 +787,9 @@ public struct SettingsRootView: View {
     private var iPhoneSettingsContentView: some View {
         settingsListContent(isMasterSidebar: false)
             .navigationTitle("设置")
-            .navigationBarTitleDisplayMode(.large)
+            .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                if let onDismiss {
+                if showsTrailingDismissButton, let onDismiss {
                     ToolbarItem(placement: .topBarTrailing) {
                         Button("完成") {
                             BreezeHaptics.lightImpact()
@@ -800,7 +803,7 @@ public struct SettingsRootView: View {
             .searchable(
                 text: $viewModel.searchQuery,
                 placement: .navigationBarDrawer(displayMode: .always),
-                prompt: "搜索设置项（如：黑胶、小组件、蓝牙、缓存、VIP）"
+                prompt: "搜索设置项"
             )
             .navigationDestination(item: $activePhoneSubPage) { target in
                 destinationView(for: target)
@@ -851,10 +854,10 @@ public struct SettingsRootView: View {
         .searchable(
             text: $viewModel.searchQuery,
             placement: .navigationBarDrawer(displayMode: .always),
-            prompt: "搜索设置项或同义词"
+            prompt: "搜索设置项"
         )
         .toolbar {
-            if let onDismiss {
+            if showsTrailingDismissButton, let onDismiss {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("关闭") {
                         BreezeHaptics.lightImpact()
@@ -898,10 +901,6 @@ public struct SettingsRootView: View {
                         }
                     } header: {
                         Text(group.title)
-                    } footer: {
-                        if let footer = group.footerNote {
-                            Text(footer)
-                        }
                     }
                 }
             }

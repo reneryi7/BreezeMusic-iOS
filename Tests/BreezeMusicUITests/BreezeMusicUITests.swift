@@ -180,13 +180,11 @@ final class BreezeMusicUITests: XCTestCase {
 
     @MainActor
     private func waitForSettingsScreen(in app: XCUIApplication) {
-        let doneButton = app.buttons["breeze.settings.done"].firstMatch
-        let closeButton = app.buttons["breeze.settings.close"].firstMatch
         let appearanceRow = app.buttons["breeze.settings.category.appearance"].firstMatch
         let settingsNav = app.navigationBars["设置"].firstMatch
         let deadline = Date().addingTimeInterval(15)
         while Date() < deadline {
-            if doneButton.exists || closeButton.exists || appearanceRow.exists || settingsNav.exists {
+            if appearanceRow.exists || settingsNav.exists {
                 return
             }
             Thread.sleep(forTimeInterval: 0.25)
@@ -197,19 +195,17 @@ final class BreezeMusicUITests: XCTestCase {
     @MainActor
     private func dismissSettings(in app: XCUIApplication) {
         let doneButton = app.buttons["breeze.settings.done"].firstMatch
-        if doneButton.waitForExistence(timeout: 3) {
+        if doneButton.exists {
             tapSafely(doneButton, description: "Settings Done button", timeout: 3)
             return
         }
         let closeButton = app.buttons["breeze.settings.close"].firstMatch
-        if closeButton.waitForExistence(timeout: 3) {
+        if closeButton.exists {
             tapSafely(closeButton, description: "Settings Close button", timeout: 3)
             return
         }
-        let fallbackBack = app.navigationBars.buttons.element(boundBy: 0)
-        if fallbackBack.waitForExistence(timeout: 3) {
-            tapSafely(fallbackBack, description: "Fallback Settings Back button", timeout: 3)
-        }
+        let backButton = app.navigationBars.buttons.element(boundBy: 0)
+        tapSafely(backButton, description: "Settings Navigation Back button", timeout: 5)
     }
 
     @MainActor

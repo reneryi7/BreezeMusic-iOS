@@ -368,7 +368,9 @@ public struct LibraryHomeView: View {
                 VStack(spacing: 16) {
                     topHeaderBar
                     accountAndGradeCard
-                    vipStatusBannerCard
+                    if viewModel.isLoggedIn {
+                        vipStatusBannerCard
+                    }
                     quickShortcutsGrid
                     likedPlaylistBannerCard
                     playlistSectionHeader
@@ -376,7 +378,7 @@ public struct LibraryHomeView: View {
                 }
                 .padding(.horizontal, isDualPaneRightColumn ? 16 : adaptiveLayout.horizontalContentPadding)
                 .padding(.top, 8)
-                .padding(.bottom, adaptiveLayout.isLargeScreenDevice ? 116 : 138)
+                .padding(.bottom, adaptiveLayout.isLargeScreenDevice ? 120 : 172)
                 .frame(maxWidth: isDualPaneRightColumn ? .infinity : (adaptiveLayout.singleColumnMaxWidth ?? .infinity))
                 .frame(maxWidth: .infinity)
             }
@@ -647,10 +649,10 @@ public struct LibraryHomeView: View {
                         Text("登录酷狗账号")
                             .breezeFont(.titleLarge)
                             .foregroundStyle(palette.textPrimary)
-                        Text("同步云端歌单、音乐云盘与每日免费概念版 VIP；未登录亦可离线畅听本地曲库")
+                        Text("同步云端歌单、音乐云盘与每日免费 VIP")
                             .breezeFont(.bodySmall)
                             .foregroundStyle(palette.textSecondary)
-                            .lineLimit(2)
+                            .lineLimit(1)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
 
@@ -938,33 +940,18 @@ public struct LibraryHomeView: View {
     private var playlistCollectionBody: some View {
         let items = activeSegmentPlaylists
         if items.isEmpty {
-            VStack(spacing: 12) {
+            VStack(spacing: 10) {
                 Image(systemName: viewModel.selectedSegment == .pureLocal ? "internaldrive" : "music.note.list")
-                    .font(.system(size: 36, weight: .semibold))
+                    .font(.system(size: 32, weight: .semibold))
                     .foregroundStyle(palette.textTertiary)
                 Text(emptySegmentPrompt)
-                    .breezeFont(.bodyMedium)
+                    .breezeFont(.bodySmall)
                     .foregroundStyle(palette.textSecondary)
                     .multilineTextAlignment(.center)
-                if viewModel.selectedSegment != .favorites {
-                    Button {
-                        showCreateSheet = true
-                    } label: {
-                        Label(
-                            viewModel.selectedSegment == .pureLocal ? "新建纯本地零同步歌单" : "新建歌单",
-                            systemImage: "plus.circle.fill"
-                        )
-                        .breezeFont(.labelLarge)
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 18)
-                        .padding(.vertical, 10)
-                        .background(palette.brandPrimary, in: Capsule())
-                    }
-                    .buttonStyle(.plain)
-                }
+                    .padding(.horizontal, 12)
             }
             .frame(maxWidth: .infinity)
-            .padding(.vertical, 34)
+            .padding(.vertical, 24)
             .background(palette.cardSurface, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
         } else if viewModel.isGridView {
             let colCount = adaptiveLayout.useTwoColumnSongOrCardGrid && !isDualPaneRightColumn ? 3 : 2
