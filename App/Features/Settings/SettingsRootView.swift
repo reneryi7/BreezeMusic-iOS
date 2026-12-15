@@ -728,8 +728,7 @@ public struct SettingsRootView: View {
     @Bindable public var viewModel: SettingsViewModel
     public var onDismiss: (() -> Void)?
 
-    @State private var phoneNavigationPath: [SettingsSubPageTarget] = []
-    @State private var splitVisibility: NavigationSplitViewVisibility = .all
+    @State private var activePhoneSubPage: SettingsSubPageTarget?
 
     public init(
         viewModel: SettingsViewModel,
@@ -744,9 +743,10 @@ public struct SettingsRootView: View {
             if adaptiveLayout.useMasterDetailSettings {
                 iPadMasterDetailView
             } else {
-                iPhoneNavigationStackView
+                iPhoneSettingsContentView
             }
         }
+        .toolbar(.visible, for: .navigationBar)
         .sheet(item: $viewModel.presentingUpdateInfo) { updateInfo in
             AppUpdateReleaseSheetView(updateInfo: updateInfo)
                 .presentationDetents([.medium, .large])
@@ -769,7 +769,9 @@ public struct SettingsRootView: View {
         .animation(.easeInOut(duration: 0.22), value: viewModel.toastMessage)
         .onChange(of: viewModel.isMusicDownloadEnabled) { _, enabled in
             if !enabled {
-                phoneNavigationPath.removeAll { $0 == .downloadHistory || $0 == .category(.download) }
+                if activePhoneSubPage == .downloadHistory || activePhoneSubPage == .category(.download) {
+                    activePhoneSubPage = nil
+                }
                 if viewModel.selectedCategory == .download {
                     viewModel.selectedCategory = .permissions
                 }
@@ -777,69 +779,92 @@ public struct SettingsRootView: View {
         }
     }
 
-    // MARK: - iPhone / Compact Layout (`NavigationStack` + `.insetGrouped` + `.searchable`)
+    // MARK: - iPhone / Compact Layout (Flat inside Host `NavigationStack`, Zero Nested Stacks)
 
-    private var iPhoneNavigationStackView: some View {
-        NavigationStack(path: $phoneNavigationPath) {
-            settingsListContent(isMasterSidebar: false)
-                .navigationTitle("设置")
-                .navigationBarTitleDisplayMode(.large)
-                .toolbar {
-                    if let onDismiss {
-                        ToolbarItem(placement: .topBarTrailing) {
-                            Button("完成") {
-                                BreezeHaptics.lightImpact()
-                                onDismiss()
-                            }
-                            .fontWeight(.semibold)
-                            .accessibilityIdentifier("breeze.settings.done")
+    private var iPhoneSettingsContentView: some View {
+        settingsListContent(isMasterSidebar: false)
+            .navigationTitle("设置")
+            .navigationBarTitleDisplayMode(.large)
+            .toolbar {
+                if let onDismiss {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button("完成") {
+                            BreezeHaptics.lightImpact()
+                            onDismiss()
                         }
+                        .fontWeight(.semibold)
+                        .accessibilityIdentifier("breeze.settings.done")
                     }
                 }
-                .searchable(
-                    text: $viewModel.searchQuery,
-                    placement: .navigationBarDrawer(displayMode: .always),
-                    prompt: "搜索设置项（如：黑胶、小组件、蓝牙、缓存、VIP）"
-                )
-                .navigationDestination(for: SettingsSubPageTarget.self) { target in
-                    destinationView(for: target)
-                }
-        }
+            }
+            .searchable(
+                text: $viewModel.searchQuery,
+                placement: .navigationBarDrawer(displayMode: .always),
+                prompt: "搜索设置项（如：黑胶、小组件、蓝牙、缓存、VIP）"
+            )
+            .navigationDestination(item: $activePhoneSubPage) { target in
+                destinationView(for: target)
+            }
     }
 
-    // MARK: - iPad Landscape Master-Detail (`NavigationSplitView`)
+    // MARK: - iPad Landscape Master-Detail (Flat Two-Pane inside Host `NavigationStack`)
 
     private var iPadMasterDetailView: some View {
-        NavigationSplitView(columnVisibility: $splitVisibility) {
+        HStack(spacing: 0) {
             settingsListContent(isMasterSidebar: true)
-                .navigationTitle("设置")
-                .navigationSplitViewColumnWidth(min: 310, ideal: 350, max: 400)
-                .toolbar {
-                    if let onDismiss {
-                        ToolbarItem(placement: .topBarLeading) {
-                            Button("关闭") {
+                .frame(width: 340)
+
+            Rectangle()
+                .fill(palette.divider)
+                .frame(width: 0.75)
+                .ignoresSafeArea(edges: .vertical)
+
+            Group {
+                if let activeDetailTarget = viewModel.detailSubPagePath.last {
+                    VStack(spacing: 0) {
+                        HStack(spacing: 8) {
+                            Button {
                                 BreezeHaptics.lightImpact()
-                                onDismiss()
+                                viewModel.detailSubPagePath.removeAll()
+                            } label: {
+                                Label("返回\(activeDetailTarget.parentCategory.title)", systemImage: "chevron.backward")
+                                    .font(.system(size: 14, weight: .semibold))
+                                    .foregroundStyle(palette.brandPrimary)
                             }
-                            .accessibilityIdentifier("breeze.settings.close")
+                            .buttonStyle(.plain)
+                            Spacer()
                         }
+                        .padding(.horizontal, 18)
+                        .padding(.vertical, 10)
+                        .background(palette.elevatedCardSurface.opacity(0.65))
+
+                        destinationView(for: activeDetailTarget)
                     }
+                } else {
+                    categoryDestinationView(for: resolvedDetailCategory())
                 }
-                .searchable(
-                    text: $viewModel.searchQuery,
-                    placement: .sidebar,
-                    prompt: "搜索设置项或同义词"
-                )
-        } detail: {
-            NavigationStack(path: $viewModel.detailSubPagePath) {
-                let activeCategory = resolvedDetailCategory()
-                categoryDestinationView(for: activeCategory)
-                    .navigationDestination(for: SettingsSubPageTarget.self) { target in
-                        destinationView(for: target)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .navigationTitle("设置")
+        .navigationBarTitleDisplayMode(.inline)
+        .searchable(
+            text: $viewModel.searchQuery,
+            placement: .navigationBarDrawer(displayMode: .always),
+            prompt: "搜索设置项或同义词"
+        )
+        .toolbar {
+            if let onDismiss {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("关闭") {
+                        BreezeHaptics.lightImpact()
+                        onDismiss()
                     }
+                    .fontWeight(.semibold)
+                    .accessibilityIdentifier("breeze.settings.close")
+                }
             }
         }
-        .navigationSplitViewStyle(.balanced)
     }
 
     private func resolvedDetailCategory() -> SettingsCategory {
@@ -981,6 +1006,7 @@ public struct SettingsRootView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .accessibilityIdentifier("breeze.settings.category.\(category.rawValue)")
         .listRowBackground(
             isSelected
                 ? palette.brandPrimary.opacity(palette.isDark ? 0.16 : 0.10)
@@ -1054,7 +1080,7 @@ public struct SettingsRootView: View {
                 viewModel.detailSubPagePath = [target]
             }
         } else {
-            phoneNavigationPath.append(target)
+            activePhoneSubPage = target
         }
     }
 

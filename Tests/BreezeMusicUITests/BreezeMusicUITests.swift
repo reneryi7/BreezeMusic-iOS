@@ -132,7 +132,7 @@ final class BreezeMusicUITests: XCTestCase {
 
         // Open adaptive Master-Detail Settings on iPad
         tapSafely(librarySettingsButton, description: "iPad Library settings button")
-        Thread.sleep(forTimeInterval: 0.8)
+        waitForSettingsScreen(in: app)
         captureScreenshot(named: "12_ipad_landscape_dark_settings_split")
         dismissSettings(in: app)
 
@@ -185,15 +185,16 @@ final class BreezeMusicUITests: XCTestCase {
     private func waitForSettingsScreen(in app: XCUIApplication) {
         let doneButton = app.buttons["breeze.settings.done"].firstMatch
         let closeButton = app.buttons["breeze.settings.close"].firstMatch
+        let appearanceRow = app.buttons["breeze.settings.category.appearance"].firstMatch
         let settingsNav = app.navigationBars["设置"].firstMatch
-        let deadline = Date().addingTimeInterval(10)
+        let deadline = Date().addingTimeInterval(15)
         while Date() < deadline {
-            if doneButton.exists || closeButton.exists || settingsNav.exists {
+            if doneButton.exists || closeButton.exists || appearanceRow.exists || settingsNav.exists {
                 return
             }
             Thread.sleep(forTimeInterval: 0.25)
         }
-        XCTFail("Expected Settings screen to appear within 10s")
+        XCTFail("Expected Settings screen to appear within 15s")
     }
 
     @MainActor

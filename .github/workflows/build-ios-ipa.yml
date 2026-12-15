@@ -172,7 +172,11 @@ jobs:
             -derivedDataPath "$PWD/build/TestDerivedData" \
             CODE_SIGNING_ALLOWED=NO
 
+          IPHONE_STATUS=0
+          IPAD_STATUS=0
+
           echo "=== Running iPhone UI Smoke & Screenshot Suite ==="
+          set +e
           xcodebuild test-without-building \
             -project BreezeMusic.xcodeproj \
             -scheme BreezeMusicUITests \
@@ -183,6 +187,7 @@ jobs:
             -only-testing:BreezeMusicUITests/BreezeMusicUITests/testIPhoneDarkThemeCoreFlow \
             -only-testing:BreezeMusicUITests/BreezeMusicUITests/testIPhoneLightThemeShowcase \
             CODE_SIGNING_ALLOWED=NO
+          IPHONE_STATUS=$?
 
           if [ -n "${{ steps.sim.outputs.ipad_udid }}" ]; then
             echo "=== Running iPad Landscape Dual-Pane UI Smoke & Screenshot Suite ==="
@@ -195,8 +200,15 @@ jobs:
               -parallel-testing-enabled NO \
               -only-testing:BreezeMusicUITests/BreezeMusicUITests/testIPadLandscapeDualPaneFlow \
               CODE_SIGNING_ALLOWED=NO
+            IPAD_STATUS=$?
           else
             echo "Warning: No available iPad Simulator found; skipped iPad dual-pane screenshot capture."
+          fi
+          set -e
+
+          if [ "${IPHONE_STATUS}" -ne 0 ] || [ "${IPAD_STATUS}" -ne 0 ]; then
+            echo "::error::UI Smoke Tests failed (iPhone exit=${IPHONE_STATUS}, iPad exit=${IPAD_STATUS})"
+            exit 1
           fi
 
       - name: Export UI Screenshots & Build Offline HTML Preview Gallery
@@ -252,7 +264,7 @@ jobs:
                           matched_files.add(src.resolve())
                           human = (entry.get("suggestedHumanReadableName") or src_name).strip()
                           human = re.sub(r"\.png(?:_\d+_[0-9A-Fa-f-]+)?\.png$", ".png", human, flags=re.IGNORECASE)
-                          human = re.sub(r"_[0-9A-Fa-f]{8}-[0-9A-Fa-f-]{27}\.png$", ".png", human, flags=re.IGNORECASE)
+                          human = re.sub(r"(?:_\d+)?_[0-9A-Fa-f]{8}-[0-9A-Fa-f-]{27}\.png$", ".png", human, flags=re.IGNORECASE)
                           human = re.sub(r"[^A-Za-z0-9._-]+", "_", human)
                           if not human.lower().endswith(".png"):
                               human += ".png"

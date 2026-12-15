@@ -671,7 +671,9 @@ public struct SettingsDownloadView: View {
             }
 
             Section("传输队列与记录") {
-                NavigationLink(value: SettingsSubPageTarget.downloadHistory) {
+                NavigationLink {
+                    SettingsDownloadHistoryView(viewModel: viewModel)
+                } label: {
                     HStack {
                         Label("最近下载记录与传输队列", systemImage: "list.bullet.rectangle")
                         Spacer()
@@ -1115,11 +1117,15 @@ public struct SettingsAboutAndFeedbackView: View {
             }
 
             Section("更新日志与问题反馈") {
-                NavigationLink(value: SettingsSubPageTarget.changelog) {
+                NavigationLink {
+                    SettingsChangelogView()
+                } label: {
                     Label("历史更新日志 (CHANGELOG)", systemImage: "doc.text.magnifyingglass")
                 }
 
-                NavigationLink(value: SettingsSubPageTarget.feedbackGuide) {
+                NavigationLink {
+                    SettingsFeedbackGuideView(viewModel: viewModel)
+                } label: {
                     Label("问题反馈指南与本机诊断信息", systemImage: "ladybug.fill")
                 }
 

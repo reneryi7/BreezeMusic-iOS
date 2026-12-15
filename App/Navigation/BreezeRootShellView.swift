@@ -287,6 +287,7 @@ private struct BreezeRootShellContentView: View {
                 discoverHomeRoot(showSettingsButton: true)
                     .navigationDestination(for: BreezeRoute.self) { route in
                         destinationView(for: route)
+                            .toolbar(route.hidesSystemNavigationBar ? .hidden : .visible, for: .navigationBar)
                     }
             }
             .opacity(container.selectedTab == .discover ? 1 : 0)
@@ -297,6 +298,7 @@ private struct BreezeRootShellContentView: View {
                 libraryHomeRoot(showSearchAndSettings: true)
                     .navigationDestination(for: BreezeRoute.self) { route in
                         destinationView(for: route)
+                            .toolbar(route.hidesSystemNavigationBar ? .hidden : .visible, for: .navigationBar)
                     }
             }
             .opacity(container.selectedTab == .library ? 1 : 0)
@@ -327,6 +329,7 @@ private struct BreezeRootShellContentView: View {
             .toolbar(.hidden, for: .navigationBar)
             .navigationDestination(for: BreezeRoute.self) { route in
                 destinationView(for: route)
+                    .toolbar(route.hidesSystemNavigationBar ? .hidden : .visible, for: .navigationBar)
             }
         }
     }
@@ -704,6 +707,7 @@ private struct BreezeRootShellContentView: View {
                     container.popCurrentRoute()
                 }
             )
+            .toolbar(.visible, for: .navigationBar)
         }
     }
 
