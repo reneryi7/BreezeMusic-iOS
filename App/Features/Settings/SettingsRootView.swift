@@ -792,6 +792,7 @@ public struct SettingsRootView: View {
                                 onDismiss()
                             }
                             .fontWeight(.semibold)
+                            .accessibilityIdentifier("breeze.settings.done")
                         }
                     }
                 }
@@ -820,6 +821,7 @@ public struct SettingsRootView: View {
                                 BreezeHaptics.lightImpact()
                                 onDismiss()
                             }
+                            .accessibilityIdentifier("breeze.settings.close")
                         }
                     }
                 }

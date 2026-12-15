@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### 新增 (Added)
+- **自动化 UI 冒烟与多端截屏验收流水线（`BreezeMusicUITests`）**：在 `project.yml` 新增 `BreezeMusicUITests` Target 与专用 Scheme，新增仅在 `-BreezeUITestMode` 启动参数下生效的离线演示曲目/逐字歌词种子与深浅主题切换钩子，并在 GitHub Actions 中自动驱动 iPhone（幽邃微蓝深色 + 水彩浸润浅色）与 iPad 横屏双栏模拟器完成冷启动、发现/我的/搜索/设置/全屏播放/逐字歌词/车载模式核心链路校验，通过 `xcresulttool export attachments` 自动导出全分辨率 PNG 截图与离线 `index.html` 预览画廊 Artifact。
+
 ### 修复 (Fixed)
 - **编译阻塞、严格并发与 CI 打包修复**：修复 `BreezeBuildInfo.resolvedAppGroupIdentifier` 在 iOS Simulator 下将 `.xctest` 测试包误判为合法 App Group 导致 `BreezeCoreTests` 失败的问题，并新增对 AltStore/SideStore 官方 `ALTAppGroups` 数组与正反向扩展重签后缀的完整支持；修复 `LocalAndCloudMusicView` 中误写类型 `LocalParsedAudioMetadata`（应为 `ParsedLocalAudioMetadata`）及对自由函数误用 `self.stripKnownAudioFileExtension` 两处编译错误；修复 `BreezeAppContainer` 中 `@Sendable` 闭包同步访问 `@MainActor` `AppPermissionCenter.isEnabled` 的 Swift 5.10 隔离编译错误；将 `BreezeWidgetsBundle` 重构为 iOS 17 / iOS 18+ 安全分流 Launcher 避免混入 `ControlWidget` 引发小组件构建或展示异常；清理 `AppIntent` / `PreferenceKey` / `PipFloatingLyricEngine` / `VipBackgroundScheduler` / `VerificationWebSheet` 的严格并发警告与跨队列隔离问题；去除 `AppIcon-1024.png` 四角透明 Alpha 通道以符合 iOS 不透明图标规范；加固 GitHub Actions 的 `generic/platform=iOS` 构建、`codesign --remove-signature` + `ldid -Hsha256` 伪签及 `arm64`/验证沙箱资产校验。
 - **核心交互与未接线能力补齐**：修复 `BreezeVerificationHostModifier` SwiftUI 值捕获导致登录/VIP 弹窗双 Sheet 冲突补丁失效及风控默认 `type` 回退错误；修复后台冷启动 `AudioPlaybackIntent` 丢播控命令、私人 FM 点红心双重推荐计分与状态反相、取消收藏 fallback 恢复红心 UI 遗漏、取消云盘上传后无法重试、播放页与根壳 `isIdleTimerDisabled` 互相覆写、设置页缓存双倍计入图片体积与歌词缓存恒为 0、AVRCP 歌词开关未持久化、`autoResumeOnLaunch` 未接线、本地文件权限门控未接入、车载/搜索页封面 HTTPS 与本地文件适配、听歌识曲双重启动麦克风、未登录新建云端歌单及歌词字号滑块越界问题。

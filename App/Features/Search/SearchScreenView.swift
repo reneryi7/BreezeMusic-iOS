@@ -119,6 +119,7 @@ public struct SearchScreenView: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("返回")
+                .accessibilityIdentifier("breeze.search.back")
             }
 
             HStack(spacing: 8) {

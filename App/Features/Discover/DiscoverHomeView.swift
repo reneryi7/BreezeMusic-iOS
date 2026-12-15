@@ -285,6 +285,7 @@ public struct DiscoverHomeView: View {
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("设置")
+                    .accessibilityIdentifier("breeze.discover.settings")
                 }
             }
 
@@ -319,6 +320,7 @@ public struct DiscoverHomeView: View {
             }
             .buttonStyle(.plain)
             .accessibilityLabel("搜索音乐")
+            .accessibilityIdentifier("breeze.discover.search")
         }
     }
 

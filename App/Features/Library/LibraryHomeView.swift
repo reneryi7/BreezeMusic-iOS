@@ -492,6 +492,7 @@ public struct LibraryHomeView: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("搜索")
+                .accessibilityIdentifier("breeze.library.search")
             }
 
             if let onOpenSettings {
@@ -507,6 +508,7 @@ public struct LibraryHomeView: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("设置")
+                .accessibilityIdentifier("breeze.library.settings")
             }
         }
         .animation(BreezeMotion.spatialSheetEnter, value: showDownloadQueueBadge)

@@ -51,7 +51,7 @@ jobs:
             -scheme BreezeMusic \
             -clonedSourcePackagesDirPath "$PWD/build/SourcePackages"
 
-      - name: Select Available iOS 17+ Simulator
+      - name: Select Available iOS 17+ Simulator (iPhone & iPad)
         id: sim
         run: |
           xcrun simctl list > /dev/null
@@ -61,7 +61,8 @@ jobs:
           sdk_match = re.match(r"(\d+)", sdk_ver)
           sdk_major = int(sdk_match.group(1)) if sdk_match else 0
           data = json.loads(subprocess.check_output(["xcrun", "simctl", "list", "devices", "available", "--json"]))
-          candidates = []
+          iphone_candidates = []
+          ipad_candidates = []
           for runtime, devices in data.get("devices", {}).items():
               m = re.search(r"iOS-(\d+)-(\d+)", runtime)
               if not m:
@@ -71,23 +72,32 @@ jobs:
                   continue
               sdk_priority = 1 if (sdk_major > 0 and major == sdk_major) else 0
               for dev in devices:
+                  if not dev.get("isAvailable"):
+                      continue
                   name = dev.get("name", "")
-                  if dev.get("isAvailable") and "iPhone" in name:
+                  if "iPhone" in name:
                       model_priority = 0 if "SE" in name else 1
-                      candidates.append((sdk_priority, major, minor, model_priority, name, dev["udid"]))
-          candidates.sort(reverse=True)
-          if not candidates:
+                      iphone_candidates.append((sdk_priority, major, minor, model_priority, name, dev["udid"]))
+                  elif "iPad" in name:
+                      model_priority = 2 if ("Pro" in name or "Air" in name) else (0 if "mini" in name.lower() else 1)
+                      ipad_candidates.append((sdk_priority, major, minor, model_priority, name, dev["udid"]))
+          iphone_candidates.sort(reverse=True)
+          ipad_candidates.sort(reverse=True)
+          if not iphone_candidates:
               sys.exit("No available iPhone Simulator found")
-          best = candidates[0]
-          print(f"{best[5]}|{best[4]} (iOS {best[1]}.{best[2]}, SDK {sdk_ver})")
+          best_iphone = iphone_candidates[0]
+          best_ipad_udid = ipad_candidates[0][5] if ipad_candidates else ""
+          best_ipad_label = f"{ipad_candidates[0][4]} (iOS {ipad_candidates[0][1]}.{ipad_candidates[0][2]})" if ipad_candidates else "none"
+          print(f"{best_iphone[5]}|{best_iphone[4]} (iOS {best_iphone[1]}.{best_iphone[2]}, SDK {sdk_ver})|{best_ipad_udid}|{best_ipad_label}")
           PY
           )
-          SIM_UDID="${SIM_INFO%%|*}"
-          SIM_LABEL="${SIM_INFO#*|}"
+          IFS='|' read -r SIM_UDID SIM_LABEL IPAD_UDID IPAD_LABEL <<< "${SIM_INFO}"
           SIM_ARCH="$(uname -m)"
           echo "udid=${SIM_UDID}" >> "$GITHUB_OUTPUT"
+          echo "ipad_udid=${IPAD_UDID}" >> "$GITHUB_OUTPUT"
           echo "arch=${SIM_ARCH}" >> "$GITHUB_OUTPUT"
-          echo "Selected Simulator: ${SIM_LABEL} [${SIM_UDID}] (${SIM_ARCH})"
+          echo "Selected iPhone Simulator: ${SIM_LABEL} [${SIM_UDID}] (${SIM_ARCH})"
+          echo "Selected iPad Simulator: ${IPAD_LABEL} [${IPAD_UDID:-none}]"
 
       - name: Run Local Swift Package Unit Tests (iOS Simulator)
         run: |
@@ -146,6 +156,175 @@ jobs:
             -clonedSourcePackagesDirPath "$PWD/build/SourcePackages" \
             -derivedDataPath "$PWD/build/TestDerivedData" \
             CODE_SIGNING_ALLOWED=NO
+
+      - name: Run Automated UI Smoke Tests & Capture Multi-Screen Screenshots (iPhone & iPad)
+        id: uitests
+        run: |
+          set -euo pipefail
+          rm -rf build/UITestResults-iPhone.xcresult build/UITestResults-iPad.xcresult
+
+          echo "=== Building BreezeMusicUITests Once for iOS Simulator ==="
+          xcodebuild build-for-testing \
+            -project BreezeMusic.xcodeproj \
+            -scheme BreezeMusicUITests \
+            -destination "platform=iOS Simulator,id=${{ steps.sim.outputs.udid }},arch=${{ steps.sim.outputs.arch }}" \
+            -clonedSourcePackagesDirPath "$PWD/build/SourcePackages" \
+            -derivedDataPath "$PWD/build/TestDerivedData" \
+            CODE_SIGNING_ALLOWED=NO
+
+          echo "=== Running iPhone UI Smoke & Screenshot Suite ==="
+          xcodebuild test-without-building \
+            -project BreezeMusic.xcodeproj \
+            -scheme BreezeMusicUITests \
+            -destination "platform=iOS Simulator,id=${{ steps.sim.outputs.udid }},arch=${{ steps.sim.outputs.arch }}" \
+            -derivedDataPath "$PWD/build/TestDerivedData" \
+            -resultBundlePath "$PWD/build/UITestResults-iPhone.xcresult" \
+            -parallel-testing-enabled NO \
+            -only-testing:BreezeMusicUITests/BreezeMusicUITests/testIPhoneDarkThemeCoreFlow \
+            -only-testing:BreezeMusicUITests/BreezeMusicUITests/testIPhoneLightThemeShowcase \
+            CODE_SIGNING_ALLOWED=NO
+
+          if [ -n "${{ steps.sim.outputs.ipad_udid }}" ]; then
+            echo "=== Running iPad Landscape Dual-Pane UI Smoke & Screenshot Suite ==="
+            xcodebuild test-without-building \
+              -project BreezeMusic.xcodeproj \
+              -scheme BreezeMusicUITests \
+              -destination "platform=iOS Simulator,id=${{ steps.sim.outputs.ipad_udid }},arch=${{ steps.sim.outputs.arch }}" \
+              -derivedDataPath "$PWD/build/TestDerivedData" \
+              -resultBundlePath "$PWD/build/UITestResults-iPad.xcresult" \
+              -parallel-testing-enabled NO \
+              -only-testing:BreezeMusicUITests/BreezeMusicUITests/testIPadLandscapeDualPaneFlow \
+              CODE_SIGNING_ALLOWED=NO
+          else
+            echo "Warning: No available iPad Simulator found; skipped iPad dual-pane screenshot capture."
+          fi
+
+      - name: Export UI Screenshots & Build Offline HTML Preview Gallery
+        if: always()
+        run: |
+          set -euo pipefail
+          rm -rf build/ui-screenshots build/ui-screenshots-raw
+          mkdir -p build/ui-screenshots build/ui-screenshots-raw
+
+          for bundle in UITestResults-iPhone UITestResults-iPad; do
+            if [ -d "build/${bundle}.xcresult" ]; then
+              mkdir -p "build/ui-screenshots-raw/${bundle}"
+              xcrun xcresulttool export attachments \
+                --path "build/${bundle}.xcresult" \
+                --output-path "build/ui-screenshots-raw/${bundle}" || true
+            fi
+          done
+
+          python3 - <<'PY'
+          import html, json, pathlib, re, shutil
+
+          raw_root = pathlib.Path("build/ui-screenshots-raw")
+          out_root = pathlib.Path("build/ui-screenshots")
+          exported = []
+
+          def collect_entries(node, results):
+              if isinstance(node, dict):
+                  if "exportedFileName" in node:
+                      results.append(node)
+                  for v in node.values():
+                      collect_entries(v, results)
+              elif isinstance(node, list):
+                  for item in node:
+                      collect_entries(item, results)
+
+          for subdir in sorted(raw_root.iterdir()) if raw_root.exists() else []:
+              if not subdir.is_dir():
+                  continue
+              manifest_path = subdir / "manifest.json"
+              matched_files = set()
+              if manifest_path.exists():
+                  try:
+                      manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+                      entries = []
+                      collect_entries(manifest, entries)
+                      for entry in entries:
+                          src_name = entry.get("exportedFileName", "")
+                          if not src_name:
+                              continue
+                          src = subdir / src_name
+                          if not src.exists() or src.suffix.lower() != ".png":
+                              continue
+                          matched_files.add(src.resolve())
+                          human = (entry.get("suggestedHumanReadableName") or src_name).strip()
+                          human = re.sub(r"\.png(?:_\d+_[0-9A-Fa-f-]+)?\.png$", ".png", human, flags=re.IGNORECASE)
+                          human = re.sub(r"_[0-9A-Fa-f]{8}-[0-9A-Fa-f-]{27}\.png$", ".png", human, flags=re.IGNORECASE)
+                          human = re.sub(r"[^A-Za-z0-9._-]+", "_", human)
+                          if not human.lower().endswith(".png"):
+                              human += ".png"
+                          # Deduplicate if the same screenshot name appears multiple times
+                          dest = out_root / human
+                          suffix_idx = 2
+                          while dest.exists():
+                              dest = out_root / f"{dest.stem}_{suffix_idx}.png"
+                              suffix_idx += 1
+                          shutil.copy2(src, dest)
+                          exported.append(dest.name)
+                  except Exception as exc:
+                      print(f"Warning: failed parsing {manifest_path}: {exc}")
+
+              # Fallback: include any PNG not referenced by manifest
+              for png in sorted(subdir.rglob("*.png")):
+                  if png.resolve() not in matched_files:
+                      dest = out_root / f"{subdir.name}_{png.name}"
+                      shutil.copy2(png, dest)
+                      exported.append(dest.name)
+
+          exported.sort()
+          print(f"Exported {len(exported)} screenshot(s): {exported}")
+
+          cards = []
+          for name in exported:
+              label = name.rsplit(".", 1)[0].replace("_", " ")
+              safe_name = html.escape(name)
+              safe_label = html.escape(label)
+              cards.append(
+                  f'<figure class="card">'
+                  f'<a href="{safe_name}" target="_blank" rel="noopener">'
+                  f'<img src="{safe_name}" alt="{safe_label}" loading="lazy">'
+                  f'</a>'
+                  f'<figcaption>{safe_label}</figcaption>'
+                  f'</figure>'
+              )
+
+          gallery_html = f"""<!doctype html>
+          <html lang="zh-CN">
+          <head>
+            <meta charset="utf-8">
+            <meta name="viewport" content="width=device-width,initial-scale=1">
+            <title>BreezeMusic-iOS 自动化 UI 截屏验收画廊</title>
+            <style>
+              body {{ margin:0; padding:24px; background:#0b1220; color:#e5eefc; font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif; }}
+              h1 {{ margin:0 0 8px; font-size:22px; }}
+              p {{ margin:0 0 24px; color:#94a3b8; font-size:14px; }}
+              .grid {{ display:grid; grid-template-columns:repeat(auto-fill,minmax(260px,1fr)); gap:18px; align-items:start; }}
+              .card {{ margin:0; background:#111c31; border:1px solid #1e293b; border-radius:16px; overflow:hidden; box-shadow:0 10px 30px rgba(0,0,0,.35); }}
+              .card img {{ width:100%; height:auto; display:block; background:#020617; }}
+              figcaption {{ padding:12px 14px; font-size:13px; font-weight:600; color:#cbd5e1; word-break:break-word; }}
+            </style>
+          </head>
+          <body>
+            <h1>BreezeMusic-iOS 自动化 UI 截屏验收 ({len(exported)} 张)</h1>
+            <p>由 GitHub Actions macOS iOS Simulator XCUITest 自动生成，点击任意截图可查看原图。</p>
+            <div class="grid">{''.join(cards) if cards else '<p>本次运行未产出截图，请检查 XCUITest 日志。</p>'}</div>
+          </body>
+          </html>
+          """
+          (out_root / "index.html").write_text(gallery_html, encoding="utf-8")
+          PY
+          ls -lh build/ui-screenshots
+
+      - name: Upload UI Smoke Screenshots & HTML Gallery Artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: BreezeMusic-v${{ steps.meta.outputs.app_version }}-UI-Screenshots
+          path: build/ui-screenshots
+          if-no-files-found: warn
 
       - name: Build Unsigned Release iOS App Bundle (arm64, incl. Widgets & Share Extension)
         run: |

@@ -493,6 +493,7 @@ private struct BreezeRootShellContentView: View {
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel(tab.title)
+                    .accessibilityIdentifier("breeze.tab.\(tab.rawValue)")
                     .accessibilityAddTraits(isSelected ? .isSelected : [])
                 }
             }

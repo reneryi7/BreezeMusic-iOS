@@ -277,6 +277,7 @@ public struct CarDrivingModeView: View {
                 .background(Color.white.opacity(0.12), in: Capsule())
             }
             .buttonStyle(.plain)
+            .accessibilityIdentifier("breeze.carmode.exit")
 
             Spacer()
 

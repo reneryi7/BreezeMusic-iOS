@@ -348,18 +348,19 @@ private struct NowPlayingStageInner: View {
             }
             .buttonStyle(BreezeSoftPressButtonStyle())
             .accessibilityLabel("收起播放页")
+            .accessibilityIdentifier("breeze.player.dismiss")
 
             Spacer(minLength: 4)
 
             // 中央「歌曲 | 歌词」双页切换胶囊
             HStack(spacing: 2) {
-                topPagePill("歌曲", isSelected: selectedPortraitPage == 0, primaryInk: primaryInk, secondaryInk: secondaryInk) {
+                topPagePill("歌曲", isSelected: selectedPortraitPage == 0, primaryInk: primaryInk, secondaryInk: secondaryInk, accessibilityId: "breeze.player.tab.song") {
                     BreezeHaptics.selection()
                     withAnimation(BreezeMotion.resolved(BreezeMotion.coplanarTab, reducedMotion: reduceMotion)) {
                         selectedPortraitPage = 0
                     }
                 }
-                topPagePill("歌词", isSelected: selectedPortraitPage == 1, primaryInk: primaryInk, secondaryInk: secondaryInk) {
+                topPagePill("歌词", isSelected: selectedPortraitPage == 1, primaryInk: primaryInk, secondaryInk: secondaryInk, accessibilityId: "breeze.player.tab.lyric") {
                     BreezeHaptics.selection()
                     withAnimation(BreezeMotion.resolved(BreezeMotion.coplanarTab, reducedMotion: reduceMotion)) {
                         selectedPortraitPage = 1
@@ -385,6 +386,7 @@ private struct NowPlayingStageInner: View {
                 }
                 .buttonStyle(BreezeSoftPressButtonStyle())
                 .accessibilityLabel("车载驾驶模式")
+                .accessibilityIdentifier("breeze.player.carmode")
 
                 ZStack {
                     Circle().fill(pillFill).frame(width: 34, height: 34)
@@ -416,6 +418,7 @@ private struct NowPlayingStageInner: View {
         isSelected: Bool,
         primaryInk: Color,
         secondaryInk: Color,
+        accessibilityId: String,
         action: @escaping () -> Void
     ) -> some View {
         Button(action: action) {
@@ -429,6 +432,7 @@ private struct NowPlayingStageInner: View {
                 )
         }
         .buttonStyle(.plain)
+        .accessibilityIdentifier(accessibilityId)
     }
 
     private func portraitCoverMainPage(
@@ -644,6 +648,8 @@ private struct NowPlayingStageInner: View {
                             .background(Circle().fill(Color.white.opacity(0.14)))
                     }
                     .buttonStyle(BreezeSoftPressButtonStyle())
+                    .accessibilityLabel("收起播放页")
+                    .accessibilityIdentifier("breeze.player.dismiss")
 
                     Spacer()
 

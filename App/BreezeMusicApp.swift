@@ -11,8 +11,32 @@ import UIKit
 #endif
 
 private enum BreezeLaunchEnvironment {
+    static var isUITestMode: Bool {
+        ProcessInfo.processInfo.arguments.contains("-BreezeUITestMode")
+    }
+
     static var isRunningUnitTests: Bool {
-        ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
+        !isUITestMode && ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
+    }
+
+    @MainActor
+    static func applyUITestOverridesIfNeeded(to container: BreezeAppContainer) {
+        guard isUITestMode else { return }
+        let args = ProcessInfo.processInfo.arguments
+        if let themeIdx = args.firstIndex(of: "-BreezeUITestTheme"),
+           args.indices.contains(themeIdx + 1) {
+            switch args[themeIdx + 1].lowercased() {
+            case "dark":
+                container.themeManager.themeMode = .darkAbyss
+            case "light":
+                container.themeManager.themeMode = .lightWatercolor
+            default:
+                break
+            }
+        }
+        if args.contains("-BreezeUITestSeedDemoPlayer") {
+            container.playbackStore.seedUITestPreviewState()
+        }
     }
 }
 
@@ -96,14 +120,21 @@ private struct BreezeMainSceneRootView: View {
 
     var body: some View {
         BreezeRootShellView(container: container)
+            .onAppear {
+                BreezeLaunchEnvironment.applyUITestOverridesIfNeeded(to: container)
+            }
             .onOpenURL { url in
                 _ = container.handleIncomingURL(url)
             }
             .task {
+                BreezeLaunchEnvironment.applyUITestOverridesIfNeeded(to: container)
                 if scenePhase != .background {
                     await container.performForegroundColdStartPrewarm()
                 } else {
                     await container.ensureHeadlessPlaybackReadyIfNeeded()
+                }
+                if BreezeLaunchEnvironment.isUITestMode && container.playbackStore.currentSong == nil {
+                    BreezeLaunchEnvironment.applyUITestOverridesIfNeeded(to: container)
                 }
             }
             .onChange(of: scenePhase) { _, newPhase in

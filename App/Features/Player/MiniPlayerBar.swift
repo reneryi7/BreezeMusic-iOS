@@ -89,6 +89,7 @@ public struct MiniPlayerBar: View {
                                     .foregroundStyle(isDark ? Color.white.opacity(0.95) : Color(rgbHex: 0x0F172A))
                                     .lineLimit(1)
                                     .truncationMode(.tail)
+                                    .accessibilityIdentifier("breeze.miniplayer.title")
 
                                 if !state.currentQualityLabel.isEmpty {
                                     Text(state.currentQualityLabel)

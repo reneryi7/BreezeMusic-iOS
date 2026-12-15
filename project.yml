@@ -183,6 +183,20 @@ targets:
       - package: BreezeAudioEngine
       - package: BreezeDesignSystem
 
+  BreezeMusicUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    deploymentTarget: "17.0"
+    sources:
+      - path: Tests/BreezeMusicUITests
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.concept.music.ios.uitests
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_TARGET_NAME: BreezeMusic
+    dependencies:
+      - target: BreezeMusic
+
 schemes:
   BreezeMusic:
     build:
@@ -201,3 +215,15 @@ schemes:
       config: Debug
     archive:
       config: Release
+
+  BreezeMusicUITests:
+    build:
+      targets:
+        BreezeMusic: all
+        BreezeMusicUITests: [test]
+    run:
+      config: Debug
+    test:
+      config: Debug
+      targets:
+        - BreezeMusicUITests

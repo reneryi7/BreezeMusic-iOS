@@ -2488,6 +2488,126 @@ public final class PlaybackStore: PlayerStageViewModelProtocol {
         activeScopedFolderURL = nil
     }
 
+    // MARK: - UI Test Offline Preview Seed (Strictly Launch-Argument Gated)
+
+    /// Seeds deterministic in-memory track, queue, and synced KRC preview lyrics for automated
+    /// `XCUITest` visual inspection without touching disk persistence, audio hardware, or network.
+    public func seedUITestPreviewState() {
+        let primarySong = Song(
+            id: "uitest_preview_001",
+            hash: "UITESTPREVIEW0000000000000000001",
+            title: "微风序曲 · Breeze Overture",
+            artist: "微风概念测试乐团",
+            album: "Pure Native iOS 17+",
+            durationMs: 228_000,
+            isLossless: true,
+            quality: "Hi-Res",
+            isHiRes: true,
+            isFavorite: true,
+            availableQualities: [.standard, .high, .lossless, .hiRes],
+            actualPlayQuality: .hiRes,
+            bitrateKbps: 2400,
+            sampleRateHz: 96_000,
+            bitDepth: 24
+        )
+        let secondSong = Song(
+            id: "uitest_preview_002",
+            hash: "UITESTPREVIEW0000000000000000002",
+            title: "幽邃微蓝之夜",
+            artist: "深海光影工作室",
+            album: "Fluid Aurora",
+            durationMs: 245_000,
+            isLossless: true,
+            quality: "SQ",
+            availableQualities: [.standard, .high, .lossless],
+            actualPlayQuality: .lossless,
+            bitrateKbps: 960
+        )
+        let thirdSong = Song(
+            id: "uitest_preview_003",
+            hash: "UITESTPREVIEW0000000000000000003",
+            title: "水彩浸润晨光",
+            artist: "微风电台计划",
+            album: "Watercolor Morning",
+            durationMs: 201_000,
+            quality: "320",
+            availableQualities: [.standard, .high],
+            actualPlayQuality: .high,
+            bitrateKbps: 320
+        )
+
+        let previewLyrics = LyricData(
+            lines: [
+                LyricLine(
+                    startTimeMs: 12_000,
+                    durationMs: 14_000,
+                    text: "晚风拂过深海微蓝的星河",
+                    words: [
+                        LyricWord(startTimeMs: 12_000, durationMs: 3_500, text: "晚风拂过"),
+                        LyricWord(startTimeMs: 15_500, durationMs: 4_500, text: "深海微蓝的"),
+                        LyricWord(startTimeMs: 20_000, durationMs: 6_000, text: "星河")
+                    ],
+                    translation: "Evening breeze drifts across the deep blue galaxy"
+                ),
+                LyricLine(
+                    startTimeMs: 30_000,
+                    durationMs: 16_000,
+                    text: "纯原生声场在耳畔轻轻流淌",
+                    words: [
+                        LyricWord(startTimeMs: 30_000, durationMs: 5_000, text: "纯原生声场"),
+                        LyricWord(startTimeMs: 35_000, durationMs: 5_000, text: "在耳畔"),
+                        LyricWord(startTimeMs: 40_000, durationMs: 6_000, text: "轻轻流淌")
+                    ],
+                    translation: "Pure native soundstage flows gently by your ear"
+                ),
+                LyricLine(
+                    startTimeMs: 52_000,
+                    durationMs: 18_000,
+                    text: "每一个音符都泛起水彩般的光泽",
+                    words: [
+                        LyricWord(startTimeMs: 52_000, durationMs: 5_500, text: "每一个音符"),
+                        LyricWord(startTimeMs: 57_500, durationMs: 6_000, text: "都泛起"),
+                        LyricWord(startTimeMs: 63_500, durationMs: 6_500, text: "水彩般的光泽")
+                    ],
+                    translation: "Every single note shimmers with a watercolor glow"
+                ),
+                LyricLine(
+                    startTimeMs: 74_000,
+                    durationMs: 16_000,
+                    text: "在逐字律动里听见夜色渐明",
+                    words: [
+                        LyricWord(startTimeMs: 74_000, durationMs: 8_000, text: "在逐字律动里"),
+                        LyricWord(startTimeMs: 82_000, durationMs: 8_000, text: "听见夜色渐明")
+                    ],
+                    translation: "Hearing dawn break inside word-by-word rhythm"
+                ),
+                LyricLine(
+                    startTimeMs: 96_000,
+                    durationMs: 18_000,
+                    text: "把此刻的旋律留给明天继续前行",
+                    translation: "Keep this melody for tomorrow's journey"
+                )
+            ],
+            rawText: "微风序曲 · Breeze Overture",
+            isKrc: true
+        )
+
+        self.queue = [primarySong, secondSong, thirdSong]
+        self.currentIndex = 0
+        self.currentSong = primarySong
+        self.durationMs = primarySong.durationMs
+        self.positionMs = 64_500
+        self.bufferedPositionMs = 180_000
+        self.isPlaying = false
+        self.isBuffering = false
+        self.isFavorite = true
+        self.currentQualityLabel = "Hi-Res"
+        self.lyricData = previewLyrics
+        self.currentLyricIndex = previewLyrics.lineIndex(at: self.positionMs)
+        self.currentCoverAccentHex = 0xFF2B8CFF
+        self.currentCoverSecondaryHex = 0xFF00C4A7
+    }
+
     // MARK: - Static Matching & Label Helpers
 
     public static func isSameSong(_ lhs: Song?, _ rhs: Song?) -> Bool {
