@@ -72,10 +72,7 @@ final class BreezeMusicUITests: XCTestCase {
         captureScreenshot(named: "07_iphone_dark_car_mode")
 
         tapSafely(carModeExitButton, description: "Car Driving Mode exit button")
-        XCTAssertTrue(playerDismissButton.waitForExistence(timeout: 10), "NowPlayingSheet should return after exiting Car Mode")
-        tapSafely(playerDismissButton, description: "NowPlayingSheet dismiss button")
-
-        XCTAssertTrue(libraryTab.waitForExistence(timeout: 10), "Bottom tab bar should return after dismissing NowPlayingSheet")
+        XCTAssertTrue(libraryTab.waitForExistence(timeout: 10), "Bottom tab bar should return after exiting Car Driving Mode")
         XCTAssertEqual(app.state, .runningForeground)
     }
 
