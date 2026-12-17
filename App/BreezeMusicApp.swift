@@ -23,6 +23,20 @@ private enum BreezeLaunchEnvironment {
     static func applyUITestOverridesIfNeeded(to container: BreezeAppContainer) {
         guard isUITestMode else { return }
         let args = ProcessInfo.processInfo.arguments
+        if let langIdx = args.firstIndex(of: "-BreezeUITestLang"),
+           args.indices.contains(langIdx + 1) {
+            switch args[langIdx + 1].lowercased() {
+            case "en", "english":
+                BreezeLanguageManager.shared.languageMode = .english
+            case "zh", "cn", "chinese":
+                BreezeLanguageManager.shared.languageMode = .chinese
+            default:
+                BreezeLanguageManager.shared.languageMode = .chinese
+            }
+        } else {
+            // Default UI test screenshots to primary Simplified Chinese parity unless explicitly overridden.
+            BreezeLanguageManager.shared.languageMode = .chinese
+        }
         if let themeIdx = args.firstIndex(of: "-BreezeUITestTheme"),
            args.indices.contains(themeIdx + 1) {
             switch args[themeIdx + 1].lowercased() {

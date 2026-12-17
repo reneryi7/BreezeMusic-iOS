@@ -361,8 +361,8 @@ public struct BreezeDiscoverDualStateIcon: View, Animatable {
             }
 
             // 4. Four-point star core (rotates 45° and morphs to crisp white)
-            let baseLen = radius * 0.62
-            let baseWaist = radius * 0.27
+            let baseLen = radius * 0.66
+            let baseWaist = radius * 0.16
             var starPath = Path()
             starPath.move(to: CGPoint(x: center.x, y: center.y - baseLen))
             starPath.addQuadCurve(

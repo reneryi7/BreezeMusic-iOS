@@ -57,18 +57,66 @@ final class BreezeMusicUITests: XCTestCase {
         tapSafely(miniPlayerTitle, description: "MiniPlayerBar song title")
         let playerDismissButton = app.buttons["breeze.player.dismiss"].firstMatch
         XCTAssertTrue(playerDismissButton.waitForExistence(timeout: 10), "NowPlayingSheet dismiss button should appear")
+        XCTAssertFalse(
+            app.buttons["breeze.player.carmode"].exists,
+            "Car Driving Mode pill must stay hidden in portrait top bar when unconnected"
+        )
         captureScreenshot(named: "05_iphone_dark_now_playing_cover")
 
-        // 6. Switch to Dedicated Karaoke Lyrics Page
-        let lyricTabButton = app.buttons["breeze.player.tab.lyric"].firstMatch
-        tapSafely(lyricTabButton, description: "NowPlaying lyrics tab pill")
+        // 6. Switch to Dedicated Karaoke Lyrics Page via Left-Aligned Lyric Preview
+        let lyricPreview = app.descendants(matching: .any)["breeze.player.lyric.preview"].firstMatch
+        tapSafely(lyricPreview, description: "NowPlaying left-aligned lyric preview")
+        let lyricSettingsButton = app.buttons["breeze.player.lyric.settings"].firstMatch
+        XCTAssertTrue(
+            lyricSettingsButton.waitForExistence(timeout: 10),
+            "DedicatedLyricView right-bottom settings button must appear after tapping lyric preview"
+        )
         captureScreenshot(named: "06_iphone_dark_now_playing_lyrics")
 
-        // 7. Enter Car Driving Mode and return cleanly to root shell
-        let carModeButton = app.buttons["breeze.player.carmode"].firstMatch
-        tapSafely(carModeButton, description: "Car Driving Mode button")
+        // Return from Dedicated Lyrics back to Cover Stage
+        tapSafely(playerDismissButton, description: "Return from Dedicated Lyrics to Cover Stage")
+        let queueButton = app.buttons["breeze.player.queue"].firstMatch
+        XCTAssertTrue(queueButton.waitForExistence(timeout: 10), "Cover Stage transport controls should return")
+
+        // 7. Capture Play Queue Sheet (P1)
+        tapSafely(queueButton, description: "NowPlaying play queue button")
+        let queueSheetClose = app.buttons["breeze.player.sheet.close"].firstMatch
+        XCTAssertTrue(queueSheetClose.waitForExistence(timeout: 10), "PlayQueueSheet close button should appear")
+        captureScreenshot(named: "16_iphone_dark_play_queue")
+        tapSafely(queueSheetClose, description: "PlayQueueSheet close button")
+        waitForDismissal(of: queueSheetClose)
+
+        // 8. Capture 3-Tab Viper Audio Effect Workbench (P1)
+        let audioEffectButton = app.buttons["breeze.player.audioEffect"].firstMatch
+        tapWhenHittable(audioEffectButton, description: "NowPlaying Viper audio effect button")
+        let audioEffectAbButton = app.buttons["breeze.audioEffect.ab"].firstMatch
+        XCTAssertTrue(audioEffectAbButton.waitForExistence(timeout: 10), "AudioEffectWorkbenchView A/B button should appear")
+        captureScreenshot(named: "17_iphone_dark_audio_effect")
+        let audioEffectClose = app.buttons["breeze.player.sheet.close"].firstMatch
+        tapSafely(audioEffectClose, description: "AudioEffectWorkbenchView close button")
+        waitForDismissal(of: audioEffectAbButton)
+
+        // 9. Capture Player More Sheet & Focus Pod Sheet (P1)
+        let moreButton = app.buttons["breeze.player.more"].firstMatch
+        tapWhenHittable(moreButton, description: "NowPlaying more control button")
+        let moreCarModeTile = app.buttons["breeze.player.more.carmode"].firstMatch
+        XCTAssertTrue(moreCarModeTile.waitForExistence(timeout: 10), "PlayerMoreControlSheet Car Mode tile should appear")
+        captureScreenshot(named: "18_iphone_dark_player_more")
+
+        let moreFocusPodTile = app.buttons["breeze.player.more.focuspod"].firstMatch
+        tapSafely(moreFocusPodTile, description: "PlayerMoreControlSheet Focus Pod tile")
+        let focusPodToggleButton = app.buttons["breeze.focuspod.toggle"].firstMatch
+        XCTAssertTrue(focusPodToggleButton.waitForExistence(timeout: 12), "FocusPodSheet primary button should appear via chained transition")
+        captureScreenshot(named: "19_iphone_dark_focus_pod")
+        let focusPodClose = app.buttons["breeze.player.sheet.close"].firstMatch
+        tapSafely(focusPodClose, description: "FocusPodSheet close button")
+        waitForDismissal(of: focusPodToggleButton)
+
+        // 10. Enter Car Driving Mode via More Sheet and return cleanly to root shell
+        tapWhenHittable(moreButton, description: "NowPlaying more control button for Car Driving Mode")
+        tapWhenHittable(moreCarModeTile, description: "Car Driving Mode tile inside More Sheet")
         let carModeExitButton = app.buttons["breeze.carmode.exit"].firstMatch
-        XCTAssertTrue(carModeExitButton.waitForExistence(timeout: 10), "Car Driving Mode exit button should appear")
+        XCTAssertTrue(carModeExitButton.waitForExistence(timeout: 12), "Car Driving Mode exit button should appear")
         captureScreenshot(named: "07_iphone_dark_car_mode")
 
         tapSafely(carModeExitButton, description: "Car Driving Mode exit button")
@@ -185,6 +233,29 @@ final class BreezeMusicUITests: XCTestCase {
         } else {
             element.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
         }
+    }
+
+    @MainActor
+    private func tapWhenHittable(_ element: XCUIElement, description: String, timeout: TimeInterval = 12) {
+        XCTAssertTrue(element.waitForExistence(timeout: timeout), "Expected '\(description)' to exist before tapping")
+        let deadline = Date().addingTimeInterval(min(timeout, 6))
+        while !element.isHittable && Date() < deadline {
+            Thread.sleep(forTimeInterval: 0.15)
+        }
+        if element.isHittable {
+            element.tap()
+        } else {
+            element.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        }
+    }
+
+    @MainActor
+    private func waitForDismissal(of element: XCUIElement, timeout: TimeInterval = 6) {
+        let deadline = Date().addingTimeInterval(timeout)
+        while element.exists && Date() < deadline {
+            Thread.sleep(forTimeInterval: 0.15)
+        }
+        Thread.sleep(forTimeInterval: 0.30)
     }
 
     @MainActor

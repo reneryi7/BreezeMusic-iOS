@@ -4,22 +4,45 @@ import BreezeDesignSystem
 import Foundation
 import SwiftUI
 
-// MARK: - AudioEffectWorkbenchView (Acoustic Soundstage + 10-Band Full Parametric EQ)
+// MARK: - AudioEffectWorkbenchView (1:1 Android Viper Sound Effect & 10-Band PEQ Workbench)
 
-/// 64-bit Pure LTI 声场调音工作台 & 专业 10 段参量均衡器 (PEQ)。
+/// 64-bit Pure LTI 蝰蛇音效与调音台 & 专业 10 段参量均衡器 (PEQ)。
 public struct AudioEffectWorkbenchView: View {
     public let bindings: PlayerStageBindings
     public let roles: CoverColorRoles
 
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.breezeThemePalette) private var palette
+    @Environment(\.breezeIsDarkTheme) private var isDark
+    @Environment(\.breezeIsEnglishUI) private var isEnglish
+    @Environment(\.accessibilityReduceMotion) private var reducedMotion
 
-    @State private var selectedMainTab: WorkbenchTab = .soundstage
+    @Namespace private var tabCapsuleNamespace
+
+    @State private var selectedMainTab: WorkbenchTab = .presets
     @State private var selectedPresetCategory: ViperEffectCategory = .all
     @State private var selectedBandIndex: Int = 0
 
-    private enum WorkbenchTab: String, CaseIterable {
-        case soundstage = "声效与声场"
-        case peq = "10段参量均衡"
+    private enum WorkbenchTab: Int, CaseIterable, Hashable, Sendable {
+        case presets = 0
+        case spatial = 1
+        case eq = 2
+
+        var icon: String {
+            switch self {
+            case .presets: return "waveform"
+            case .spatial: return "dot.radiowaves.left.and.right"
+            case .eq: return "slider.vertical.3"
+            }
+        }
+
+        func title(isEnglish: Bool) -> String {
+            switch self {
+            case .presets: return breezeText("蝰蛇声效", "Presets", isEnglish: isEnglish)
+            case .spatial: return breezeText("声场调音", "Spatial", isEnglish: isEnglish)
+            case .eq: return breezeText("参量均衡", "EQ", isEnglish: isEnglish)
+            }
+        }
     }
 
     private let bassCutoffs: [Int] = [40, 55, 60, 75, 95, 120]
@@ -31,230 +54,467 @@ public struct AudioEffectWorkbenchView: View {
 
     public var body: some View {
         let config = bindings.state.audioEffectConfig
-        let primaryInk = roles.isDark ? Color.white : Color(rgbHex: 0x0F172A)
-        let secondaryInk = roles.isDark ? Color.white.opacity(0.62) : Color(rgbHex: 0x475569)
-        let cardFill = primaryInk.opacity(roles.isDark ? 0.08 : 0.05)
+        let primaryInk = palette.textPrimary
+        let secondaryInk = palette.textSecondary
+        let accent = palette.brandPrimary
+        let cardFill = palette.cardSurface
+        let elevatedFill = palette.elevatedCardSurface
+        let controlFill = isDark ? Color.white.opacity(0.08) : palette.elevatedCardSurface
 
-        BreezePlayerSheetScaffold(
-            title: "64-bit 声学调音台",
-            subtitle: config.isEnabled
-                ? (config.isAbBypassActive ? "A/B 直通对比中（原音参考）" : "Pure LTI 引擎激活 · \(config.currentPreset.label)")
-                : "直通输出 · 零染色母带解码",
-            roles: roles,
-            onDismiss: { dismiss() },
-            headerTrailing: {
-                HStack(spacing: 8) {
-                    Button {
-                        var next = config
-                        next.isAbBypassActive.toggle()
-                        BreezeHaptics.selection()
-                        bindings.actions.onUpdateAudioEffectConfig(next)
-                    } label: {
-                        Text(config.isAbBypassActive ? "原音(B)" : "A/B")
-                            .font(.system(size: 11.5, weight: .bold, design: .monospaced))
-                            .foregroundStyle(config.isAbBypassActive ? roles.onPrimary : roles.controlAccent)
-                            .padding(.horizontal, 9)
-                            .padding(.vertical, 5)
-                            .background(
-                                Capsule().fill(config.isAbBypassActive ? roles.controlAccent : roles.controlAccent.opacity(0.16))
+        ZStack {
+            BreezeStageBackground {
+                VStack(spacing: 0) {
+                    // 1. 极简无边框 Android 顶栏（返回 + 标题/状态副标 + A/B 对比 + DSP 主开关）
+                    topHeaderBar(
+                        config: config,
+                        primaryInk: primaryInk,
+                        secondaryInk: secondaryInk,
+                        accent: accent
+                    )
+                    .padding(.horizontal, 16)
+                    .padding(.top, 12)
+                    .padding(.bottom, 8)
+
+                    // 2. 四维声学进度条总览卡片 (1:1 Android CompactAcousticSummaryStrip)
+                    CompactAcousticSummaryStrip(
+                        config: config,
+                        primaryInk: primaryInk,
+                        secondaryInk: secondaryInk,
+                        cardFill: cardFill,
+                        isDark: isDark,
+                        isEnglish: isEnglish
+                    )
+                    .padding(.horizontal, 16)
+
+                    // 3. 三大声学分区弹性滑动胶囊栏 (1:1 Android AudioEffectDialog.kt L165-256)
+                    elasticTabBar(
+                        secondaryInk: secondaryInk,
+                        accent: accent,
+                        elevatedFill: elevatedFill
+                    )
+                    .padding(.horizontal, 16)
+                    .padding(.top, 10)
+                    .padding(.bottom, 8)
+
+                    // 4. 分区内容主体
+                    Group {
+                        switch selectedMainTab {
+                        case .presets:
+                            presetsTab(
+                                config: config,
+                                primaryInk: primaryInk,
+                                secondaryInk: secondaryInk,
+                                accent: accent,
+                                cardFill: cardFill
                             )
-                    }
-                    .buttonStyle(BreezeSoftPressButtonStyle())
-
-                    Toggle("", isOn: Binding(
-                        get: { config.isEnabled },
-                        set: { enabled in
-                            var next = config
-                            next.isEnabled = enabled
-                            if enabled && next.currentPreset == .off {
-                                next = next.applying(preset: .viperHiFi)
-                            } else if !enabled {
-                                next.isAbBypassActive = false
-                            }
-                            BreezeHaptics.mediumImpact(intensity: 0.72)
-                            bindings.actions.onUpdateAudioEffectConfig(next)
-                        }
-                    ))
-                    .labelsHidden()
-                    .tint(roles.toggleOnTrack)
-                }
-            }
-        ) {
-            VStack(spacing: 0) {
-                // 顶部 4 指标概览条 + 主 Tab 分段器
-                VStack(spacing: 10) {
-                    HStack(spacing: 8) {
-                        metricBadge("引擎", config.isEnabled && !config.isAbBypassActive ? "64-bit DSP" : "直通", primaryInk: primaryInk, secondaryInk: secondaryInk, cardFill: cardFill)
-                        metricBadge("低音", "\(config.bassBoostStrength / 10)%", primaryInk: primaryInk, secondaryInk: secondaryInk, cardFill: cardFill)
-                        metricBadge("3D声场", "\(config.virtualizerStrength / 10)%", primaryInk: primaryInk, secondaryInk: secondaryInk, cardFill: cardFill)
-                        metricBadge("混响", config.reverbMode == .none ? "关闭" : config.reverbMode.label, primaryInk: primaryInk, secondaryInk: secondaryInk, cardFill: cardFill)
-                    }
-
-                    Picker("调音模式", selection: $selectedMainTab) {
-                        ForEach(WorkbenchTab.allCases, id: \.self) { tab in
-                            Text(tab.rawValue).tag(tab)
+                        case .spatial:
+                            spatialTab(
+                                config: config,
+                                primaryInk: primaryInk,
+                                secondaryInk: secondaryInk,
+                                accent: accent,
+                                cardFill: cardFill,
+                                controlFill: controlFill
+                            )
+                        case .eq:
+                            parametricEqTab(
+                                config: config,
+                                primaryInk: primaryInk,
+                                secondaryInk: secondaryInk,
+                                accent: accent,
+                                cardFill: cardFill,
+                                controlFill: controlFill
+                            )
                         }
                     }
-                    .pickerStyle(.segmented)
-                }
-                .padding(.horizontal, 18)
-                .padding(.vertical, 10)
-
-                if selectedMainTab == .soundstage {
-                    soundstageTab(config: config, primaryInk: primaryInk, secondaryInk: secondaryInk, cardFill: cardFill)
-                } else {
-                    parametricEqTab(config: config, primaryInk: primaryInk, secondaryInk: secondaryInk, cardFill: cardFill)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
             }
         }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("breeze.player.audioEffect.sheet")
         .onAppear {
             selectedBandIndex = min(max(config.selectedPeqBandIndex, 0), 9)
         }
     }
 
-    // MARK: - Tab 1: Soundstage & 36 Viper Presets + 5 Target Curves
+    // MARK: - Top Header Bar (Borderless Android Parity)
 
-    private func soundstageTab(
+    private func topHeaderBar(
         config: AudioEffectConfig,
         primaryInk: Color,
         secondaryInk: Color,
+        accent: Color
+    ) -> some View {
+        let subtitleText: String = {
+            if config.isEnabled && config.isAbBypassActive {
+                return breezeText("A/B 直通对比中 · 原音参考", "A/B Bypass · Direct Reference", isEnglish: isEnglish)
+            }
+            if config.isEnabled {
+                return breezeText("当前音效：\(config.currentPreset.label)", "Active: \(config.currentPreset.label)", isEnglish: isEnglish)
+            }
+            return breezeText("直通模式 · 未开启音效", "Bypass · Direct Output", isEnglish: isEnglish)
+        }()
+
+        let subtitleColor: Color = {
+            if config.isEnabled && config.isAbBypassActive {
+                return palette.amberAccent
+            }
+            return config.isEnabled ? accent : secondaryInk
+        }()
+
+        return HStack(spacing: 8) {
+            Button {
+                BreezeHaptics.selection()
+                dismiss()
+            } label: {
+                Image(systemName: "chevron.left")
+                    .font(.system(size: 16.5, weight: .bold))
+                    .foregroundStyle(primaryInk)
+                    .frame(width: 34, height: 34)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.90))
+            .accessibilityLabel(breezeText("返回", "Back", isEnglish: isEnglish))
+            .accessibilityIdentifier("breeze.player.sheet.close")
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text(breezeText("蝰蛇音效与调音台", "EQ & Effects", isEnglish: isEnglish))
+                    .font(.system(size: 18, weight: .heavy, design: .rounded))
+                    .foregroundStyle(primaryInk)
+                    .lineLimit(1)
+
+                Text(subtitleText)
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(subtitleColor)
+                    .lineLimit(1)
+            }
+
+            Spacer(minLength: 8)
+
+            Button {
+                var next = config
+                next.isAbBypassActive.toggle()
+                BreezeHaptics.selection()
+                bindings.actions.onUpdateAudioEffectConfig(next)
+            } label: {
+                Text(config.isAbBypassActive ? breezeText("原音(B)", "Ref(B)", isEnglish: isEnglish) : "A/B")
+                    .font(.system(size: 11.5, weight: .bold, design: .monospaced))
+                    .foregroundStyle(config.isAbBypassActive ? Color.white : accent)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .background(
+                        Capsule(style: .continuous)
+                            .fill(config.isAbBypassActive ? accent : accent.opacity(isDark ? 0.18 : 0.12))
+                    )
+            }
+            .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.93))
+            .accessibilityIdentifier("breeze.audioEffect.ab")
+
+            Toggle("", isOn: Binding(
+                get: { config.isEnabled },
+                set: { enabled in
+                    var next = config
+                    next.isEnabled = enabled
+                    if enabled && next.currentPreset == .off {
+                        next = next.applying(preset: .viperHiFi)
+                    } else if !enabled {
+                        next.isAbBypassActive = false
+                    }
+                    BreezeHaptics.mediumImpact(intensity: 0.72)
+                    bindings.actions.onUpdateAudioEffectConfig(next)
+                }
+            ))
+            .labelsHidden()
+            .tint(accent)
+        }
+    }
+
+    // MARK: - 3-Tab Elastic Sliding Capsule Bar
+
+    private func elasticTabBar(
+        secondaryInk: Color,
+        accent: Color,
+        elevatedFill: Color
+    ) -> some View {
+        let motion = BreezeMotion.resolved(BreezeMotion.expressiveMicro, reducedMotion: reducedMotion)
+
+        return HStack(spacing: 6) {
+            ForEach(WorkbenchTab.allCases, id: \.self) { tab in
+                let isSelected = selectedMainTab == tab
+                Button {
+                    guard selectedMainTab != tab else { return }
+                    BreezeHaptics.selection()
+                    withAnimation(motion) {
+                        selectedMainTab = tab
+                    }
+                } label: {
+                    ZStack {
+                        if isSelected {
+                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                .fill(accent)
+                                .matchedGeometryEffect(id: "audioEffectWorkbenchTabPill", in: tabCapsuleNamespace)
+                        }
+
+                        HStack(spacing: 5) {
+                            Image(systemName: tab.icon)
+                                .font(.system(size: 13.5, weight: isSelected ? .bold : .semibold))
+                            Text(tab.title(isEnglish: isEnglish))
+                                .font(.system(size: 13, weight: isSelected ? .heavy : .semibold, design: .rounded))
+                                .lineLimit(1)
+                        }
+                        .foregroundStyle(isSelected ? Color.white : secondaryInk)
+                        .scaleEffect(isSelected && !reducedMotion ? 1.03 : 1.0)
+                        .padding(.horizontal, 6)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 38)
+                    .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                }
+                .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.96))
+                .accessibilityAddTraits(isSelected ? .isSelected : [])
+            }
+        }
+        .padding(4)
+        .background(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .fill(elevatedFill)
+        )
+        .animation(motion, value: selectedMainTab)
+    }
+
+    // MARK: - Tab 0: Presets (6-Category Sliding Tabs + 36 Viper Presets Grid + 5 Headphone Target Curves)
+
+    private func presetsTab(
+        config: AudioEffectConfig,
+        primaryInk: Color,
+        secondaryInk: Color,
+        accent: Color,
         cardFill: Color
     ) -> some View {
-        ScrollView(.vertical, showsIndicators: false) {
-            VStack(alignment: .leading, spacing: 16) {
-                // 1. 36 款酷狗蝰蛇官方音效预设矩阵（按 6 分类筛选）
-                VStack(alignment: .leading, spacing: 10) {
-                    sectionHeader("36 款官方声学矩阵", subtitle: "一键载入全链 64-bit 参数", primaryInk: primaryInk, secondaryInk: secondaryInk)
+        let categoryItems: [BreezeSlidingCategoryTabItem<ViperEffectCategory>] = ViperEffectCategory.allCases.map { cat in
+            BreezeSlidingCategoryTabItem(
+                key: cat,
+                label: categoryLabel(cat),
+                accentColor: categoryAccent(cat)
+            )
+        }
 
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 7) {
-                            ForEach(ViperEffectCategory.allCases, id: \.self) { cat in
-                                let selected = selectedPresetCategory == cat
-                                Button {
-                                    BreezeHaptics.selection()
-                                    selectedPresetCategory = cat
-                                } label: {
-                                    Text(cat.label)
-                                        .font(.system(size: 12, weight: .semibold, design: .rounded))
-                                        .foregroundStyle(selected ? roles.onPrimary : primaryInk)
-                                        .padding(.horizontal, 12)
-                                        .padding(.vertical, 6.5)
-                                        .background(Capsule().fill(selected ? roles.controlAccent : cardFill))
-                                }
-                                .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.94))
-                            }
-                        }
-                    }
+        let filteredPresets = EffectPreset.acousticPresets.filter { preset in
+            selectedPresetCategory == .all || preset.category == selectedPresetCategory
+        }
 
-                    let filteredPresets = EffectPreset.acousticPresets.filter { preset in
-                        selectedPresetCategory == .all || preset.category == selectedPresetCategory
-                    }
+        return VStack(spacing: 0) {
+            // 6 分类无边框开放式滑动标签栏 (对齐 Android ConceptSlidingCategoryTabs)
+            BreezeSlidingCategoryTabs(
+                tabs: categoryItems,
+                selectedKey: selectedPresetCategory,
+                itemSpacing: 18,
+                fontSize: 13.5,
+                indicatorWidth: 18,
+                scrollable: true
+            ) { cat in
+                BreezeHaptics.selection()
+                withAnimation(BreezeMotion.resolved(BreezeMotion.expressiveMicro, reducedMotion: reducedMotion)) {
+                    selectedPresetCategory = cat
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 2)
+            .padding(.bottom, 8)
 
+            ScrollView(.vertical, showsIndicators: false) {
+                VStack(alignment: .leading, spacing: 18) {
+                    // 1. 36 款酷狗蝰蛇官方音效双列无边框宫格
                     let gridCols = [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)]
                     LazyVGrid(columns: gridCols, spacing: 10) {
                         ForEach(filteredPresets) { preset in
                             let selected = config.isEnabled && config.currentPreset == preset
+                            let catAccent = categoryAccent(preset.category)
                             Button {
                                 BreezeHaptics.lightImpact(intensity: 0.72)
                                 var next = config.applying(preset: preset)
                                 next.isAbBypassActive = false
                                 bindings.actions.onUpdateAudioEffectConfig(next)
                             } label: {
-                                VStack(alignment: .leading, spacing: 4) {
-                                    HStack {
-                                        Text(preset.label)
-                                            .font(.system(size: 13.5, weight: .bold, design: .rounded))
-                                            .foregroundStyle(selected ? roles.controlAccent : primaryInk)
-                                            .lineLimit(1)
+                                VStack(alignment: .leading, spacing: 6) {
+                                    HStack(alignment: .center, spacing: 6) {
+                                        Image(systemName: presetSymbol(preset))
+                                            .font(.system(size: 15, weight: .semibold))
+                                            .foregroundStyle(catAccent)
+                                            .frame(width: 32, height: 32)
+                                            .background(
+                                                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                                    .fill(catAccent.opacity(isDark ? 0.18 : 0.14))
+                                            )
+
                                         Spacer(minLength: 4)
+
                                         if selected {
-                                            Image(systemName: "checkmark.circle.fill")
-                                                .font(.system(size: 13))
-                                                .foregroundStyle(roles.controlAccent)
+                                            HStack(spacing: 3) {
+                                                Image(systemName: "checkmark")
+                                                    .font(.system(size: 9, weight: .black))
+                                                Text(breezeText("使用中", "Active", isEnglish: isEnglish))
+                                                    .font(.system(size: 9.5, weight: .heavy, design: .rounded))
+                                            }
+                                            .foregroundStyle(Color(rgbHex: 0x0A1018))
+                                            .padding(.horizontal, 7)
+                                            .padding(.vertical, 3)
+                                            .background(
+                                                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                                    .fill(catAccent)
+                                            )
+                                        } else if let firstTag = preset.acousticTags.first {
+                                            Text(firstTag)
+                                                .font(.system(size: 9.5, weight: .semibold))
+                                                .foregroundStyle(catAccent)
+                                                .lineLimit(1)
+                                                .padding(.horizontal, 6)
+                                                .padding(.vertical, 2.5)
+                                                .background(
+                                                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                                        .fill(catAccent.opacity(isDark ? 0.14 : 0.10))
+                                                )
                                         }
                                     }
-                                    Text(preset.usageBadge)
-                                        .font(.system(size: 10, weight: .semibold))
-                                        .foregroundStyle(selected ? roles.controlAccent.opacity(0.9) : secondaryInk)
+
+                                    Text(preset.label)
+                                        .font(.system(size: 14, weight: .heavy, design: .rounded))
+                                        .foregroundStyle(selected ? catAccent : primaryInk)
+                                        .lineLimit(1)
+
                                     Text(preset.desc)
                                         .font(.system(size: 11))
                                         .foregroundStyle(secondaryInk)
                                         .lineLimit(2)
                                         .multilineTextAlignment(.leading)
+                                        .frame(minHeight: 28, alignment: .topLeading)
                                 }
-                                .padding(11)
+                                .padding(12)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 .background(
-                                    RoundedRectangle(cornerRadius: 15, style: .continuous)
-                                        .fill(selected ? roles.controlAccent.opacity(roles.isDark ? 0.18 : 0.11) : cardFill)
+                                    RoundedRectangle(cornerRadius: 18, style: .continuous)
+                                        .fill(selected ? catAccent.opacity(isDark ? 0.22 : 0.14) : cardFill)
                                 )
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 15, style: .continuous)
-                                        .strokeBorder(selected ? roles.controlAccent.opacity(0.65) : Color.clear, lineWidth: 1.1)
+                                .shadow(
+                                    color: isDark ? .clear : Color(rgbHex: 0x0F172A, alpha: 0.04),
+                                    radius: 8,
+                                    x: 0,
+                                    y: 2
                                 )
                             }
                             .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.96))
                         }
                     }
-                }
 
-                // 2. 5 大参考耳机目标曲线
-                VStack(alignment: .leading, spacing: 10) {
-                    sectionHeader("5 大参考耳机目标曲线", subtitle: "自动写入 10 段 PEQ 增益、Q 值与搁架拓扑", primaryInk: primaryInk, secondaryInk: secondaryInk)
+                    // 2. 5 大参考耳机目标曲线
+                    VStack(alignment: .leading, spacing: 10) {
+                        sectionHeader(
+                            breezeText("5 大参考耳机目标曲线", "5 Reference Headphone Curves", isEnglish: isEnglish),
+                            subtitle: breezeText("自动写入 10 段 PEQ 增益、Q 值与搁架拓扑", "Auto-writes 10-band PEQ gain, Q & shelf topology", isEnglish: isEnglish),
+                            primaryInk: primaryInk,
+                            secondaryInk: secondaryInk
+                        )
 
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 10) {
-                            ForEach(HeadphoneTargetCurve.allCases, id: \.self) { curve in
-                                Button {
-                                    BreezeHaptics.mediumImpact(intensity: 0.72)
-                                    var next = config
-                                    next.isEnabled = true
-                                    next.isAbBypassActive = false
-                                    next.currentPreset = .custom
-                                    next.tenBandLevels = curve.tenBandMb
-                                    next.tenBandQFactors = curve.tenBandQ
-                                    next.tenBandFilterTypes = curve.tenBandTypes
-                                    next.tenBandCenterHz = AudioEffectConfig.defaultTenBandHz
-                                    next.bandLevels = AudioEffectConfig.compressTenToFiveBands(curve.tenBandMb)
-                                    bindings.actions.onUpdateAudioEffectConfig(next)
-                                    bindings.actions.onToast("已应用「\(curve.label)」参考频响曲线")
-                                } label: {
-                                    VStack(alignment: .leading, spacing: 3) {
-                                        Text(curve.label)
-                                            .font(.system(size: 13.5, weight: .bold, design: .rounded))
-                                            .foregroundStyle(primaryInk)
-                                        Text(curve.subtitle)
-                                            .font(.system(size: 11))
-                                            .foregroundStyle(secondaryInk)
-                                            .lineLimit(2)
-                                            .multilineTextAlignment(.leading)
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 10) {
+                                ForEach(HeadphoneTargetCurve.allCases, id: \.self) { curve in
+                                    Button {
+                                        BreezeHaptics.mediumImpact(intensity: 0.72)
+                                        var next = config
+                                        next.isEnabled = true
+                                        next.isAbBypassActive = false
+                                        next.currentPreset = .custom
+                                        next.tenBandLevels = curve.tenBandMb
+                                        next.tenBandQFactors = curve.tenBandQ
+                                        next.tenBandFilterTypes = curve.tenBandTypes
+                                        next.tenBandCenterHz = AudioEffectConfig.defaultTenBandHz
+                                        next.bandLevels = AudioEffectConfig.compressTenToFiveBands(curve.tenBandMb)
+                                        bindings.actions.onUpdateAudioEffectConfig(next)
+                                        bindings.actions.onToast(
+                                            breezeText(
+                                                "已应用「\(curve.label)」参考频响曲线",
+                                                "Applied \(curve.label) target curve",
+                                                isEnglish: isEnglish
+                                            )
+                                        )
+                                    } label: {
+                                        VStack(alignment: .leading, spacing: 4) {
+                                            HStack(spacing: 6) {
+                                                Image(systemName: "headphones")
+                                                    .font(.system(size: 12, weight: .bold))
+                                                    .foregroundStyle(accent)
+                                                Text(curve.label)
+                                                    .font(.system(size: 13.5, weight: .bold, design: .rounded))
+                                                    .foregroundStyle(primaryInk)
+                                                    .lineLimit(1)
+                                            }
+                                            Text(curve.subtitle)
+                                                .font(.system(size: 11))
+                                                .foregroundStyle(secondaryInk)
+                                                .lineLimit(2)
+                                                .multilineTextAlignment(.leading)
+                                        }
+                                        .frame(width: 180, alignment: .leading)
+                                        .padding(12)
+                                        .background(
+                                            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                                                .fill(cardFill)
+                                        )
+                                        .shadow(
+                                            color: isDark ? .clear : Color(rgbHex: 0x0F172A, alpha: 0.04),
+                                            radius: 8,
+                                            x: 0,
+                                            y: 2
+                                        )
                                     }
-                                    .frame(width: 174, alignment: .leading)
-                                    .padding(12)
-                                    .background(RoundedRectangle(cornerRadius: 15, style: .continuous).fill(cardFill))
+                                    .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.95))
                                 }
-                                .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.95))
                             }
+                            .padding(.vertical, 2)
                         }
                     }
                 }
+                .padding(.horizontal, 16)
+                .padding(.top, 4)
+                .padding(.bottom, 26)
+            }
+        }
+    }
 
-                // 3. 超重低音、弹性冲击、分频点与瞬态脉冲
+    // MARK: - Tab 1: Spatial & Acoustic Field Tuning
+
+    private func spatialTab(
+        config: AudioEffectConfig,
+        primaryInk: Color,
+        secondaryInk: Color,
+        accent: Color,
+        cardFill: Color,
+        controlFill: Color
+    ) -> some View {
+        ScrollView(.vertical, showsIndicators: false) {
+            VStack(alignment: .leading, spacing: 14) {
+                // 1. 超重低音、弹性冲击、分频点与瞬态脉冲
                 VStack(alignment: .leading, spacing: 12) {
-                    sectionHeader("超重低音与瞬态", subtitle: "Pure LTI 低频搁架与鼓点瞬态整形", primaryInk: primaryInk, secondaryInk: secondaryInk)
+                    sectionHeader(
+                        breezeText("超重低音与瞬态", "Sub-Bass & Transients", isEnglish: isEnglish),
+                        subtitle: breezeText("Pure LTI 低频搁架与鼓点瞬态整形", "Pure LTI low-shelf & punch transient shaping", isEnglish: isEnglish),
+                        primaryInk: primaryInk,
+                        secondaryInk: secondaryInk
+                    )
 
-                    permilleSlider("超重低音下潜", value: config.bassBoostStrength, primaryInk: primaryInk) { v in
+                    permilleSlider(breezeText("超重低音下潜", "Bass Boost", isEnglish: isEnglish), value: config.bassBoostStrength, primaryInk: primaryInk, accent: accent) { v in
                         updateCustom(config) { $0.bassBoostStrength = v }
                     }
-                    permilleSlider("低频弹性冲击", value: config.bassPunchStrength, primaryInk: primaryInk) { v in
+                    permilleSlider(breezeText("低频弹性冲击", "Bass Punch", isEnglish: isEnglish), value: config.bassPunchStrength, primaryInk: primaryInk, accent: accent) { v in
                         updateCustom(config) { $0.bassPunchStrength = v }
                     }
-                    permilleSlider("鼓点瞬态锐度", value: config.transientAttackStrength, primaryInk: primaryInk) { v in
+                    permilleSlider(breezeText("鼓点瞬态锐度", "Transient Attack", isEnglish: isEnglish), value: config.transientAttackStrength, primaryInk: primaryInk, accent: accent) { v in
                         updateCustom(config) { $0.transientAttackStrength = v }
                     }
 
                     VStack(alignment: .leading, spacing: 6) {
-                        Text("低频分频拐点 (\(config.bassCutoffHz) Hz)")
+                        Text(breezeText("低频分频拐点 (\(config.bassCutoffHz) Hz)", "Bass Cutoff (\(config.bassCutoffHz) Hz)", isEnglish: isEnglish))
                             .font(.system(size: 12.5, weight: .medium))
                             .foregroundStyle(secondaryInk)
                         HStack(spacing: 6) {
@@ -266,10 +526,10 @@ public struct AudioEffectWorkbenchView: View {
                                 } label: {
                                     Text("\(hz)")
                                         .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
-                                        .foregroundStyle(selected ? roles.onPrimary : primaryInk)
+                                        .foregroundStyle(selected ? Color.white : primaryInk)
                                         .frame(maxWidth: .infinity)
                                         .padding(.vertical, 7)
-                                        .background(Capsule().fill(selected ? roles.controlAccent : primaryInk.opacity(0.08)))
+                                        .background(Capsule().fill(selected ? accent : controlFill))
                                 }
                                 .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.94))
                             }
@@ -279,29 +539,39 @@ public struct AudioEffectWorkbenchView: View {
                 .padding(14)
                 .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(cardFill))
 
-                // 4. 3D 空间声场、纵深、Bauer 交叉馈送与 360° 旋转
+                // 2. 3D 空间声场、纵深、Bauer 交叉馈送与 360° 旋转
                 VStack(alignment: .leading, spacing: 12) {
-                    sectionHeader("3D 空间声场 & Bauer 交叉馈送", subtitle: "M/S 声场拓宽与消除耳机头中效应", primaryInk: primaryInk, secondaryInk: secondaryInk)
+                    sectionHeader(
+                        breezeText("3D 空间声场 & Bauer 交叉馈送", "3D Soundstage & Bauer Crossfeed", isEnglish: isEnglish),
+                        subtitle: breezeText("M/S 声场拓宽与消除耳机头中效应", "M/S widening & natural headphone imaging", isEnglish: isEnglish),
+                        primaryInk: primaryInk,
+                        secondaryInk: secondaryInk
+                    )
 
-                    permilleSlider("3D 声场宽度", value: config.virtualizerStrength, primaryInk: primaryInk) { v in
+                    permilleSlider(breezeText("3D 声场宽度", "3D Stage Width", isEnglish: isEnglish), value: config.virtualizerStrength, primaryInk: primaryInk, accent: accent) { v in
                         updateCustom(config) { $0.virtualizerStrength = v }
                     }
-                    permilleSlider("舞台空间纵深", value: config.soundstageDepthStrength, primaryInk: primaryInk) { v in
+                    permilleSlider(breezeText("舞台空间纵深", "Stage Depth", isEnglish: isEnglish), value: config.soundstageDepthStrength, primaryInk: primaryInk, accent: accent) { v in
                         updateCustom(config) { $0.soundstageDepthStrength = v }
                     }
-                    permilleSlider("Bauer 交叉馈送", value: config.crossfeedStrength, primaryInk: primaryInk) { v in
+                    permilleSlider(breezeText("Bauer 交叉馈送", "Bauer Crossfeed", isEnglish: isEnglish), value: config.crossfeedStrength, primaryInk: primaryInk, accent: accent) { v in
                         updateCustom(config) { $0.crossfeedStrength = v }
                     }
-                    intSliderRow("360° 动态环绕速度", value: config.surroundRotationSpeed, range: 0 ... 100, unit: "%", primaryInk: primaryInk) { v in
+                    intSliderRow(breezeText("360° 动态环绕速度", "360° Rotation Speed", isEnglish: isEnglish), value: config.surroundRotationSpeed, range: 0 ... 100, unit: "%", primaryInk: primaryInk, accent: accent) { v in
                         updateCustom(config) { $0.surroundRotationSpeed = v }
                     }
                 }
                 .padding(14)
                 .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(cardFill))
 
-                // 5. Schroeder 立体声混响引擎
+                // 3. Schroeder 立体声混响引擎
                 VStack(alignment: .leading, spacing: 12) {
-                    sectionHeader("Schroeder 混响空间", subtitle: "全通扩散与立体声梳状滤波反射", primaryInk: primaryInk, secondaryInk: secondaryInk)
+                    sectionHeader(
+                        breezeText("Schroeder 混响空间", "Schroeder Reverb", isEnglish: isEnglish),
+                        subtitle: breezeText("全通扩散与立体声梳状滤波反射", "All-pass diffusion & stereo comb reflections", isEnglish: isEnglish),
+                        primaryInk: primaryInk,
+                        secondaryInk: secondaryInk
+                    )
 
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 7) {
@@ -313,10 +583,10 @@ public struct AudioEffectWorkbenchView: View {
                                 } label: {
                                     Text(mode.label)
                                         .font(.system(size: 12, weight: .semibold))
-                                        .foregroundStyle(selected ? roles.onPrimary : primaryInk)
+                                        .foregroundStyle(selected ? Color.white : primaryInk)
                                         .padding(.horizontal, 11)
                                         .padding(.vertical, 7)
-                                        .background(Capsule().fill(selected ? roles.controlAccent : primaryInk.opacity(0.08)))
+                                        .background(Capsule().fill(selected ? accent : controlFill))
                                 }
                                 .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.94))
                             }
@@ -324,13 +594,13 @@ public struct AudioEffectWorkbenchView: View {
                     }
 
                     if config.reverbMode != .none {
-                        permilleSlider("混响湿声比例", value: config.reverbWetMix, primaryInk: primaryInk) { v in
+                        permilleSlider(breezeText("混响湿声比例", "Reverb Wet Mix", isEnglish: isEnglish), value: config.reverbWetMix, primaryInk: primaryInk, accent: accent) { v in
                             updateCustom(config) { $0.reverbWetMix = v }
                         }
-                        intSliderRow("预延迟 (Pre-Delay)", value: config.reverbPreDelayMs, range: 0 ... 80, unit: "ms", primaryInk: primaryInk) { v in
+                        intSliderRow(breezeText("预延迟 (Pre-Delay)", "Pre-Delay", isEnglish: isEnglish), value: config.reverbPreDelayMs, range: 0 ... 80, unit: "ms", primaryInk: primaryInk, accent: accent) { v in
                             updateCustom(config) { $0.reverbPreDelayMs = v }
                         }
-                        intSliderRow("高频阻尼 (Damping)", value: config.reverbDamping, range: 50 ... 900, unit: "‰", primaryInk: primaryInk) { v in
+                        intSliderRow(breezeText("高频阻尼 (Damping)", "HF Damping", isEnglish: isEnglish), value: config.reverbDamping, range: 50 ... 900, unit: "‰", primaryInk: primaryInk, accent: accent) { v in
                             updateCustom(config) { $0.reverbDamping = v }
                         }
                     }
@@ -338,52 +608,76 @@ public struct AudioEffectWorkbenchView: View {
                 .padding(14)
                 .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(cardFill))
 
-                // 6. 人声精修、6.2kHz De-Esser、空气感与模拟胆机温暖度
+                // 4. 人声精修、6.2kHz De-Esser、空气感与模拟胆机温暖度
                 VStack(alignment: .leading, spacing: 12) {
-                    sectionHeader("人声精修 & 模拟母带质感", subtitle: "6.2kHz 齿音柔化与 12kHz+ 泛音空气感", primaryInk: primaryInk, secondaryInk: secondaryInk)
+                    sectionHeader(
+                        breezeText("人声精修 & 模拟母带质感", "Vocal Clarity & Analog Warmth", isEnglish: isEnglish),
+                        subtitle: breezeText("6.2kHz 齿音柔化与 12kHz+ 泛音空气感", "6.2kHz De-Esser & 12kHz+ harmonic air", isEnglish: isEnglish),
+                        primaryInk: primaryInk,
+                        secondaryInk: secondaryInk
+                    )
 
-                    permilleSlider("人声通透度", value: config.vocalClarityStrength, primaryInk: primaryInk) { v in
+                    permilleSlider(breezeText("人声通透度", "Vocal Clarity", isEnglish: isEnglish), value: config.vocalClarityStrength, primaryInk: primaryInk, accent: accent) { v in
                         updateCustom(config) { $0.vocalClarityStrength = v }
                     }
-                    permilleSlider("6.2kHz 齿音消除 (De-Esser)", value: config.deEsserStrength, primaryInk: primaryInk) { v in
+                    permilleSlider(breezeText("6.2kHz 齿音消除 (De-Esser)", "6.2kHz De-Esser", isEnglish: isEnglish), value: config.deEsserStrength, primaryInk: primaryInk, accent: accent) { v in
                         updateCustom(config) { $0.deEsserStrength = v }
                     }
-                    permilleSlider("12kHz+ 空气感激励", value: config.trebleAirStrength, primaryInk: primaryInk) { v in
+                    permilleSlider(breezeText("12kHz+ 空气感激励", "12kHz+ Treble Air", isEnglish: isEnglish), value: config.trebleAirStrength, primaryInk: primaryInk, accent: accent) { v in
                         updateCustom(config) { $0.trebleAirStrength = v }
                     }
-                    permilleSlider("黑胶 / 胆机温暖度", value: config.analogWarmthStrength, primaryInk: primaryInk) { v in
+                    permilleSlider(breezeText("黑胶 / 胆机温暖度", "Vinyl / Tube Warmth", isEnglish: isEnglish), value: config.analogWarmthStrength, primaryInk: primaryInk, accent: accent) { v in
                         updateCustom(config) { $0.analogWarmthStrength = v }
                     }
-                    intSliderRow("响度激励", value: config.loudnessGainMb / 100, range: 0 ... 15, unit: "dB", primaryInk: primaryInk) { db in
+                    intSliderRow(breezeText("响度激励", "Loudness Gain", isEnglish: isEnglish), value: config.loudnessGainMb / 100, range: 0 ... 15, unit: "dB", primaryInk: primaryInk, accent: accent) { db in
                         updateCustom(config) { $0.loudnessGainMb = db * 100 }
                     }
                 }
                 .padding(14)
                 .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(cardFill))
 
-                // 7. 响度保护、夜间等响度与声道平衡
+                // 5. 响度保护、夜间等响度与声道平衡
                 VStack(spacing: 12) {
-                    effectToggleRow("自动音量均衡 (ReplayGain)", subtitle: "平衡不同专辑间的响度跳变", isOn: config.volumeNormalizationEnabled, primaryInk: primaryInk, secondaryInk: secondaryInk) { on in
+                    effectToggleRow(
+                        breezeText("自动音量均衡 (ReplayGain)", "ReplayGain Normalization", isEnglish: isEnglish),
+                        subtitle: breezeText("平衡不同专辑间的响度跳变", "Smooth loudness transitions across albums", isEnglish: isEnglish),
+                        isOn: config.volumeNormalizationEnabled,
+                        primaryInk: primaryInk,
+                        secondaryInk: secondaryInk,
+                        accent: accent
+                    ) { on in
                         var next = config
                         next.volumeNormalizationEnabled = on
                         bindings.actions.onUpdateAudioEffectConfig(next)
                     }
-                    effectToggleRow("夜间等响度补偿", subtitle: "小音量聆听时柔润补足人耳敏感高低频", isOn: config.equalLoudnessCompensation, primaryInk: primaryInk, secondaryInk: secondaryInk) { on in
+                    effectToggleRow(
+                        breezeText("夜间等响度补偿", "Equal-Loudness Compensation", isEnglish: isEnglish),
+                        subtitle: breezeText("小音量聆听时柔润补足人耳敏感高低频", "Gentle bass/treble contour at low volumes", isEnglish: isEnglish),
+                        isOn: config.equalLoudnessCompensation,
+                        primaryInk: primaryInk,
+                        secondaryInk: secondaryInk,
+                        accent: accent
+                    ) { on in
                         var next = config
                         next.equalLoudnessCompensation = on
                         bindings.actions.onUpdateAudioEffectConfig(next)
                     }
-                    effectToggleRow("真峰值防削波限幅保护", subtitle: "母带级软削波保护，杜绝大增益爆音失真", isOn: config.antiClippingEnabled, primaryInk: primaryInk, secondaryInk: secondaryInk) { on in
+                    effectToggleRow(
+                        breezeText("真峰值防削波限幅保护", "True-Peak Anti-Clipping", isEnglish: isEnglish),
+                        subtitle: breezeText("母带级软削波保护，杜绝大增益爆音失真", "Mastering soft-limiter prevents distortion", isEnglish: isEnglish),
+                        isOn: config.antiClippingEnabled,
+                        primaryInk: primaryInk,
+                        secondaryInk: secondaryInk,
+                        accent: accent
+                    ) { on in
                         var next = config
                         next.antiClippingEnabled = on
                         bindings.actions.onUpdateAudioEffectConfig(next)
                     }
 
-                    Rectangle().fill(primaryInk.opacity(0.08)).frame(height: 0.7)
-
                     VStack(spacing: 4) {
                         HStack {
-                            Text("左右声道平衡")
+                            Text(breezeText("左右声道平衡", "Channel Balance", isEnglish: isEnglish))
                                 .font(.system(size: 13.5, weight: .semibold))
                                 .foregroundStyle(primaryInk)
                             Spacer()
@@ -395,7 +689,7 @@ public struct AudioEffectWorkbenchView: View {
                             } label: {
                                 Text(formatBalance(config.channelBalance))
                                     .font(.system(size: 12.5, weight: .bold, design: .monospaced))
-                                    .foregroundStyle(roles.controlAccent)
+                                    .foregroundStyle(accent)
                             }
                             .buttonStyle(.plain)
                         }
@@ -415,14 +709,16 @@ public struct AudioEffectWorkbenchView: View {
                             in: -1.0 ... 1.0,
                             step: 0.02
                         )
-                        .tint(roles.sliderActiveTrack)
+                        .tint(accent)
                     }
+                    .padding(.top, 4)
                 }
                 .padding(14)
                 .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(cardFill))
             }
-            .padding(.horizontal, 18)
-            .padding(.bottom, 22)
+            .padding(.horizontal, 16)
+            .padding(.top, 4)
+            .padding(.bottom, 26)
         }
     }
 
@@ -432,7 +728,9 @@ public struct AudioEffectWorkbenchView: View {
         config: AudioEffectConfig,
         primaryInk: Color,
         secondaryInk: Color,
-        cardFill: Color
+        accent: Color,
+        cardFill: Color,
+        controlFill: Color
     ) -> some View {
         let bandIdx = min(max(selectedBandIndex, 0), 9)
         let currentGainDb = Double(config.tenBandLevels.indices.contains(bandIdx) ? config.tenBandLevels[bandIdx] : 0) / 100.0
@@ -446,9 +744,9 @@ public struct AudioEffectWorkbenchView: View {
                 PeqFrequencyResponseCanvas(
                     config: config,
                     selectedBandIndex: bandIdx,
-                    accentColor: roles.controlAccent,
+                    accentColor: accent,
                     primaryInk: primaryInk,
-                    isDark: roles.isDark
+                    isDark: isDark
                 )
                 .frame(height: 176)
                 .padding(12)
@@ -464,16 +762,20 @@ public struct AudioEffectWorkbenchView: View {
                                 if let savedSlot {
                                     BreezeHaptics.lightImpact(intensity: 0.7)
                                     applyPeqSlot(savedSlot, to: config)
-                                    bindings.actions.onToast("已加载 PEQ 记忆槽 \(slotLetter)")
+                                    bindings.actions.onToast(breezeText("已加载 PEQ 记忆槽 \(slotLetter)", "Loaded PEQ Slot \(slotLetter)", isEnglish: isEnglish))
                                 } else {
                                     BreezeHaptics.selection()
                                     savePeqSlot(slotIndex: slotIdx, name: "记忆 \(slotLetter)", from: config)
-                                    bindings.actions.onToast("已保存当前 PEQ 至记忆槽 \(slotLetter)")
+                                    bindings.actions.onToast(breezeText("已保存当前 PEQ 至记忆槽 \(slotLetter)", "Saved PEQ to Slot \(slotLetter)", isEnglish: isEnglish))
                                 }
                             } label: {
-                                Text(savedSlot == nil ? "存槽 \(slotLetter)" : "槽位 \(slotLetter)")
-                                    .font(.system(size: 12, weight: .bold, design: .rounded))
-                                    .foregroundStyle(savedSlot != nil ? roles.controlAccent : primaryInk)
+                                Text(
+                                    savedSlot == nil
+                                        ? breezeText("存槽 \(slotLetter)", "Save \(slotLetter)", isEnglish: isEnglish)
+                                        : breezeText("槽位 \(slotLetter)", "Slot \(slotLetter)", isEnglish: isEnglish)
+                                )
+                                .font(.system(size: 12, weight: .bold, design: .rounded))
+                                .foregroundStyle(savedSlot != nil ? accent : primaryInk)
                             }
                             .buttonStyle(.plain)
 
@@ -481,19 +783,22 @@ public struct AudioEffectWorkbenchView: View {
                                 Button {
                                     BreezeHaptics.selection()
                                     savePeqSlot(slotIndex: slotIdx, name: "记忆 \(slotLetter)", from: config)
-                                    bindings.actions.onToast("已覆盖更新记忆槽 \(slotLetter)")
+                                    bindings.actions.onToast(breezeText("已覆盖更新记忆槽 \(slotLetter)", "Updated PEQ Slot \(slotLetter)", isEnglish: isEnglish))
                                 } label: {
                                     Image(systemName: "square.and.arrow.down")
                                         .font(.system(size: 10.5, weight: .bold))
                                         .foregroundStyle(secondaryInk)
                                 }
                                 .buttonStyle(.plain)
-                                .accessibilityLabel("覆写记忆槽 \(slotLetter)")
+                                .accessibilityLabel(breezeText("覆写记忆槽 \(slotLetter)", "Overwrite Slot \(slotLetter)", isEnglish: isEnglish))
                             }
                         }
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 8)
-                        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(cardFill))
+                        .background(
+                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                .fill(savedSlot != nil ? accent.opacity(isDark ? 0.18 : 0.12) : cardFill)
+                        )
                     }
 
                     Button {
@@ -509,7 +814,7 @@ public struct AudioEffectWorkbenchView: View {
                             next.preampGainDb = 0
                         }
                     } label: {
-                        Text("归零")
+                        Text(breezeText("归零", "Reset", isEnglish: isEnglish))
                             .font(.system(size: 12, weight: .bold))
                             .foregroundStyle(primaryInk)
                             .padding(.horizontal, 12)
@@ -531,7 +836,7 @@ public struct AudioEffectWorkbenchView: View {
                             centerHz: fc,
                             filterTag: fType.shortTag,
                             isSelected: idx == bandIdx,
-                            accentColor: roles.controlAccent,
+                            accentColor: accent,
                             primaryInk: primaryInk,
                             secondaryInk: secondaryInk,
                             onSelect: {
@@ -561,7 +866,7 @@ public struct AudioEffectWorkbenchView: View {
                 VStack(alignment: .leading, spacing: 12) {
                     HStack {
                         VStack(alignment: .leading, spacing: 2) {
-                            Text("频段 B\(bandIdx + 1) · \(formatHz(Float(currentHz)))")
+                            Text(breezeText("频段 B\(bandIdx + 1) · \(formatHz(Float(currentHz)))", "Band B\(bandIdx + 1) · \(formatHz(Float(currentHz)))", isEnglish: isEnglish))
                                 .font(.system(size: 14.5, weight: .bold, design: .rounded))
                                 .foregroundStyle(primaryInk)
                             Text(currentType.desc)
@@ -570,14 +875,14 @@ public struct AudioEffectWorkbenchView: View {
                         }
                         Spacer()
                         HStack(spacing: 6) {
-                            stepNudgeButton("-0.1") {
+                            stepNudgeButton("-0.1", accent: accent) {
                                 nudgeBandGain(config: config, bandIndex: bandIdx, deltaMb: -10)
                             }
                             Text(String(format: "%+.1f dB", currentGainDb))
                                 .font(.system(size: 13, weight: .bold, design: .monospaced))
-                                .foregroundStyle(roles.controlAccent)
+                                .foregroundStyle(accent)
                                 .frame(minWidth: 64)
-                            stepNudgeButton("+0.1") {
+                            stepNudgeButton("+0.1", accent: accent) {
                                 nudgeBandGain(config: config, bandIndex: bandIdx, deltaMb: 10)
                             }
                         }
@@ -598,10 +903,10 @@ public struct AudioEffectWorkbenchView: View {
                                 } label: {
                                     Text("\(fType.shortTag) · \(fType.label.components(separatedBy: " ").first ?? fType.shortTag)")
                                         .font(.system(size: 11.5, weight: .semibold))
-                                        .foregroundStyle(selected ? roles.onPrimary : primaryInk)
+                                        .foregroundStyle(selected ? Color.white : primaryInk)
                                         .padding(.horizontal, 10)
                                         .padding(.vertical, 6)
-                                        .background(Capsule().fill(selected ? roles.controlAccent : primaryInk.opacity(0.08)))
+                                        .background(Capsule().fill(selected ? accent : controlFill))
                                 }
                                 .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.94))
                             }
@@ -611,13 +916,13 @@ public struct AudioEffectWorkbenchView: View {
                     // 中心频率对数滑块 (20Hz .. 20kHz)
                     VStack(spacing: 3) {
                         HStack {
-                            Text("中心频率")
+                            Text(breezeText("中心频率", "Center Frequency", isEnglish: isEnglish))
                                 .font(.system(size: 12.5, weight: .medium))
                                 .foregroundStyle(secondaryInk)
                             Spacer()
                             Text(formatHz(Float(currentHz)))
                                 .font(.system(size: 12.5, weight: .bold, design: .monospaced))
-                                .foregroundStyle(roles.controlAccent)
+                                .foregroundStyle(accent)
                         }
                         let logMin = log10(20.0)
                         let logMax = log10(20_000.0)
@@ -635,19 +940,19 @@ public struct AudioEffectWorkbenchView: View {
                             ),
                             in: logMin ... logMax
                         )
-                        .tint(roles.sliderActiveTrack)
+                        .tint(accent)
                     }
 
                     // 品质因数 Q 值滑块 (0.30 .. 8.00)
                     VStack(spacing: 3) {
                         HStack {
-                            Text("品质因数 (Q)")
+                            Text(breezeText("品质因数 (Q)", "Q Factor", isEnglish: isEnglish))
                                 .font(.system(size: 12.5, weight: .medium))
                                 .foregroundStyle(secondaryInk)
                             Spacer()
                             Text(String(format: "Q %.2f", currentQ))
                                 .font(.system(size: 12.5, weight: .bold, design: .monospaced))
-                                .foregroundStyle(roles.controlAccent)
+                                .foregroundStyle(accent)
                         }
                         Slider(
                             value: Binding(
@@ -663,7 +968,7 @@ public struct AudioEffectWorkbenchView: View {
                             in: 0.30 ... 8.00,
                             step: 0.05
                         )
-                        .tint(roles.sliderActiveTrack)
+                        .tint(accent)
                     }
                 }
                 .padding(14)
@@ -671,37 +976,44 @@ public struct AudioEffectWorkbenchView: View {
 
                 // 5. 独立 HPF / LPF 边界滤波与前级增益 (Preamp)
                 VStack(alignment: .leading, spacing: 12) {
-                    sectionHeader("独立高通 / 低通滤波 & 前级增益", subtitle: "2nd-Order Butterworth 边界净空滤波", primaryInk: primaryInk, secondaryInk: secondaryInk)
+                    sectionHeader(
+                        breezeText("独立高通 / 低通滤波 & 前级增益", "HPF / LPF & Preamp", isEnglish: isEnglish),
+                        subtitle: breezeText("2nd-Order Butterworth 边界净空滤波", "2nd-Order Butterworth boundary headroom filter", isEnglish: isEnglish),
+                        primaryInk: primaryInk,
+                        secondaryInk: secondaryInk
+                    )
 
                     intSliderRow(
-                        "高通滤波 (HPF)",
+                        breezeText("高通滤波 (HPF)", "High-Pass (HPF)", isEnglish: isEnglish),
                         value: config.highPassCutoffHz,
                         range: 0 ... 120,
-                        unit: config.highPassCutoffHz < 20 ? "关闭" : "Hz",
-                        primaryInk: primaryInk
+                        unit: config.highPassCutoffHz < 20 ? breezeText("关闭", "Off", isEnglish: isEnglish) : "Hz",
+                        primaryInk: primaryInk,
+                        accent: accent
                     ) { hz in
                         updateCustom(config) { $0.highPassCutoffHz = hz < 20 ? 0 : hz }
                     }
 
                     intSliderRow(
-                        "低通滤波 (LPF)",
+                        breezeText("低通滤波 (LPF)", "Low-Pass (LPF)", isEnglish: isEnglish),
                         value: config.lowPassCutoffHz,
                         range: 8_000 ... 20_000,
-                        unit: config.lowPassCutoffHz >= 20_000 ? "直通" : "Hz",
-                        primaryInk: primaryInk
+                        unit: config.lowPassCutoffHz >= 20_000 ? breezeText("直通", "Bypass", isEnglish: isEnglish) : "Hz",
+                        primaryInk: primaryInk,
+                        accent: accent
                     ) { hz in
                         updateCustom(config) { $0.lowPassCutoffHz = hz }
                     }
 
                     VStack(spacing: 3) {
                         HStack {
-                            Text("前级电平 (Preamp)")
+                            Text(breezeText("前级电平 (Preamp)", "Preamp Gain", isEnglish: isEnglish))
                                 .font(.system(size: 13, weight: .medium))
                                 .foregroundStyle(primaryInk)
                             Spacer()
                             Text(String(format: "%+.1f dB", config.preampGainDb))
                                 .font(.system(size: 12.5, weight: .bold, design: .monospaced))
-                                .foregroundStyle(roles.controlAccent)
+                                .foregroundStyle(accent)
                         }
                         Slider(
                             value: Binding(
@@ -714,18 +1026,66 @@ public struct AudioEffectWorkbenchView: View {
                             in: -12.0 ... 12.0,
                             step: 0.5
                         )
-                        .tint(roles.sliderActiveTrack)
+                        .tint(accent)
                     }
                 }
                 .padding(14)
                 .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(cardFill))
             }
-            .padding(.horizontal, 18)
-            .padding(.bottom, 22)
+            .padding(.horizontal, 16)
+            .padding(.top, 4)
+            .padding(.bottom, 26)
         }
     }
 
     // MARK: - Helpers
+
+    private func categoryLabel(_ category: ViperEffectCategory) -> String {
+        switch category {
+        case .all: return breezeText(category.label, "All", isEnglish: isEnglish)
+        case .flagship: return breezeText(category.label, "Flagship", isEnglish: isEnglish)
+        case .spatial3D: return breezeText(category.label, "3D Spatial", isEnglish: isEnglish)
+        case .retroAnalog: return breezeText(category.label, "Analog", isEnglish: isEnglish)
+        case .genreVocal: return breezeText(category.label, "Vocal", isEnglish: isEnglish)
+        case .deviceCar: return breezeText(category.label, "Gear & Car", isEnglish: isEnglish)
+        }
+    }
+
+    private func categoryAccent(_ category: ViperEffectCategory) -> Color {
+        switch category {
+        case .all: return palette.brandPrimary
+        case .flagship: return palette.vipGold
+        case .spatial3D: return palette.cyanAccent
+        case .retroAnalog: return palette.amberAccent
+        case .genreVocal: return palette.violetAccent
+        case .deviceCar: return palette.mintAccent
+        }
+    }
+
+    private func presetSymbol(_ preset: EffectPreset) -> String {
+        switch preset {
+        case .viper3D, .viper3DRotate, .viperSurround, .viperPanorama51:
+            return "dot.radiowaves.left.and.right"
+        case .viperBass, .viperCarSubwoofer, .viperEdm, .eqHipHop:
+            return "hifispeaker.fill"
+        case .viperVocal, .viperGufeng, .viperAcg, .viperFolk, .viperRnb:
+            return "music.mic"
+        case .viperHiFi, .viperConcert, .viperLivehouse, .viperStudio, .eqClassical:
+            return "building.columns.fill"
+        case .viperVinyl, .viperBlackDiamond, .viperGramophone:
+            return "opticaldisc.fill"
+        case .viperTape:
+            return "recordingtape"
+        case .viperTube:
+            return "bolt.fill"
+        case .viperIem, .viperHeadphone, .viperTws:
+            return "headphones"
+        case .viperCarLuxury:
+            return "car.fill"
+        default:
+            return "waveform"
+        }
+    }
 
     private func updateCustom(_ base: AudioEffectConfig, mutate: (inout AudioEffectConfig) -> Void) {
         var next = base
@@ -778,21 +1138,6 @@ public struct AudioEffectWorkbenchView: View {
         }
     }
 
-    private func metricBadge(_ label: String, _ value: String, primaryInk: Color, secondaryInk: Color, cardFill: Color) -> some View {
-        VStack(spacing: 2) {
-            Text(label)
-                .font(.system(size: 10, weight: .medium))
-                .foregroundStyle(secondaryInk)
-            Text(value)
-                .font(.system(size: 11.5, weight: .bold, design: .rounded))
-                .foregroundStyle(primaryInk)
-                .lineLimit(1)
-        }
-        .frame(maxWidth: .infinity)
-        .padding(.vertical, 7)
-        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(cardFill))
-    }
-
     private func sectionHeader(_ title: String, subtitle: String, primaryInk: Color, secondaryInk: Color) -> some View {
         VStack(alignment: .leading, spacing: 2) {
             Text(title)
@@ -804,7 +1149,7 @@ public struct AudioEffectWorkbenchView: View {
         }
     }
 
-    private func permilleSlider(_ title: String, value: Int, primaryInk: Color, onChange: @escaping (Int) -> Void) -> some View {
+    private func permilleSlider(_ title: String, value: Int, primaryInk: Color, accent: Color, onChange: @escaping (Int) -> Void) -> some View {
         VStack(spacing: 3) {
             HStack {
                 Text(title)
@@ -813,7 +1158,7 @@ public struct AudioEffectWorkbenchView: View {
                 Spacer()
                 Text("\(min(max(value, 0), 1000) / 10)%")
                     .font(.system(size: 12.5, weight: .bold, design: .monospaced))
-                    .foregroundStyle(roles.controlAccent)
+                    .foregroundStyle(accent)
             }
             Slider(
                 value: Binding(
@@ -823,7 +1168,7 @@ public struct AudioEffectWorkbenchView: View {
                 in: 0 ... 1000,
                 step: 10
             )
-            .tint(roles.sliderActiveTrack)
+            .tint(accent)
         }
     }
 
@@ -833,6 +1178,7 @@ public struct AudioEffectWorkbenchView: View {
         range: ClosedRange<Int>,
         unit: String,
         primaryInk: Color,
+        accent: Color,
         onChange: @escaping (Int) -> Void
     ) -> some View {
         VStack(spacing: 3) {
@@ -841,9 +1187,9 @@ public struct AudioEffectWorkbenchView: View {
                     .font(.system(size: 13, weight: .medium))
                     .foregroundStyle(primaryInk)
                 Spacer()
-                Text((unit == "关闭" || unit == "直通") ? unit : "\(value) \(unit)")
+                Text((unit == "关闭" || unit == "直通" || unit == "Off" || unit == "Bypass") ? unit : "\(value) \(unit)")
                     .font(.system(size: 12.5, weight: .bold, design: .monospaced))
-                    .foregroundStyle(roles.controlAccent)
+                    .foregroundStyle(accent)
             }
             Slider(
                 value: Binding(
@@ -852,7 +1198,7 @@ public struct AudioEffectWorkbenchView: View {
                 ),
                 in: Double(range.lowerBound) ... Double(range.upperBound)
             )
-            .tint(roles.sliderActiveTrack)
+            .tint(accent)
         }
     }
 
@@ -862,6 +1208,7 @@ public struct AudioEffectWorkbenchView: View {
         isOn: Bool,
         primaryInk: Color,
         secondaryInk: Color,
+        accent: Color,
         onChange: @escaping (Bool) -> Void
     ) -> some View {
         HStack {
@@ -882,26 +1229,28 @@ public struct AudioEffectWorkbenchView: View {
                 }
             ))
             .labelsHidden()
-            .tint(roles.toggleOnTrack)
+            .tint(accent)
         }
     }
 
-    private func stepNudgeButton(_ title: String, action: @escaping () -> Void) -> some View {
+    private func stepNudgeButton(_ title: String, accent: Color, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Text(title)
                 .font(.system(size: 11.5, weight: .bold, design: .monospaced))
-                .foregroundStyle(roles.controlAccent)
+                .foregroundStyle(accent)
                 .padding(.horizontal, 8)
                 .padding(.vertical, 5)
-                .background(Capsule().fill(roles.controlAccent.opacity(0.15)))
+                .background(Capsule().fill(accent.opacity(isDark ? 0.18 : 0.12)))
         }
         .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.92))
     }
 
     private func formatBalance(_ balance: Float) -> String {
-        if abs(balance) < 0.03 { return "居中 (0)" }
+        if abs(balance) < 0.03 { return breezeText("居中 (0)", "Center (0)", isEnglish: isEnglish) }
         let pct = Int((abs(balance) * 100).rounded())
-        return balance < 0 ? "偏左 L\(pct)%" : "偏右 R\(pct)%"
+        return balance < 0
+            ? breezeText("偏左 L\(pct)%", "Left L\(pct)%", isEnglish: isEnglish)
+            : breezeText("偏右 R\(pct)%", "Right R\(pct)%", isEnglish: isEnglish)
     }
 
     private func formatHz(_ hz: Float) -> String {
@@ -910,6 +1259,123 @@ public struct AudioEffectWorkbenchView: View {
             return abs(k - k.rounded()) < 0.05 ? String(format: "%.0fkHz", k) : String(format: "%.1fkHz", k)
         }
         return String(format: "%.0fHz", hz)
+    }
+}
+
+// MARK: - CompactAcousticSummaryStrip (1:1 Android AudioEffectDialog.kt L309–350)
+
+/// 轻量级四维声学进度条总览浮卡：低频 (Coral) / 声场 (Cyan) / 人声 (Primary) / 谐波 (Gold)。
+private struct CompactAcousticSummaryStrip: View {
+    let config: AudioEffectConfig
+    let primaryInk: Color
+    let secondaryInk: Color
+    let cardFill: Color
+    let isDark: Bool
+    let isEnglish: Bool
+
+    var body: some View {
+        let isEffective = config.isEnabled && !config.isAbBypassActive && config.currentPreset != .off
+        let bassPct = isEffective ? min(max(config.bassBoostStrength / 10, 0), 100) : 0
+        let stagePct = isEffective ? min(max(config.virtualizerStrength / 10, 0), 100) : 0
+        let vocalPct = isEffective ? min(max(config.vocalClarityStrength / 10, 0), 100) : 0
+        let warmthPct = isEffective ? min(max(config.analogWarmthStrength / 10, 0), 100) : 0
+
+        HStack(spacing: 12) {
+            AcousticMetricMiniBar(
+                label: breezeText("低频", "Bass", isEnglish: isEnglish),
+                percent: bassPct,
+                color: Color(rgbHex: 0xFF5C77),
+                primaryInk: primaryInk,
+                secondaryInk: secondaryInk
+            )
+            AcousticMetricMiniBar(
+                label: breezeText("声场", "Stage", isEnglish: isEnglish),
+                percent: stagePct,
+                color: Color(rgbHex: 0x00C4A7),
+                primaryInk: primaryInk,
+                secondaryInk: secondaryInk
+            )
+            AcousticMetricMiniBar(
+                label: breezeText("人声", "Vocal", isEnglish: isEnglish),
+                percent: vocalPct,
+                color: Color(rgbHex: 0x2B8CFF),
+                primaryInk: primaryInk,
+                secondaryInk: secondaryInk
+            )
+            AcousticMetricMiniBar(
+                label: breezeText("谐波", "Warmth", isEnglish: isEnglish),
+                percent: warmthPct,
+                color: Color(rgbHex: 0xF5A623),
+                primaryInk: primaryInk,
+                secondaryInk: secondaryInk
+            )
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .background(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .fill(cardFill)
+        )
+        .shadow(
+            color: isDark ? .clear : Color(rgbHex: 0x0F172A, alpha: 0.045),
+            radius: 10,
+            x: 0,
+            y: 3
+        )
+    }
+}
+
+private struct AcousticMetricMiniBar: View {
+    @Environment(\.accessibilityReduceMotion) private var reducedMotion
+
+    let label: String
+    let percent: Int
+    let color: Color
+    let primaryInk: Color
+    let secondaryInk: Color
+
+    var body: some View {
+        let clampedPct = min(max(percent, 0), 100)
+        let fraction = CGFloat(clampedPct) / 100.0
+
+        VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: 2) {
+                Text(label)
+                    .font(.system(size: 10.5, weight: .medium))
+                    .foregroundStyle(secondaryInk)
+                    .lineLimit(1)
+                Spacer(minLength: 2)
+                Text("\(clampedPct)%")
+                    .font(.system(size: 10.5, weight: .bold).monospacedDigit())
+                    .foregroundStyle(color)
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: true)
+            }
+
+            GeometryReader { geo in
+                let w = max(geo.size.width, 0)
+                let fillW = min(max(w * fraction, 0), w)
+                ZStack(alignment: .leading) {
+                    Capsule(style: .continuous)
+                        .fill(primaryInk.opacity(0.10))
+                        .frame(height: 4)
+                    if fillW > 0.5 {
+                        Capsule(style: .continuous)
+                            .fill(
+                                LinearGradient(
+                                    colors: [color.opacity(0.85), color],
+                                    startPoint: .leading,
+                                    endPoint: .trailing
+                                )
+                            )
+                            .frame(width: fillW, height: 4)
+                    }
+                }
+            }
+            .frame(height: 4)
+            .animation(BreezeMotion.resolved(BreezeMotion.expressiveMicro, reducedMotion: reducedMotion), value: clampedPct)
+        }
+        .frame(maxWidth: .infinity)
     }
 }
 
@@ -1198,18 +1664,36 @@ public struct FocusPodSheet: View {
     public let roles: CoverColorRoles
 
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.breezeIsEnglishUI) private var isEnglish
+    @Environment(\.accessibilityReduceMotion) private var reducedMotion
+
+    @Namespace private var focusTabNamespace
     @State private var selectedTab: FocusTab = .pomodoro
 
-    private enum FocusTab: String, CaseIterable {
+    private enum FocusTab: String, CaseIterable, Hashable, Sendable {
         case pomodoro = "番茄钟专注舱"
         case ambient = "4路心流白噪音"
+
+        var icon: String {
+            switch self {
+            case .pomodoro: return "timer"
+            case .ambient: return "cloud.rain.fill"
+            }
+        }
+
+        func title(isEnglish: Bool) -> String {
+            switch self {
+            case .pomodoro: return breezeText("番茄钟专注舱", "Pomodoro Focus", isEnglish: isEnglish)
+            case .ambient: return breezeText("4路心流白噪音", "Ambient Mixer", isEnglish: isEnglish)
+            }
+        }
     }
 
-    private let quickScenes: [(key: String, title: String, icon: String, desc: String)] = [
-        ("rain_study", "雨夜自习", "cloud.rain.fill", "细雨 55% + 黑胶 20%"),
-        ("retro_vinyl", "复古黑胶", "opticaldisc.fill", "黑胶 50% + 篝火 15%"),
-        ("camp_night", "林间夜营", "flame.fill", "篝火 60% + 细雨 20%"),
-        ("deep_ocean", "深海静谧", "water.waves", "潮汐 65% + 细雨 15%")
+    private let quickScenes: [(key: String, title: String, enTitle: String, icon: String, desc: String, enDesc: String)] = [
+        ("rain_study", "雨夜自习", "Rain Study", "cloud.rain.fill", "细雨 55% + 黑胶 20%", "Rain 55% + Vinyl 20%"),
+        ("retro_vinyl", "复古黑胶", "Retro Vinyl", "opticaldisc.fill", "黑胶 50% + 篝火 15%", "Vinyl 50% + Fire 15%"),
+        ("camp_night", "林间夜营", "Night Camp", "flame.fill", "篝火 60% + 细雨 20%", "Fire 60% + Rain 20%"),
+        ("deep_ocean", "深海静谧", "Deep Ocean", "water.waves", "潮汐 65% + 细雨 15%", "Ocean 65% + Rain 15%")
     ]
 
     public init(bindings: PlayerStageBindings, roles: CoverColorRoles) {
@@ -1224,22 +1708,20 @@ public struct FocusPodSheet: View {
         let cardFill = primaryInk.opacity(roles.isDark ? 0.08 : 0.05)
 
         BreezePlayerSheetScaffold(
-            title: "心流白噪音 & 专注舱",
+            title: breezeText("心流白噪音 & 专注舱", "Focus Pod & Ambient", isEnglish: isEnglish),
             subtitle: state.focusPodState.isRunning
-                ? "专注进行中 · 剩余 \(state.focusPodState.formattedRemaining)"
-                : (state.ambientMixerState.masterEnabled ? "白噪音合成运行中" : "零分配 C++17 程序化自然白噪音"),
+                ? breezeText("专注进行中 · 剩余 \(state.focusPodState.formattedRemaining)", "Focus Active · \(state.focusPodState.formattedRemaining) left", isEnglish: isEnglish)
+                : (state.ambientMixerState.masterEnabled
+                    ? breezeText("白噪音合成运行中", "Ambient Synth Running", isEnglish: isEnglish)
+                    : breezeText("零分配 C++17 程序化自然白噪音", "Zero-Allocation C++17 Procedural Ambient", isEnglish: isEnglish)),
             roles: roles,
             onDismiss: { dismiss() }
         ) {
             VStack(spacing: 0) {
-                Picker("专注舱模块", selection: $selectedTab) {
-                    ForEach(FocusTab.allCases, id: \.self) { tab in
-                        Text(tab.rawValue).tag(tab)
-                    }
-                }
-                .pickerStyle(.segmented)
-                .padding(.horizontal, 18)
-                .padding(.vertical, 10)
+                focusTabBar(secondaryInk: secondaryInk, cardFill: cardFill)
+                    .padding(.horizontal, 18)
+                    .padding(.top, 4)
+                    .padding(.bottom, 10)
 
                 if selectedTab == .pomodoro {
                     pomodoroTab(pod: state.focusPodState, primaryInk: primaryInk, secondaryInk: secondaryInk, cardFill: cardFill)
@@ -1248,6 +1730,55 @@ public struct FocusPodSheet: View {
                 }
             }
         }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("breeze.player.focusPod.sheet")
+    }
+
+    private func focusTabBar(secondaryInk: Color, cardFill: Color) -> some View {
+        let motion = BreezeMotion.resolved(BreezeMotion.expressiveMicro, reducedMotion: reducedMotion)
+
+        return HStack(spacing: 6) {
+            ForEach(FocusTab.allCases, id: \.self) { tab in
+                let isSelected = selectedTab == tab
+                Button {
+                    guard selectedTab != tab else { return }
+                    BreezeHaptics.selection()
+                    withAnimation(motion) {
+                        selectedTab = tab
+                    }
+                } label: {
+                    ZStack {
+                        if isSelected {
+                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                .fill(roles.controlAccent)
+                                .matchedGeometryEffect(id: "focusPodSlidingTabPill", in: focusTabNamespace)
+                        }
+
+                        HStack(spacing: 6) {
+                            Image(systemName: tab.icon)
+                                .font(.system(size: 13.5, weight: isSelected ? .bold : .semibold))
+                            Text(tab.title(isEnglish: isEnglish))
+                                .font(.system(size: 13, weight: isSelected ? .heavy : .semibold, design: .rounded))
+                                .lineLimit(1)
+                        }
+                        .foregroundStyle(isSelected ? roles.onPrimary : secondaryInk)
+                        .scaleEffect(isSelected && !reducedMotion ? 1.03 : 1.0)
+                        .padding(.horizontal, 8)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 38)
+                    .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                }
+                .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.96))
+                .accessibilityAddTraits(isSelected ? .isSelected : [])
+            }
+        }
+        .padding(4)
+        .background(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .fill(cardFill)
+        )
+        .animation(motion, value: selectedTab)
     }
 
     private func pomodoroTab(
@@ -1284,7 +1815,7 @@ public struct FocusPodSheet: View {
                         Text(pod.formattedRemaining)
                             .font(.system(size: 38, weight: .bold, design: .monospaced))
                             .foregroundStyle(primaryInk)
-                        Text(pod.isRunning ? "心流守护进行中" : "准备开启专注")
+                        Text(pod.isRunning ? breezeText("心流守护进行中", "Flow Session Active", isEnglish: isEnglish) : breezeText("准备开启专注", "Ready to Focus", isEnglish: isEnglish))
                             .font(.system(size: 11.5))
                             .foregroundStyle(secondaryInk)
                     }
@@ -1302,7 +1833,11 @@ public struct FocusPodSheet: View {
                 } label: {
                     HStack(spacing: 8) {
                         Image(systemName: pod.isRunning ? "stop.fill" : "play.fill")
-                        Text(pod.isRunning ? "结束本次专注" : "开启 \(pod.selectedPreset.minutes) 分钟心流专注")
+                        Text(
+                            pod.isRunning
+                                ? breezeText("结束本次专注", "End Focus Session", isEnglish: isEnglish)
+                                : breezeText("开启 \(pod.selectedPreset.minutes) 分钟心流专注", "Start \(pod.selectedPreset.minutes)m Focus", isEnglish: isEnglish)
+                        )
                     }
                     .font(.system(size: 15, weight: .bold, design: .rounded))
                     .foregroundStyle(roles.onPrimary)
@@ -1311,16 +1846,29 @@ public struct FocusPodSheet: View {
                     .background(Capsule().fill(pod.isRunning ? Color(rgbHex: 0xFF5A6E) : roles.controlAccent))
                 }
                 .buttonStyle(BreezeSoftPressButtonStyle())
+                .accessibilityIdentifier("breeze.focuspod.toggle")
 
                 // 今日专注统计卡
                 HStack(spacing: 10) {
-                    focusStatCard("今日完成专注", value: "\(pod.completedPodsToday) 次", primaryInk: primaryInk, secondaryInk: secondaryInk, cardFill: cardFill)
-                    focusStatCard("今日累计专注", value: "\(pod.totalFocusMinutesToday) 分钟", primaryInk: primaryInk, secondaryInk: secondaryInk, cardFill: cardFill)
+                    focusStatCard(
+                        breezeText("今日完成专注", "Sessions Today", isEnglish: isEnglish),
+                        value: breezeText("\(pod.completedPodsToday) 次", "\(pod.completedPodsToday)", isEnglish: isEnglish),
+                        primaryInk: primaryInk,
+                        secondaryInk: secondaryInk,
+                        cardFill: cardFill
+                    )
+                    focusStatCard(
+                        breezeText("今日累计专注", "Focus Time Today", isEnglish: isEnglish),
+                        value: breezeText("\(pod.totalFocusMinutesToday) 分钟", "\(pod.totalFocusMinutesToday)m", isEnglish: isEnglish),
+                        primaryInk: primaryInk,
+                        secondaryInk: secondaryInk,
+                        cardFill: cardFill
+                    )
                 }
 
-                // 4 套预设番茄钟场景
+                // 4 套预设番茄钟场景（无边框着色选中）
                 VStack(alignment: .leading, spacing: 8) {
-                    Text("选择专注场景")
+                    Text(breezeText("选择专注场景", "Focus Presets", isEnglish: isEnglish))
                         .font(.system(size: 13, weight: .semibold))
                         .foregroundStyle(secondaryInk)
 
@@ -1333,10 +1881,18 @@ public struct FocusPodSheet: View {
                                 bindings.actions.onSelectFocusPreset(preset)
                             } label: {
                                 VStack(alignment: .leading, spacing: 4) {
-                                    Text(preset.title)
-                                        .font(.system(size: 13.5, weight: .bold, design: .rounded))
-                                        .foregroundStyle(selected ? roles.controlAccent : primaryInk)
-                                        .lineLimit(1)
+                                    HStack(spacing: 4) {
+                                        Text(preset.title)
+                                            .font(.system(size: 13.5, weight: .bold, design: .rounded))
+                                            .foregroundStyle(selected ? roles.controlAccent : primaryInk)
+                                            .lineLimit(1)
+                                        Spacer(minLength: 2)
+                                        if selected {
+                                            Image(systemName: "checkmark.circle.fill")
+                                                .font(.system(size: 13))
+                                                .foregroundStyle(roles.controlAccent)
+                                        }
+                                    }
                                     Text(preset.subtitle)
                                         .font(.system(size: 11.5))
                                         .foregroundStyle(secondaryInk)
@@ -1346,11 +1902,7 @@ public struct FocusPodSheet: View {
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 .background(
                                     RoundedRectangle(cornerRadius: 15, style: .continuous)
-                                        .fill(selected ? roles.controlAccent.opacity(0.16) : cardFill)
-                                )
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 15, style: .continuous)
-                                        .strokeBorder(selected ? roles.controlAccent : Color.clear, lineWidth: 1.1)
+                                        .fill(selected ? roles.controlAccent.opacity(roles.isDark ? 0.22 : 0.14) : cardFill)
                                 )
                             }
                             .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.96))
@@ -1478,7 +2030,7 @@ public struct FocusPodSheet: View {
 
                 // 2. 4 快捷氛围场景
                 VStack(alignment: .leading, spacing: 9) {
-                    Text("一键氛围配方")
+                    Text(breezeText("一键氛围配方", "Quick Ambient Recipes", isEnglish: isEnglish))
                         .font(.system(size: 13, weight: .semibold))
                         .foregroundStyle(secondaryInk)
 
@@ -1496,10 +2048,10 @@ public struct FocusPodSheet: View {
                                         .frame(width: 32, height: 32)
                                         .background(Circle().fill(roles.controlAccent.opacity(0.15)))
                                     VStack(alignment: .leading, spacing: 2) {
-                                        Text(scene.title)
+                                        Text(breezeText(scene.title, scene.enTitle, isEnglish: isEnglish))
                                             .font(.system(size: 13.5, weight: .bold, design: .rounded))
                                             .foregroundStyle(primaryInk)
-                                        Text(scene.desc)
+                                        Text(breezeText(scene.desc, scene.enDesc, isEnglish: isEnglish))
                                             .font(.system(size: 10.5))
                                             .foregroundStyle(secondaryInk)
                                             .lineLimit(1)

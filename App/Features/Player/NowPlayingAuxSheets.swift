@@ -18,6 +18,8 @@ internal struct BreezePlayerSheetScaffold<HeaderTrailing: View, Content: View>: 
     let headerTrailing: () -> HeaderTrailing
     let content: () -> Content
 
+    @Environment(\.breezeIsEnglishUI) private var isEnglish
+
     init(
         title: String,
         subtitle: String? = nil,
@@ -50,7 +52,7 @@ internal struct BreezePlayerSheetScaffold<HeaderTrailing: View, Content: View>: 
                     .padding(.top, 10)
                     .padding(.bottom, 10)
 
-                // 标题栏
+                // 标题栏（无底部分隔线，纯留白呼吸分离）
                 HStack(spacing: 10) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(title)
@@ -80,20 +82,19 @@ internal struct BreezePlayerSheetScaffold<HeaderTrailing: View, Content: View>: 
                             .background(Circle().fill(primaryInk.opacity(roles.isDark ? 0.12 : 0.08)))
                     }
                     .buttonStyle(BreezeSoftPressButtonStyle())
-                    .accessibilityLabel("关闭\(title)")
+                    .accessibilityLabel(breezeText("关闭\(title)", "Close \(title)", isEnglish: isEnglish))
+                    .accessibilityIdentifier("breeze.player.sheet.close")
                 }
                 .padding(.horizontal, 20)
-                .padding(.bottom, 12)
-
-                Rectangle()
-                    .fill(primaryInk.opacity(roles.isDark ? 0.08 : 0.07))
-                    .frame(height: 0.7)
+                .padding(.bottom, 10)
 
                 content()
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
         .preferredColorScheme(roles.isDark ? .dark : .light)
+        .environment(\.breezeThemePalette, BreezeColorPalette.resolved(isDark: roles.isDark))
+        .environment(\.breezeIsDarkTheme, roles.isDark)
     }
 }
 
@@ -105,12 +106,13 @@ public struct PlayQueueSheet: View {
     public let roles: CoverColorRoles
 
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.breezeIsEnglishUI) private var isEnglish
     @State private var selectedTab: QueueTab = .current
     @State private var isEditingOrder: Bool = false
     @State private var showClearConfirm: Bool = false
     @State private var locateTrigger: Int = 0
 
-    private enum QueueTab: String, CaseIterable {
+    private enum QueueTab: String, CaseIterable, Hashable, Sendable {
         case current = "当前队列"
         case recent = "最近队列"
     }
@@ -127,30 +129,59 @@ public struct PlayQueueSheet: View {
         let cardFill = primaryInk.opacity(roles.isDark ? 0.07 : 0.05)
 
         BreezePlayerSheetScaffold(
-            title: "播放队列",
-            subtitle: "共 \(state.queue.count) 首曲目 · \(state.playMode.label)",
+            title: breezeText("播放队列", "Play Queue", isEnglish: isEnglish),
+            subtitle: breezeText(
+                "共 \(state.queue.count) 首曲目 · \(state.playMode.label)",
+                "\(state.queue.count) tracks · \(playModeLabel(state.playMode))",
+                isEnglish: isEnglish
+            ),
             roles: roles,
-            onDismiss: { dismiss() },
-            headerTrailing: {
+            onDismiss: { dismiss() }
+        ) {
+            VStack(spacing: 0) {
                 if !state.recentQueues.isEmpty {
-                    Picker("", selection: $selectedTab) {
-                        ForEach(QueueTab.allCases, id: \.self) { tab in
-                            Text(tab.rawValue).tag(tab)
+                    BreezeSlidingCategoryTabs(
+                        tabs: [
+                            BreezeSlidingCategoryTabItem(
+                                key: QueueTab.current,
+                                label: breezeText("当前队列", "Current Queue", isEnglish: isEnglish),
+                                badgeText: "\(state.queue.count)",
+                                accentColor: roles.controlAccent
+                            ),
+                            BreezeSlidingCategoryTabItem(
+                                key: QueueTab.recent,
+                                label: breezeText("最近队列", "Recent Queues", isEnglish: isEnglish),
+                                badgeText: "\(state.recentQueues.count)",
+                                accentColor: roles.controlAccent
+                            )
+                        ],
+                        selectedKey: selectedTab,
+                        itemSpacing: 22,
+                        fontSize: 14.5,
+                        indicatorWidth: 22,
+                        scrollable: false
+                    ) { tab in
+                        BreezeHaptics.selection()
+                        withAnimation(BreezeMotion.expressiveMicro) {
+                            selectedTab = tab
+                            if tab != .current {
+                                isEditingOrder = false
+                            }
                         }
                     }
-                    .pickerStyle(.segmented)
-                    .frame(width: 152)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 20)
+                    .padding(.top, 2)
+                    .padding(.bottom, 6)
                 }
-            }
-        ) {
-            if selectedTab == .current {
-                VStack(spacing: 0) {
+
+                if selectedTab == .current {
                     // 重做队列顶栏：播放模式 + Climax 30s 高潮速刷 + 一键定位 + 排序 + 清空
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 8) {
                             queueActionPill(
                                 icon: playModeSymbol(state.playMode),
-                                label: state.playMode.label,
+                                label: playModeLabel(state.playMode),
                                 isActive: false,
                                 primaryInk: primaryInk,
                                 cardFill: cardFill
@@ -161,7 +192,9 @@ public struct PlayQueueSheet: View {
 
                             queueActionPill(
                                 icon: "flame.fill",
-                                label: state.climaxModeEnabled ? "高潮30s · 开" : "高潮30s",
+                                label: state.climaxModeEnabled
+                                    ? breezeText("高潮30s · 开", "Climax 30s · On", isEnglish: isEnglish)
+                                    : breezeText("高潮30s", "Climax 30s", isEnglish: isEnglish),
                                 isActive: state.climaxModeEnabled,
                                 primaryInk: primaryInk,
                                 cardFill: cardFill
@@ -173,7 +206,7 @@ public struct PlayQueueSheet: View {
                             if !state.queue.isEmpty {
                                 queueActionPill(
                                     icon: "scope",
-                                    label: "定位当前",
+                                    label: breezeText("定位当前", "Locate", isEnglish: isEnglish),
                                     isActive: false,
                                     primaryInk: primaryInk,
                                     cardFill: cardFill
@@ -184,7 +217,9 @@ public struct PlayQueueSheet: View {
 
                                 queueActionPill(
                                     icon: isEditingOrder ? "checkmark.circle.fill" : "arrow.up.arrow.down",
-                                    label: isEditingOrder ? "完成排序" : "拖拽排序",
+                                    label: isEditingOrder
+                                        ? breezeText("完成排序", "Done", isEnglish: isEnglish)
+                                        : breezeText("拖拽排序", "Reorder", isEnglish: isEnglish),
                                     isActive: isEditingOrder,
                                     primaryInk: primaryInk,
                                     cardFill: cardFill
@@ -197,7 +232,7 @@ public struct PlayQueueSheet: View {
 
                                 queueActionPill(
                                     icon: "trash",
-                                    label: "清空",
+                                    label: breezeText("清空", "Clear", isEnglish: isEnglish),
                                     isActive: false,
                                     primaryInk: Color(rgbHex: 0xFF5A6E),
                                     cardFill: Color(rgbHex: 0xFF5A6E).opacity(roles.isDark ? 0.14 : 0.10)
@@ -208,7 +243,7 @@ public struct PlayQueueSheet: View {
                             }
                         }
                         .padding(.horizontal, 18)
-                        .padding(.vertical, 10)
+                        .padding(.vertical, 8)
                     }
 
                     if state.queue.isEmpty {
@@ -216,84 +251,34 @@ public struct PlayQueueSheet: View {
                             Image(systemName: "music.note.list")
                                 .font(.system(size: 34, weight: .light))
                                 .foregroundStyle(secondaryInk.opacity(0.65))
-                            Text("播放队列为空")
+                            Text(breezeText("播放队列为空", "Queue is Empty", isEnglish: isEnglish))
                                 .font(.system(size: 15, weight: .semibold, design: .rounded))
                                 .foregroundStyle(primaryInk)
-                            Text("去发现页或曲库挑几首好歌加入播放吧")
+                            Text(breezeText("去发现页或曲库挑几首好歌加入播放吧", "Pick some tracks from Discover or Library to start playing", isEnglish: isEnglish))
                                 .font(.system(size: 12.5))
                                 .foregroundStyle(secondaryInk)
+                                .multilineTextAlignment(.center)
+                                .padding(.horizontal, 28)
                         }
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    } else {
+                    } else if isEditingOrder {
+                        // 仅拖拽排序模式挂载系统 List + .onMove，零系统分隔线
                         ScrollViewReader { proxy in
                             List {
                                 ForEach(Array(state.queue.enumerated()), id: \.element.id) { idx, song in
                                     let isCurrent = song.id == state.currentSong?.id || idx == state.currentIndex
-                                    HStack(spacing: 12) {
-                                        if isCurrent {
-                                            Image(systemName: state.isPlaying ? "waveform" : "play.fill")
-                                                .font(.system(size: 12.5, weight: .bold))
-                                                .foregroundStyle(roles.controlAccent)
-                                                .frame(width: 22)
-                                        } else {
-                                            Text("\(idx + 1)")
-                                                .font(.system(size: 12, weight: .medium, design: .monospaced))
-                                                .foregroundStyle(secondaryInk)
-                                                .frame(width: 22)
-                                        }
-
-                                        VStack(alignment: .leading, spacing: 2.5) {
-                                            HStack(spacing: 6) {
-                                                Text(song.title)
-                                                    .font(.system(size: 14.5, weight: isCurrent ? .bold : .medium, design: .rounded))
-                                                    .foregroundStyle(isCurrent ? roles.controlAccent : primaryInk)
-                                                    .lineLimit(1)
-
-                                                if song.isHiRes || song.isLossless {
-                                                    Text(song.isHiRes ? "Hi-Res" : "SQ")
-                                                        .font(.system(size: 9, weight: .bold, design: .rounded))
-                                                        .foregroundStyle(roles.controlAccent)
-                                                        .padding(.horizontal, 4.5)
-                                                        .padding(.vertical, 1.5)
-                                                        .background(Capsule().fill(roles.controlAccent.opacity(0.16)))
-                                                }
-                                            }
-
-                                            Text(song.artist.isEmpty ? "未知歌手" : song.artist)
-                                                .font(.system(size: 12))
-                                                .foregroundStyle(secondaryInk)
-                                                .lineLimit(1)
-                                        }
-
-                                        Spacer(minLength: 6)
-
-                                        if !isEditingOrder {
-                                            Button {
-                                                BreezeHaptics.lightImpact(intensity: 0.6)
-                                                bindings.actions.onRemoveFromQueue(song)
-                                            } label: {
-                                                Image(systemName: "xmark")
-                                                    .font(.system(size: 11.5, weight: .semibold))
-                                                    .foregroundStyle(secondaryInk)
-                                                    .frame(width: 28, height: 28)
-                                            }
-                                            .buttonStyle(.plain)
-                                            .accessibilityLabel("从队列移除 \(song.title)")
-                                        }
-                                    }
-                                    .padding(.vertical, 4)
-                                    .contentShape(Rectangle())
-                                    .onTapGesture {
-                                        guard !isEditingOrder else { return }
-                                        BreezeHaptics.selection()
-                                        bindings.actions.onPlayQueueSong(song)
-                                    }
-                                    .listRowBackground(
-                                        isCurrent
-                                            ? roles.controlAccent.opacity(roles.isDark ? 0.13 : 0.09)
-                                            : Color.clear
+                                    queueTrackRow(
+                                        index: idx,
+                                        song: song,
+                                        isCurrent: isCurrent,
+                                        isPlaying: state.isPlaying,
+                                        showRemoveButton: false,
+                                        primaryInk: primaryInk,
+                                        secondaryInk: secondaryInk
                                     )
-                                    .listRowSeparatorTint(primaryInk.opacity(0.08))
+                                    .listRowInsets(EdgeInsets(top: 3, leading: 14, bottom: 3, trailing: 14))
+                                    .listRowBackground(Color.clear)
+                                    .listRowSeparator(.hidden)
                                     .id(song.id)
                                 }
                                 .onMove { source, destination in
@@ -307,7 +292,48 @@ public struct PlayQueueSheet: View {
                             }
                             .listStyle(.plain)
                             .scrollContentBackground(.hidden)
-                            .environment(\.editMode, .constant(isEditingOrder ? .active : .inactive))
+                            .environment(\.editMode, .constant(.active))
+                            .onAppear {
+                                if let curId = state.currentSong?.id {
+                                    proxy.scrollTo(curId, anchor: .center)
+                                }
+                            }
+                            .onChange(of: locateTrigger) { _, _ in
+                                if let curId = state.currentSong?.id {
+                                    withAnimation(BreezeMotion.lyricSmoothScroll) {
+                                        proxy.scrollTo(curId, anchor: .center)
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        // 常规浏览模式：无边框 ScrollView + LazyVStack，彻底消除系统 List 分隔线与高亮铬皮
+                        ScrollViewReader { proxy in
+                            ScrollView(.vertical, showsIndicators: false) {
+                                LazyVStack(spacing: 4) {
+                                    ForEach(Array(state.queue.enumerated()), id: \.element.id) { idx, song in
+                                        let isCurrent = song.id == state.currentSong?.id || idx == state.currentIndex
+                                        queueTrackRow(
+                                            index: idx,
+                                            song: song,
+                                            isCurrent: isCurrent,
+                                            isPlaying: state.isPlaying,
+                                            showRemoveButton: true,
+                                            primaryInk: primaryInk,
+                                            secondaryInk: secondaryInk
+                                        )
+                                        .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                                        .onTapGesture {
+                                            BreezeHaptics.selection()
+                                            bindings.actions.onPlayQueueSong(song)
+                                        }
+                                        .id(song.id)
+                                    }
+                                }
+                                .padding(.horizontal, 12)
+                                .padding(.top, 4)
+                                .padding(.bottom, 22)
+                            }
                             .onAppear {
                                 if let curId = state.currentSong?.id {
                                     proxy.scrollTo(curId, anchor: .center)
@@ -322,70 +348,155 @@ public struct PlayQueueSheet: View {
                             }
                         }
                     }
-                }
-            } else {
-                // 最近队列历史
-                ScrollView {
-                    LazyVStack(spacing: 10) {
-                        ForEach(state.recentQueues) { saved in
-                            let isActiveQueue = saved.id == state.activeQueueId
-                            HStack(spacing: 12) {
-                                VStack(alignment: .leading, spacing: 3) {
-                                    HStack(spacing: 6) {
-                                        Text(saved.title.isEmpty ? "历史队列" : saved.title)
-                                            .font(.system(size: 14.5, weight: .semibold, design: .rounded))
-                                            .foregroundStyle(isActiveQueue ? roles.controlAccent : primaryInk)
-                                            .lineLimit(1)
-                                        if isActiveQueue {
-                                            Text("当前")
-                                                .font(.system(size: 9.5, weight: .bold))
-                                                .foregroundStyle(roles.onPrimary)
-                                                .padding(.horizontal, 6)
-                                                .padding(.vertical, 2)
-                                                .background(Capsule().fill(roles.controlAccent))
+                } else {
+                    // 最近队列历史
+                    ScrollView(.vertical, showsIndicators: false) {
+                        LazyVStack(spacing: 10) {
+                            ForEach(state.recentQueues) { saved in
+                                let isActiveQueue = saved.id == state.activeQueueId
+                                HStack(spacing: 12) {
+                                    VStack(alignment: .leading, spacing: 3) {
+                                        HStack(spacing: 6) {
+                                            Text(saved.title.isEmpty ? breezeText("历史队列", "Recent Queue", isEnglish: isEnglish) : saved.title)
+                                                .font(.system(size: 14.5, weight: .semibold, design: .rounded))
+                                                .foregroundStyle(isActiveQueue ? roles.controlAccent : primaryInk)
+                                                .lineLimit(1)
+                                            if isActiveQueue {
+                                                Text(breezeText("当前", "Active", isEnglish: isEnglish))
+                                                    .font(.system(size: 9.5, weight: .bold))
+                                                    .foregroundStyle(roles.onPrimary)
+                                                    .padding(.horizontal, 6)
+                                                    .padding(.vertical, 2)
+                                                    .background(Capsule().fill(roles.controlAccent))
+                                            }
                                         }
-                                    }
-                                    Text("\(saved.songs.count) 首曲目")
-                                        .font(.system(size: 12))
-                                        .foregroundStyle(secondaryInk)
-                                }
-                                Spacer()
-                                if !isActiveQueue {
-                                    Button {
-                                        BreezeHaptics.lightImpact()
-                                        bindings.actions.onDeleteRecentQueue(saved.id)
-                                    } label: {
-                                        Image(systemName: "trash")
-                                            .font(.system(size: 13))
+                                        Text(breezeText("\(saved.songs.count) 首曲目", "\(saved.songs.count) tracks", isEnglish: isEnglish))
+                                            .font(.system(size: 12))
                                             .foregroundStyle(secondaryInk)
-                                            .frame(width: 30, height: 30)
                                     }
-                                    .buttonStyle(.plain)
+                                    Spacer()
+                                    if !isActiveQueue {
+                                        Button {
+                                            BreezeHaptics.lightImpact()
+                                            bindings.actions.onDeleteRecentQueue(saved.id)
+                                        } label: {
+                                            Image(systemName: "trash")
+                                                .font(.system(size: 13))
+                                                .foregroundStyle(secondaryInk)
+                                                .frame(width: 30, height: 30)
+                                        }
+                                        .buttonStyle(.plain)
+                                    }
                                 }
-                            }
-                            .padding(.horizontal, 14)
-                            .padding(.vertical, 12)
-                            .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(cardFill))
-                            .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-                            .onTapGesture {
-                                BreezeHaptics.selection()
-                                bindings.actions.onSwitchRecentQueue(saved.id)
-                                selectedTab = .current
+                                .padding(.horizontal, 14)
+                                .padding(.vertical, 12)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 16, style: .continuous)
+                                        .fill(isActiveQueue ? roles.controlAccent.opacity(roles.isDark ? 0.22 : 0.14) : cardFill)
+                                )
+                                .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                                .onTapGesture {
+                                    BreezeHaptics.selection()
+                                    bindings.actions.onSwitchRecentQueue(saved.id)
+                                    withAnimation(BreezeMotion.expressiveMicro) {
+                                        selectedTab = .current
+                                    }
+                                }
                             }
                         }
+                        .padding(16)
                     }
-                    .padding(16)
                 }
             }
         }
-        .confirmationDialog("确定清空当前播放队列吗？", isPresented: $showClearConfirm, titleVisibility: .visible) {
-            Button("清空全部曲目", role: .destructive) {
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("breeze.player.queue.sheet")
+        .confirmationDialog(
+            breezeText("确定清空当前播放队列吗？", "Clear current play queue?", isEnglish: isEnglish),
+            isPresented: $showClearConfirm,
+            titleVisibility: .visible
+        ) {
+            Button(breezeText("清空全部曲目", "Clear All Tracks", isEnglish: isEnglish), role: .destructive) {
                 BreezeHaptics.warning()
                 bindings.actions.onClearQueue()
                 dismiss()
             }
-            Button("取消", role: .cancel) {}
+            Button(breezeText("取消", "Cancel", isEnglish: isEnglish), role: .cancel) {}
         }
+    }
+
+    private func queueTrackRow(
+        index: Int,
+        song: Song,
+        isCurrent: Bool,
+        isPlaying: Bool,
+        showRemoveButton: Bool,
+        primaryInk: Color,
+        secondaryInk: Color
+    ) -> some View {
+        HStack(spacing: 12) {
+            if isCurrent {
+                Image(systemName: isPlaying ? "waveform" : "play.fill")
+                    .font(.system(size: 12.5, weight: .bold))
+                    .foregroundStyle(roles.controlAccent)
+                    .frame(width: 22)
+            } else {
+                Text("\(index + 1)")
+                    .font(.system(size: 12, weight: .medium, design: .monospaced))
+                    .foregroundStyle(secondaryInk)
+                    .frame(width: 22)
+            }
+
+            VStack(alignment: .leading, spacing: 2.5) {
+                HStack(spacing: 6) {
+                    Text(song.title)
+                        .font(.system(size: 14.5, weight: isCurrent ? .bold : .medium, design: .rounded))
+                        .foregroundStyle(isCurrent ? roles.controlAccent : primaryInk)
+                        .lineLimit(1)
+
+                    if song.isHiRes {
+                        BreezeMicroQualityBadge(
+                            text: "Hi-Res",
+                            color: Color(rgbHex: 0xE5A93B),
+                            isDark: roles.isDark
+                        )
+                    } else if song.isLossless {
+                        BreezeMicroQualityBadge(
+                            text: "SQ",
+                            color: Color(rgbHex: 0x2B8CFF),
+                            isDark: roles.isDark
+                        )
+                    }
+                }
+
+                Text(song.artist.isEmpty ? breezeText("未知歌手", "Unknown Artist", isEnglish: isEnglish) : song.artist)
+                    .font(.system(size: 12))
+                    .foregroundStyle(secondaryInk)
+                    .lineLimit(1)
+            }
+
+            Spacer(minLength: 6)
+
+            if showRemoveButton {
+                Button {
+                    BreezeHaptics.lightImpact(intensity: 0.6)
+                    bindings.actions.onRemoveFromQueue(song)
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundStyle(secondaryInk)
+                        .frame(width: 28, height: 28)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(breezeText("从队列移除 \(song.title)", "Remove \(song.title)", isEnglish: isEnglish))
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+        .background(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .fill(isCurrent ? roles.controlAccent.opacity(roles.isDark ? 0.22 : 0.14) : Color.clear)
+        )
     }
 
     private func queueActionPill(
@@ -421,6 +532,14 @@ public struct PlayQueueSheet: View {
         case .shuffle: return "shuffle"
         }
     }
+
+    private func playModeLabel(_ mode: PlayMode) -> String {
+        switch mode {
+        case .repeatAll: return breezeText(mode.label, "Loop All", isEnglish: isEnglish)
+        case .repeatOne: return breezeText(mode.label, "Repeat One", isEnglish: isEnglish)
+        case .shuffle: return breezeText(mode.label, "Shuffle", isEnglish: isEnglish)
+        }
+    }
 }
 
 // MARK: - 2. PlayerMoreControlSheet
@@ -440,6 +559,7 @@ public struct PlayerMoreControlSheet: View {
     public let onOpenLyricPoster: () -> Void
 
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.breezeIsEnglishUI) private var isEnglish
 
     public init(
         song: Song,
@@ -474,7 +594,7 @@ public struct PlayerMoreControlSheet: View {
         let cardFill = primaryInk.opacity(roles.isDark ? 0.08 : 0.05)
 
         BreezePlayerSheetScaffold(
-            title: "更多播控",
+            title: breezeText("更多播控", "More Controls", isEnglish: isEnglish),
             subtitle: "\(song.title) · \(song.artist)",
             roles: roles,
             onDismiss: { dismiss() }
@@ -501,7 +621,7 @@ public struct PlayerMoreControlSheet: View {
                                 .font(.system(size: 15, weight: .bold, design: .rounded))
                                 .foregroundStyle(primaryInk)
                                 .lineLimit(1)
-                            Text(song.artist.isEmpty ? "未知歌手" : song.artist)
+                            Text(song.artist.isEmpty ? breezeText("未知歌手", "Unknown Artist", isEnglish: isEnglish) : song.artist)
                                 .font(.system(size: 12.5))
                                 .foregroundStyle(secondaryInk)
                                 .lineLimit(1)
@@ -529,7 +649,7 @@ public struct PlayerMoreControlSheet: View {
                     LazyVGrid(columns: columns, spacing: 10) {
                         moreTile(
                             icon: "gauge.with.dots.needle.67percent",
-                            title: "倍速变调",
+                            title: breezeText("倍速变调", "Speed", isEnglish: isEnglish),
                             badge: speedPitchShortBadge(state),
                             isActive: abs(state.playbackSpeed - 1.0) > 0.01 || abs(state.pitchSemitones) > 0.05,
                             primaryInk: primaryInk,
@@ -541,7 +661,7 @@ public struct PlayerMoreControlSheet: View {
 
                         moreTile(
                             icon: "moon.zzz.fill",
-                            title: "睡眠定时",
+                            title: breezeText("睡眠定时", "Sleep", isEnglish: isEnglish),
                             badge: sleepTimerShortBadge(state.sleepTimer),
                             isActive: state.sleepTimer.isActive,
                             primaryInk: primaryInk,
@@ -553,8 +673,10 @@ public struct PlayerMoreControlSheet: View {
 
                         moreTile(
                             icon: "waveform.path.ecg",
-                            title: "声学调音",
-                            badge: state.audioEffectConfig.isEnabled ? state.audioEffectConfig.currentPreset.label : "直通",
+                            title: breezeText("声学调音", "EQ & DSP", isEnglish: isEnglish),
+                            badge: state.audioEffectConfig.isEnabled
+                                ? state.audioEffectConfig.currentPreset.label
+                                : breezeText("直通", "Bypass", isEnglish: isEnglish),
                             isActive: state.audioEffectConfig.isEnabled,
                             primaryInk: primaryInk,
                             cardFill: cardFill
@@ -562,11 +684,14 @@ public struct PlayerMoreControlSheet: View {
                             dismiss()
                             onOpenAudioEffect()
                         }
+                        .accessibilityIdentifier("breeze.player.more.audioEffect")
 
                         moreTile(
                             icon: "cloud.rain.fill",
-                            title: "心流专注",
-                            badge: state.focusPodState.isRunning ? state.focusPodState.formattedRemaining : (state.ambientMixerState.masterEnabled ? "白噪音开" : nil),
+                            title: breezeText("心流专注", "Focus Pod", isEnglish: isEnglish),
+                            badge: state.focusPodState.isRunning
+                                ? state.focusPodState.formattedRemaining
+                                : (state.ambientMixerState.masterEnabled ? breezeText("白噪音开", "Ambient", isEnglish: isEnglish) : nil),
                             isActive: state.focusPodState.isRunning || state.ambientMixerState.masterEnabled,
                             primaryInk: primaryInk,
                             cardFill: cardFill
@@ -574,11 +699,16 @@ public struct PlayerMoreControlSheet: View {
                             dismiss()
                             onOpenFocusPod()
                         }
+                        .accessibilityIdentifier("breeze.player.more.focuspod")
 
                         moreTile(
                             icon: "mic.slash.fill",
-                            title: "KTV 伴奏",
-                            badge: song.hasAccompaniment ? (state.accompanyModeEnabled ? "伴奏中" : "可切换") : "暂无",
+                            title: breezeText("KTV 伴奏", "Karaoke", isEnglish: isEnglish),
+                            badge: song.hasAccompaniment
+                                ? (state.accompanyModeEnabled
+                                    ? breezeText("伴奏中", "Inst.", isEnglish: isEnglish)
+                                    : breezeText("可切换", "Ready", isEnglish: isEnglish))
+                                : breezeText("暂无", "N/A", isEnglish: isEnglish),
                             isActive: state.accompanyModeEnabled,
                             primaryInk: primaryInk,
                             cardFill: cardFill
@@ -589,20 +719,24 @@ public struct PlayerMoreControlSheet: View {
 
                         moreTile(
                             icon: "car.fill",
-                            title: "驾驶模式",
+                            title: breezeText("驾驶模式", "Drive Mode", isEnglish: isEnglish),
                             badge: state.isCarModeActive ? state.carCabinAcousticMode.shortBadge : nil,
                             isActive: state.isCarModeActive,
                             primaryInk: primaryInk,
                             cardFill: cardFill
                         ) {
                             dismiss()
-                            bindings.actions.onOpenCarDrivingMode()
+                            Task { @MainActor in
+                                try? await Task.sleep(nanoseconds: 220_000_000)
+                                bindings.actions.onOpenCarDrivingMode()
+                            }
                         }
+                        .accessibilityIdentifier("breeze.player.more.carmode")
 
                         moreTile(
                             icon: "photo.artframe",
-                            title: "歌词海报",
-                            badge: "2K导出",
+                            title: breezeText("歌词海报", "Poster", isEnglish: isEnglish),
+                            badge: breezeText("2K导出", "2K Export", isEnglish: isEnglish),
                             isActive: false,
                             primaryInk: primaryInk,
                             cardFill: cardFill
@@ -613,7 +747,7 @@ public struct PlayerMoreControlSheet: View {
 
                         moreTile(
                             icon: "photo.fill",
-                            title: "高清封面",
+                            title: breezeText("高清封面", "HD Cover", isEnglish: isEnglish),
                             badge: "1000P",
                             isActive: false,
                             primaryInk: primaryInk,
@@ -626,7 +760,7 @@ public struct PlayerMoreControlSheet: View {
 
                     // 3. 封面样式快速切换
                     VStack(alignment: .leading, spacing: 9) {
-                        Text("封面视觉样式")
+                        Text(breezeText("封面视觉样式", "Cover Style", isEnglish: isEnglish))
                             .font(.system(size: 13, weight: .semibold))
                             .foregroundStyle(secondaryInk)
                         HStack(spacing: 8) {
@@ -654,11 +788,11 @@ public struct PlayerMoreControlSheet: View {
                     // 4. 动态背景快速切换 + 封面动态取色开关
                     VStack(alignment: .leading, spacing: 9) {
                         HStack {
-                            Text("播放舞台背景")
+                            Text(breezeText("播放舞台背景", "Stage Background", isEnglish: isEnglish))
                                 .font(.system(size: 13, weight: .semibold))
                                 .foregroundStyle(secondaryInk)
                             Spacer()
-                            Toggle("封面智能取色", isOn: Binding(
+                            Toggle(breezeText("封面智能取色", "Dynamic Cover Accent", isEnglish: isEnglish), isOn: Binding(
                                 get: { state.dynamicCoverAccentEnabled },
                                 set: { enabled in
                                     BreezeHaptics.selection()
@@ -667,7 +801,7 @@ public struct PlayerMoreControlSheet: View {
                             ))
                             .labelsHidden()
                             .tint(roles.toggleOnTrack)
-                            Text("封面取色")
+                            Text(breezeText("封面取色", "Cover Tint", isEnglish: isEnglish))
                                 .font(.system(size: 11.5, weight: .medium))
                                 .foregroundStyle(secondaryInk)
                         }
@@ -696,30 +830,59 @@ public struct PlayerMoreControlSheet: View {
 
                     // 5. 曲目详情、歌单与严格合规守门的下载入口
                     VStack(spacing: 0) {
-                        moreListRow(icon: "plus.rectangle.on.folder", title: "收藏到歌单", primaryInk: primaryInk, secondaryInk: secondaryInk) {
+                        moreListRow(
+                            icon: "plus.rectangle.on.folder",
+                            title: breezeText("收藏到歌单", "Add to Playlist", isEnglish: isEnglish),
+                            primaryInk: primaryInk,
+                            secondaryInk: secondaryInk
+                        ) {
                             dismiss()
                             bindings.actions.onAddToPlaylist(song)
                         }
-                        moreListRow(icon: "person.wave.2", title: "歌手：\(song.artist.isEmpty ? "未知歌手" : song.artist)", primaryInk: primaryInk, secondaryInk: secondaryInk) {
+                        moreListRow(
+                            icon: "person.wave.2",
+                            title: breezeText(
+                                "歌手：\(song.artist.isEmpty ? "未知歌手" : song.artist)",
+                                "Artist: \(song.artist.isEmpty ? "Unknown" : song.artist)",
+                                isEnglish: isEnglish
+                            ),
+                            primaryInk: primaryInk,
+                            secondaryInk: secondaryInk
+                        ) {
                             dismiss()
                             let firstArtist = PlayerFormatting.parseArtistNames(song.artist).first
                             bindings.actions.onOpenArtist(song, firstArtist)
                         }
                         let cleanAlbum = PlayerFormatting.sanitizeAlbumName(song.album)
                         if !cleanAlbum.isEmpty {
-                            moreListRow(icon: "opticaldisc", title: "专辑：\(cleanAlbum)", primaryInk: primaryInk, secondaryInk: secondaryInk) {
+                            moreListRow(
+                                icon: "opticaldisc",
+                                title: breezeText("专辑：\(cleanAlbum)", "Album: \(cleanAlbum)", isEnglish: isEnglish),
+                                primaryInk: primaryInk,
+                                secondaryInk: secondaryInk
+                            ) {
                                 dismiss()
                                 bindings.actions.onOpenAlbum(song)
                             }
                         }
-                        moreListRow(icon: "info.circle", title: "歌曲信息与音质参数", primaryInk: primaryInk, secondaryInk: secondaryInk) {
+                        moreListRow(
+                            icon: "info.circle",
+                            title: breezeText("歌曲信息与音质参数", "Track Info & Audio Specs", isEnglish: isEnglish),
+                            primaryInk: primaryInk,
+                            secondaryInk: secondaryInk
+                        ) {
                             dismiss()
                             onOpenSongDetail()
                         }
 
                         // 合规铁律：下载入口默认关闭隐藏，仅当用户在「权限与隐私中心」手动启用后展示
                         if state.isMusicDownloadEnabled && !song.isLocalSong {
-                            moreListRow(icon: "arrow.down.circle", title: "下载此曲至本地文件", primaryInk: roles.controlAccent, secondaryInk: secondaryInk) {
+                            moreListRow(
+                                icon: "arrow.down.circle",
+                                title: breezeText("下载此曲至本地文件", "Download Track Locally", isEnglish: isEnglish),
+                                primaryInk: roles.controlAccent,
+                                secondaryInk: secondaryInk
+                            ) {
                                 dismiss()
                                 onOpenSongDownload()
                             }
@@ -731,6 +894,8 @@ public struct PlayerMoreControlSheet: View {
                 .padding(.vertical, 16)
             }
         }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("breeze.player.more.sheet")
     }
 
     private func moreTile(
@@ -821,6 +986,7 @@ public struct QualitySelectSheet: View {
     public let roles: CoverColorRoles
 
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.breezeIsEnglishUI) private var isEnglish
 
     public init(song: Song, bindings: PlayerStageBindings, roles: CoverColorRoles) {
         self.song = song
@@ -836,8 +1002,10 @@ public struct QualitySelectSheet: View {
         let qualities = song.isLocalSong ? song.effectiveQualities : AudioQuality.allCases
 
         BreezePlayerSheetScaffold(
-            title: "音质选择",
-            subtitle: song.isLocalSong ? "本地离线原始母带直通解码" : "当前生效：\(state.currentQualityLabel)",
+            title: breezeText("音质选择", "Audio Quality", isEnglish: isEnglish),
+            subtitle: song.isLocalSong
+                ? breezeText("本地离线原始母带直通解码", "Local Master Direct Decoding", isEnglish: isEnglish)
+                : breezeText("当前生效：\(state.currentQualityLabel)", "Active: \(state.currentQualityLabel)", isEnglish: isEnglish),
             roles: roles,
             onDismiss: { dismiss() }
         ) {
@@ -879,7 +1047,7 @@ public struct QualitySelectSheet: View {
                             .padding(.vertical, 13)
                             .background(
                                 RoundedRectangle(cornerRadius: 16, style: .continuous)
-                                    .fill(isSelected ? roles.controlAccent.opacity(roles.isDark ? 0.16 : 0.10) : cardFill)
+                                    .fill(isSelected ? roles.controlAccent.opacity(roles.isDark ? 0.22 : 0.14) : cardFill)
                             )
                         }
                         .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.97))
@@ -911,6 +1079,7 @@ public struct SpeedPitchSheet: View {
     public let roles: CoverColorRoles
 
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.breezeIsEnglishUI) private var isEnglish
 
     private let speedPresets: [Float] = [0.75, 0.9, 1.0, 1.25, 1.5, 2.0]
     private let pitchPresets: [Float] = [-4, -2, -1, 0, 1, 2, 4]
@@ -927,12 +1096,12 @@ public struct SpeedPitchSheet: View {
         let cardFill = primaryInk.opacity(roles.isDark ? 0.07 : 0.05)
 
         BreezePlayerSheetScaffold(
-            title: "倍速与独立变调",
-            subtitle: "64-bit Spectral 引擎 · 零失真变速变调",
+            title: breezeText("倍速与独立变调", "Speed & Pitch", isEnglish: isEnglish),
+            subtitle: breezeText("64-bit Spectral 引擎 · 零失真变速变调", "64-bit Spectral Engine · Lossless Time-Pitch", isEnglish: isEnglish),
             roles: roles,
             onDismiss: { dismiss() },
             headerTrailing: {
-                Button("重置") {
+                Button(breezeText("重置", "Reset", isEnglish: isEnglish)) {
                     BreezeHaptics.selection()
                     bindings.actions.onResetSpeedAndPitch()
                 }
@@ -945,7 +1114,7 @@ public struct SpeedPitchSheet: View {
                     // 1. 倍速模块
                     VStack(alignment: .leading, spacing: 10) {
                         HStack {
-                            Text("播放倍速")
+                            Text(breezeText("播放倍速", "Playback Speed", isEnglish: isEnglish))
                                 .font(.system(size: 15, weight: .bold, design: .rounded))
                                 .foregroundStyle(primaryInk)
                             Spacer()
@@ -1080,6 +1249,7 @@ public struct SleepTimerSheet: View {
     public let roles: CoverColorRoles
 
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.breezeIsEnglishUI) private var isEnglish
     @State private var customMinutes: Double = 30
 
     private let quickMinutes: [Int] = [15, 30, 45, 60, 90]
@@ -1096,8 +1266,10 @@ public struct SleepTimerSheet: View {
         let cardFill = primaryInk.opacity(roles.isDark ? 0.07 : 0.05)
 
         BreezePlayerSheetScaffold(
-            title: "睡眠定时",
-            subtitle: timer.isActive ? activeStatusText(timer) : "定时柔和渐弱暂停，安心伴眠",
+            title: breezeText("睡眠定时", "Sleep Timer", isEnglish: isEnglish),
+            subtitle: timer.isActive
+                ? activeStatusText(timer)
+                : breezeText("定时柔和渐弱暂停，安心伴眠", "Smooth fade-out pause for restful sleep", isEnglish: isEnglish),
             roles: roles,
             onDismiss: { dismiss() }
         ) {
@@ -1253,6 +1425,7 @@ public struct SongDetailSheet: View {
     public let onToast: (String) -> Void
 
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.breezeIsEnglishUI) private var isEnglish
 
     public init(song: Song, detail: SongDetailInfo, roles: CoverColorRoles, onToast: @escaping (String) -> Void) {
         self.song = song
@@ -1280,8 +1453,10 @@ public struct SongDetailSheet: View {
         ]
 
         BreezePlayerSheetScaffold(
-            title: "曲目详情",
-            subtitle: song.isLocalSong ? "本地无损文件元数据" : "音频技术规格与发行信息",
+            title: breezeText("曲目详情", "Track Details", isEnglish: isEnglish),
+            subtitle: song.isLocalSong
+                ? breezeText("本地无损文件元数据", "Local Lossless Metadata", isEnglish: isEnglish)
+                : breezeText("音频技术规格与发行信息", "Audio Specs & Release Info", isEnglish: isEnglish),
             roles: roles,
             onDismiss: { dismiss() }
         ) {
@@ -1364,6 +1539,7 @@ public struct SongDownloadSheet: View {
     public let roles: CoverColorRoles
 
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.breezeIsEnglishUI) private var isEnglish
     @State private var selectedQuality: AudioQuality
     @State private var options: PlayerDownloadOptions
 
@@ -1381,8 +1557,8 @@ public struct SongDownloadSheet: View {
         let cardFill = primaryInk.opacity(roles.isDark ? 0.07 : 0.05)
 
         BreezePlayerSheetScaffold(
-            title: "下载至本地文件",
-            subtitle: "保存路径：\(options.downloadDirectoryHint)",
+            title: breezeText("下载至本地文件", "Download to Local Files", isEnglish: isEnglish),
+            subtitle: breezeText("保存路径：\(options.downloadDirectoryHint)", "Path: \(options.downloadDirectoryHint)", isEnglish: isEnglish),
             roles: roles,
             onDismiss: { dismiss() }
         ) {
@@ -1428,7 +1604,7 @@ public struct SongDownloadSheet: View {
                                     .padding(.vertical, 11)
                                     .background(
                                         RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                            .fill(selected ? roles.controlAccent.opacity(0.15) : cardFill)
+                                            .fill(selected ? roles.controlAccent.opacity(roles.isDark ? 0.22 : 0.14) : cardFill)
                                     )
                                 }
                                 .buttonStyle(.plain)
@@ -1490,6 +1666,7 @@ public struct LyricSettingsSheet: View {
     public let roles: CoverColorRoles
 
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.breezeIsEnglishUI) private var isEnglish
 
     public init(bindings: PlayerStageBindings, roles: CoverColorRoles) {
         self.bindings = bindings
@@ -1505,16 +1682,16 @@ public struct LyricSettingsSheet: View {
         let cardFill = primaryInk.opacity(roles.isDark ? 0.07 : 0.05)
 
         BreezePlayerSheetScaffold(
-            title: "歌词样式与校准",
-            subtitle: "统一逐字流光 · 蓝牙延迟精准对齐",
+            title: breezeText("歌词样式与校准", "Lyrics & Calibration", isEnglish: isEnglish),
+            subtitle: breezeText("统一逐字流光 · 蓝牙延迟精准对齐", "Karaoke Glow · Bluetooth Latency Sync", isEnglish: isEnglish),
             roles: roles,
             onDismiss: { dismiss() }
         ) {
             ScrollView(.vertical, showsIndicators: false) {
                 VStack(alignment: .leading, spacing: 16) {
-                    // 1. 6 套高亮流光主题 (3 列 × 2 行)
+                    // 1. 6 套高亮流光主题 (3 列 × 2 行，无边框着色选中)
                     VStack(alignment: .leading, spacing: 9) {
-                        Text("逐字流光主题")
+                        Text(breezeText("逐字流光主题", "Highlight Theme", isEnglish: isEnglish))
                             .font(.system(size: 13, weight: .semibold))
                             .foregroundStyle(secondaryInk)
 
@@ -1530,24 +1707,26 @@ public struct LyricSettingsSheet: View {
                                     BreezeHaptics.selection()
                                     bindings.actions.onUpdateLyricPreferences(next)
                                 } label: {
-                                    HStack(spacing: 6) {
+                                    HStack(spacing: 5) {
                                         Circle()
                                             .fill(LinearGradient(colors: [pCol, sCol], startPoint: .topLeading, endPoint: .bottomTrailing))
-                                            .frame(width: 14, height: 14)
+                                            .frame(width: 13, height: 13)
                                         Text(theme.label)
-                                            .font(.system(size: 12, weight: .semibold, design: .rounded))
+                                            .font(.system(size: 12, weight: selected ? .bold : .semibold, design: .rounded))
                                             .foregroundStyle(selected ? roles.controlAccent : primaryInk)
                                             .lineLimit(1)
+                                        if selected {
+                                            Image(systemName: "checkmark")
+                                                .font(.system(size: 9.5, weight: .heavy))
+                                                .foregroundStyle(roles.controlAccent)
+                                        }
                                     }
                                     .frame(maxWidth: .infinity)
+                                    .padding(.horizontal, 6)
                                     .padding(.vertical, 10)
                                     .background(
                                         RoundedRectangle(cornerRadius: 13, style: .continuous)
-                                            .fill(selected ? roles.controlAccent.opacity(0.16) : cardFill)
-                                    )
-                                    .overlay(
-                                        RoundedRectangle(cornerRadius: 13, style: .continuous)
-                                            .strokeBorder(selected ? roles.controlAccent : Color.clear, lineWidth: 1.2)
+                                            .fill(selected ? roles.controlAccent.opacity(roles.isDark ? 0.22 : 0.14) : cardFill)
                                     )
                                 }
                                 .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.95))
@@ -1557,7 +1736,7 @@ public struct LyricSettingsSheet: View {
 
                     // 2. 2×2 网格核心特性开关（逐字扫光 / 景深模糊 / 双语翻译 / 罗马音注音）
                     VStack(alignment: .leading, spacing: 9) {
-                        Text("显示特性")
+                        Text(breezeText("显示特性", "Display Features", isEnglish: isEnglish))
                             .font(.system(size: 13, weight: .semibold))
                             .foregroundStyle(secondaryInk)
 
@@ -1870,13 +2049,19 @@ public struct LyricSettingsSheet: View {
                         .frame(width: 28, height: 28)
                         .background(Circle().fill(isOn ? roles.controlAccent : roles.controlAccent.opacity(0.15)))
                     Spacer()
-                    Text(isOn ? "已开" : "关闭")
-                        .font(.system(size: 10.5, weight: .bold))
-                        .foregroundStyle(isOn ? roles.controlAccent : secondaryInk)
+                    HStack(spacing: 3) {
+                        if isOn {
+                            Image(systemName: "checkmark")
+                                .font(.system(size: 9.5, weight: .heavy))
+                        }
+                        Text(isOn ? breezeText("已开", "On", isEnglish: isEnglish) : breezeText("关闭", "Off", isEnglish: isEnglish))
+                            .font(.system(size: 10.5, weight: .bold))
+                    }
+                    .foregroundStyle(isOn ? roles.controlAccent : secondaryInk)
                 }
                 Text(title)
                     .font(.system(size: 14, weight: .bold, design: .rounded))
-                    .foregroundStyle(primaryInk)
+                    .foregroundStyle(isOn ? roles.controlAccent : primaryInk)
                 Text(subtitle)
                     .font(.system(size: 11))
                     .foregroundStyle(secondaryInk)
@@ -1886,11 +2071,7 @@ public struct LyricSettingsSheet: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(
                 RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    .fill(isOn ? roles.controlAccent.opacity(roles.isDark ? 0.16 : 0.10) : cardFill)
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    .strokeBorder(isOn ? roles.controlAccent.opacity(0.45) : Color.clear, lineWidth: 1)
+                    .fill(isOn ? roles.controlAccent.opacity(roles.isDark ? 0.22 : 0.14) : cardFill)
             )
         }
         .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.96))

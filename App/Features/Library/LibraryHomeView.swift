@@ -1442,14 +1442,15 @@ public struct LibraryHomeView: View {
             BreezeSlidingCategoryTabs(
                 tabs: assetTabs,
                 selectedKey: viewModel.selectedSegment,
-                itemSpacing: 18,
-                fontSize: 15,
+                itemSpacing: isEnglish ? 12 : 18,
+                fontSize: isEnglish ? 13.5 : 15,
                 indicatorWidth: 20,
                 scrollable: true,
                 onSelectTab: { segment in
                     selectAssetSegment(segment)
                 },
                 trailingContent: {
+                    let actionBtnWidth: CGFloat = isEnglish ? 34 : 40
                     HStack(spacing: 0) {
                         if viewModel.selectedSegment == .created {
                             Button {
@@ -1457,9 +1458,9 @@ public struct LibraryHomeView: View {
                                 showCreateSheet = true
                             } label: {
                                 Image(systemName: "plus")
-                                    .font(.system(size: 19, weight: .semibold))
+                                    .font(.system(size: isEnglish ? 18 : 19, weight: .semibold))
                                     .foregroundStyle(palette.brandPrimary)
-                                    .frame(width: 40, height: 40)
+                                    .frame(width: actionBtnWidth, height: 40)
                                     .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
@@ -1472,10 +1473,10 @@ public struct LibraryHomeView: View {
                                 showAssetToolsMenu.toggle()
                             } label: {
                                 Image(systemName: "ellipsis")
-                                    .font(.system(size: 17, weight: .semibold))
+                                    .font(.system(size: isEnglish ? 16 : 17, weight: .semibold))
                                     .rotationEffect(.degrees(90))
                                     .foregroundStyle(palette.textSecondary)
-                                    .frame(width: 40, height: 40)
+                                    .frame(width: actionBtnWidth, height: 40)
                                     .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)

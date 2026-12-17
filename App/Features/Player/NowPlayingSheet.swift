@@ -26,16 +26,16 @@ private enum ActivePlayerSubSheet: String, Identifiable {
     var id: String { rawValue }
 }
 
-// MARK: - NowPlayingSheet (Flagship Full-Screen Stage: Portrait 2-Page + Landscape/iPad Dual-Pane)
+// MARK: - NowPlayingSheet (Flagship Full-Screen Stage: Portrait Cover ↔ Lyrics + Landscape/iPad Dual-Pane)
 
-/// 旗舰全屏播放舞台（同时内置竖屏 2 页 [封面舞台 ↔ 全屏逐字歌词] 与 iPhone 横屏 / iPad 合并式宽屏双栏舞台）。
+/// 旗舰全屏播放舞台（同时内置竖屏「封面舞台 ↔ 全屏逐字歌词」空间景深切换与 iPhone 横屏 / iPad 合并式宽屏双栏舞台）。
 ///
 /// 核心架构契约：
 /// - 挂载 `BreezeAmbientBackgroundView`（4 款 GPU/Metal 动态背景 + 680ms OKLab 溶色 + 0 FPS 停帧门控）
 ///   与 `.breezeAnimatedCoverColorRoles(...)`（480ms OKLab 界面色平稳溶解）；
-/// - 缓存 `lastActiveSong` 防止清空队列退场瞬间闪烁，严格 `.clipped()` 杜绝跟手下拉期间背景越界色层；
-/// - 集成原生 `BreezeAirPlayRoutePickerView`（AirPlay 2）、彗星进度条（含 Climax 30s 区间标亮与触觉吸附）、
-///   红心、评论角标、音质、分享、手机端车载驾驶模式入口及全部配套弹窗工作台。
+/// - 竖屏封面 ↔ 歌词采用 `ZStack` + `@State showLyricView` 确定性景深转场，杜绝翻页手势冲突与状态脱节；
+/// - 严格遵循安卓对齐顶栏（左返回、中歌名/歌手/路由+音质微胶囊、右分享；仅车载激活态展示车载胶囊，默认路由胶囊透明叠加原生 AirPlay 路由选择器）；
+/// - 缓存 `lastActiveSong` 防止清空队列退场瞬间闪烁，集齐全部配套弹窗工作台。
 public struct NowPlayingSheet: View {
     public let bindings: PlayerStageBindings
     public let isPresented: Bool
@@ -47,7 +47,8 @@ public struct NowPlayingSheet: View {
 
     @State private var lastActiveSong: Song?
     @State private var extractedPalette: CoverMeshColors = .defaultStatic
-    @State private var selectedPortraitPage: Int = 0 // 0 = 封面舞台, 1 = 全屏歌词
+    @State private var showLyricView: Bool = false
+    @State private var forceLandscapePreview: Bool = false
     @State private var landscapePreferVinyl: Bool = true
     @State private var activeSubSheet: ActivePlayerSubSheet?
     @State private var showHdArtworkCover: Bool = false
@@ -94,7 +95,8 @@ public struct NowPlayingSheet: View {
             bindings: bindings,
             meshColors: resolvedPalette,
             isPresented: isPresented,
-            selectedPortraitPage: $selectedPortraitPage,
+            showLyricView: $showLyricView,
+            forceLandscapePreview: $forceLandscapePreview,
             landscapePreferVinyl: $landscapePreferVinyl,
             activeSubSheet: $activeSubSheet,
             showHdArtworkCover: $showHdArtworkCover,
@@ -144,7 +146,8 @@ private struct NowPlayingStageInner: View {
     let bindings: PlayerStageBindings
     let meshColors: CoverMeshColors
     let isPresented: Bool
-    @Binding var selectedPortraitPage: Int
+    @Binding var showLyricView: Bool
+    @Binding var forceLandscapePreview: Bool
     @Binding var landscapePreferVinyl: Bool
     @Binding var activeSubSheet: ActivePlayerSubSheet?
     @Binding var showHdArtworkCover: Bool
@@ -154,8 +157,11 @@ private struct NowPlayingStageInner: View {
     let onDismiss: () -> Void
 
     @Environment(\.breezeCoverColorRoles) private var roles
+    @Environment(\.breezeIsEnglishUI) private var isEnglish
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
+
+    @State private var favoriteBurstScale: CGFloat = 1.0
 
     var body: some View {
         let state = bindings.state
@@ -166,22 +172,22 @@ private struct NowPlayingStageInner: View {
         let dragScale: CGFloat = isDismissDragging ? CGFloat(1.0 - dragProgress * 0.045) : 1.0
 
         GeometryReader { geo in
-            let isWideDualPane = geo.size.width > geo.size.height && geo.size.width >= 560
-            let showLyricOverlay = !isWideDualPane && selectedPortraitPage == 1
+            let isNaturallyWide = geo.size.width > geo.size.height && geo.size.width >= 560
+            let isWideDualPane = isNaturallyWide || forceLandscapePreview
+            let needsForcedRotation = !isNaturallyWide && forceLandscapePreview
+            let showLyricOverlay = !isWideDualPane && showLyricView
             let useImmersiveForeground = isImmersiveMode && !isWideDualPane && !showLyricOverlay
 
             let topPrimaryInk = useImmersiveForeground ? immersiveInk.topPrimary : Color.white
             let topSecondaryInk = useImmersiveForeground ? immersiveInk.topSecondary : Color.white.opacity(0.68)
-            let topFill = useImmersiveForeground ? immersiveInk.topSurfaceTint : Color.white.opacity(0.13)
 
             let bottomPrimaryInk = useImmersiveForeground ? immersiveInk.bottomPrimary : Color.white
             let bottomSecondaryInk = useImmersiveForeground ? immersiveInk.bottomSecondary : Color.white.opacity(0.68)
-            let bottomControlFill = useImmersiveForeground ? immersiveInk.bottomControlFill : Color.white.opacity(0.14)
             let bottomTrackBg = useImmersiveForeground ? immersiveInk.bottomTrackBg : Color.white.opacity(0.22)
             let stageAccent = useImmersiveForeground ? immersiveInk.bottomAccent : roles.controlAccent
 
             ZStack {
-                // 1. 底层动态舞台背景（无 clipShape 裁剪，真正铺满顶部刘海与底部 Home Indicator 安全区）
+                // 1. 底层动态舞台背景（铺满顶部状态栏与底部 Home Indicator 安全区）
                 Color(rgbHex: 0x070B14)
                     .ignoresSafeArea()
 
@@ -201,7 +207,7 @@ private struct NowPlayingStageInner: View {
                         isPlaying: state.isPlaying,
                         isVisible: isPresented,
                         isObscured: activeSubSheet != nil || showHdArtworkCover,
-                        showLyricOverlay: showLyricOverlay,
+                        showLyricOverlay: showLyricOverlay || isWideDualPane,
                         lyricDimAlpha: Double(state.lyricPreferences.backgroundDim),
                         focalNormCenter: isWideDualPane ? CGPoint(x: 0.28, y: 0.48) : CGPoint(x: 0.50, y: 0.37),
                         rhythmEnergy: state.backgroundStyle == .rhythmHalo ? bindings.actions.rhythmEnergyProvider() : nil,
@@ -217,34 +223,54 @@ private struct NowPlayingStageInner: View {
                     .ignoresSafeArea()
                 }
 
-                // 2. 前景核心交互舞台
+                // 2. 前景核心交互舞台（自然横屏 / 强制宽幅预览 / 竖屏封面 ↔ 歌词）
                 if isWideDualPane {
-                    landscapeDualPaneStage(
-                        geo: geo,
-                        state: state,
-                        stageAccent: roles.controlAccent
-                    )
+                    if needsForcedRotation {
+                        let rotatedSize = CGSize(width: geo.size.height, height: geo.size.width)
+                        landscapeDualPaneStage(
+                            stageSize: rotatedSize,
+                            state: state,
+                            stageAccent: roles.controlAccent,
+                            isForcedLandscape: true
+                        )
+                        .frame(width: rotatedSize.width, height: rotatedSize.height)
+                        .rotationEffect(.degrees(90))
+                        .frame(width: geo.size.width, height: geo.size.height)
+                        .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.96)))
+                    } else {
+                        landscapeDualPaneStage(
+                            stageSize: geo.size,
+                            state: state,
+                            stageAccent: roles.controlAccent,
+                            isForcedLandscape: false
+                        )
+                        .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.96)))
+                    }
                 } else {
-                    portraitTwoPageStage(
+                    portraitStage(
                         geo: geo,
                         state: state,
                         isImmersiveMode: isImmersiveMode,
                         isLightBottomSurface: useImmersiveForeground && immersiveInk.isLightBottom,
                         topPrimaryInk: topPrimaryInk,
                         topSecondaryInk: topSecondaryInk,
-                        topFill: topFill,
                         bottomPrimaryInk: bottomPrimaryInk,
                         bottomSecondaryInk: bottomSecondaryInk,
-                        bottomControlFill: bottomControlFill,
                         bottomTrackBg: bottomTrackBg,
                         stageAccent: stageAccent
                     )
+                    .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.96)))
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .scaleEffect(dragScale)
-            .offset(y: max(0, dismissDragOffsetY))
+            .offset(y: needsForcedRotation ? 0 : max(0, dismissDragOffsetY))
             .preferredColorScheme(useImmersiveForeground && immersiveInk.isLightTop ? .light : .dark)
+            .onChange(of: isNaturallyWide) { _, wide in
+                if wide && forceLandscapePreview {
+                    forceLandscapePreview = false
+                }
+            }
         }
         .sheet(item: $activeSubSheet) { sheet in
             subSheetDestination(for: sheet)
@@ -264,37 +290,39 @@ private struct NowPlayingStageInner: View {
         }
     }
 
-    // MARK: - Portrait 2-Page Stage (Cover Stage <-> Full-Screen Dedicated Lyrics)
+    // MARK: - Portrait Stage (Deterministic Cover <-> Full-Screen Dedicated Lyrics via ZStack)
 
-    private func portraitTwoPageStage(
+    private func portraitStage(
         geo: GeometryProxy,
         state: PlayerStageState,
         isImmersiveMode: Bool,
         isLightBottomSurface: Bool,
         topPrimaryInk: Color,
         topSecondaryInk: Color,
-        topFill: Color,
         bottomPrimaryInk: Color,
         bottomSecondaryInk: Color,
-        bottomControlFill: Color,
         bottomTrackBg: Color,
         stageAccent: Color
     ) -> some View {
-        VStack(spacing: 0) {
-            // 顶栏（支持下拉跟手收起）
+        let transition: AnyTransition = reduceMotion
+            ? .opacity
+            : .opacity.combined(with: .scale(scale: 0.96))
+
+        return VStack(spacing: 0) {
+            // 1. 顶栏（1:1 安卓 RedesignedTopHeaderBar，支持下拉跟手收起）
             portraitTopBar(
                 state: state,
                 primaryInk: topPrimaryInk,
-                secondaryInk: topSecondaryInk,
-                pillFill: topFill
+                secondaryInk: topSecondaryInk
             )
-            .padding(.top, 10)
-            .padding(.horizontal, 18)
-            .padding(.bottom, 6)
+            .padding(.top, 2)
+            .padding(.horizontal, 14)
+            .padding(.bottom, 4)
             .gesture(pullToDismissGesture)
 
-            // 竖屏 2 页主内容：Page 0 封面舞台 ↔ Page 1 统一全屏逐字歌词
-            TabView(selection: $selectedPortraitPage) {
+            // 2. 确定性封面 ↔ 全屏逐字歌词 ZStack（零 UIPageViewController 脱节与水平划歌冲突）
+            ZStack {
+                if !showLyricView {
                     portraitCoverMainPage(
                         geo: geo,
                         state: state,
@@ -302,139 +330,260 @@ private struct NowPlayingStageInner: View {
                         isLightBottomSurface: isLightBottomSurface,
                         primaryInk: bottomPrimaryInk,
                         secondaryInk: bottomSecondaryInk,
-                        controlFill: bottomControlFill,
                         trackBg: bottomTrackBg,
                         stageAccent: stageAccent
                     )
-                .tag(0)
-
-                DedicatedLyricView(
-                    bindings: bindings,
-                    roles: roles,
-                    meshColors: meshColors,
-                    isLandscapeCompactPane: false,
-                    onTapReturnToCover: {
-                        withAnimation(BreezeMotion.resolved(BreezeMotion.coplanarTab, reducedMotion: reduceMotion)) {
-                            selectedPortraitPage = 0
-                        }
-                    },
-                    onOpenLyricSettings: { activeSubSheet = .lyricSettings },
-                    onOpenLyricPoster: { activeSubSheet = .lyricPoster }
-                )
-                .padding(.bottom, max(geo.safeAreaInsets.bottom, 10))
-                .tag(1)
+                    .transition(transition)
+                } else {
+                    DedicatedLyricView(
+                        bindings: bindings,
+                        roles: roles,
+                        meshColors: meshColors,
+                        isLandscapeCompactPane: false,
+                        onTapReturnToCover: {
+                            withAnimation(BreezeMotion.resolved(BreezeMotion.spatialSheetEnter, reducedMotion: reduceMotion)) {
+                                showLyricView = false
+                            }
+                        },
+                        onOpenLyricSettings: { activeSubSheet = .lyricSettings },
+                        onOpenLyricPoster: { activeSubSheet = .lyricPoster }
+                    )
+                    .padding(.bottom, max(geo.safeAreaInsets.bottom, 6))
+                    .transition(transition)
+                }
             }
-            .tabViewStyle(.page(indexDisplayMode: .never))
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
             .ignoresSafeArea(edges: .bottom)
+            .animation(
+                BreezeMotion.resolved(BreezeMotion.spatialSheetEnter, reducedMotion: reduceMotion),
+                value: showLyricView
+            )
         }
     }
+
+    // MARK: - Portrait Top Bar (1:1 Android RedesignedTopHeaderBar)
 
     private func portraitTopBar(
         state: PlayerStageState,
         primaryInk: Color,
-        secondaryInk: Color,
-        pillFill: Color
+        secondaryInk: Color
     ) -> some View {
-        HStack(spacing: 10) {
-            // 左侧下拉收起钮
-            Button {
-                BreezeHaptics.selection()
-                onDismiss()
-            } label: {
-                Image(systemName: "chevron.down")
-                    .font(.system(size: 16, weight: .bold))
-                    .foregroundStyle(primaryInk)
-                    .frame(width: 36, height: 36)
-                    .background(Circle().fill(pillFill))
+        let rawQuality = state.currentQualityLabel.isEmpty ? state.preferredQuality.shortBadge : state.currentQualityLabel
+        let isGoldQuality = rawQuality.localizedCaseInsensitiveContains("hi-res")
+            || rawQuality.contains("母带")
+            || state.preferredQuality >= .hiRes
+
+        let isHeadphones = routeMonitor.routeSymbolName == "headphones"
+            || routeMonitor.routeLabel.localizedCaseInsensitiveContains("蓝牙")
+            || routeMonitor.routeLabel.localizedCaseInsensitiveContains("耳机")
+            || routeMonitor.routeLabel.localizedCaseInsensitiveContains("AirPods")
+            || routeMonitor.routeLabel.localizedCaseInsensitiveContains("Headphone")
+        let routeDisplayLabel: String = {
+            if isEnglish && routeMonitor.routeLabel == "立体声扬声器" {
+                return "Stereo Speaker"
             }
-            .buttonStyle(BreezeSoftPressButtonStyle())
-            .accessibilityLabel("收起播放页")
-            .accessibilityIdentifier("breeze.player.dismiss")
+            return routeMonitor.routeLabel
+        }()
 
-            Spacer(minLength: 4)
-
-            // 中央「歌曲 | 歌词」双页切换胶囊
-            HStack(spacing: 2) {
-                topPagePill("歌曲", isSelected: selectedPortraitPage == 0, primaryInk: primaryInk, secondaryInk: secondaryInk, accessibilityId: "breeze.player.tab.song") {
-                    BreezeHaptics.selection()
-                    withAnimation(BreezeMotion.resolved(BreezeMotion.coplanarTab, reducedMotion: reduceMotion)) {
-                        selectedPortraitPage = 0
-                    }
-                }
-                topPagePill("歌词", isSelected: selectedPortraitPage == 1, primaryInk: primaryInk, secondaryInk: secondaryInk, accessibilityId: "breeze.player.tab.lyric") {
-                    BreezeHaptics.selection()
-                    withAnimation(BreezeMotion.resolved(BreezeMotion.coplanarTab, reducedMotion: reduceMotion)) {
-                        selectedPortraitPage = 1
-                    }
-                }
-            }
-            .padding(3)
-            .background(Capsule().fill(pillFill))
-
-            Spacer(minLength: 4)
-
-            // 右侧：车载驾驶模式（纯手机 UI）+ 原生 AirPlay 2 投射 + 分享
-            HStack(spacing: 6) {
-                Button {
-                    BreezeHaptics.lightImpact(intensity: 0.7)
-                    bindings.actions.onOpenCarDrivingMode()
-                } label: {
-                    Image(systemName: "car.fill")
-                        .font(.system(size: 13.5, weight: .semibold))
-                        .foregroundStyle(state.isCarModeActive ? roles.controlAccent : primaryInk.opacity(0.88))
-                        .frame(width: 34, height: 34)
-                        .background(Circle().fill(pillFill))
-                }
-                .buttonStyle(BreezeSoftPressButtonStyle())
-                .accessibilityLabel("车载驾驶模式")
-                .accessibilityIdentifier("breeze.player.carmode")
-
-                ZStack {
-                    Circle().fill(pillFill).frame(width: 34, height: 34)
-                    BreezeAirPlayRoutePickerView(tintColor: primaryInk, activeTintColor: roles.controlAccent)
-                        .frame(width: 26, height: 26)
-                }
-                .accessibilityLabel("AirPlay 与音频输出路由")
-
-                if let song {
+        return VStack(spacing: 2) {
+            // Row 1: Left chevron.down | Centered Marquee Title | Right Share (pure borderless 44x44)
+            ZStack {
+                HStack {
                     Button {
-                        BreezeHaptics.lightImpact(intensity: 0.7)
-                        bindings.actions.onShareSong(song)
+                        BreezeHaptics.selection()
+                        if showLyricView {
+                            withAnimation(BreezeMotion.resolved(BreezeMotion.spatialSheetEnter, reducedMotion: reduceMotion)) {
+                                showLyricView = false
+                            }
+                        } else {
+                            onDismiss()
+                        }
+                    } label: {
+                        Image(systemName: "chevron.down")
+                            .font(.system(size: 22, weight: .semibold))
+                            .foregroundStyle(primaryInk.opacity(0.92))
+                            .frame(width: 44, height: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.86))
+                    .accessibilityLabel(
+                        showLyricView
+                            ? breezeText("返回封面", "Back to cover", isEnglish: isEnglish)
+                            : breezeText("收起播放页", "Dismiss player", isEnglish: isEnglish)
+                    )
+                    .accessibilityIdentifier("breeze.player.dismiss")
+
+                    Spacer(minLength: 8)
+
+                    Button {
+                        if let song {
+                            BreezeHaptics.lightImpact(intensity: 0.7)
+                            bindings.actions.onShareSong(song)
+                        }
                     } label: {
                         Image(systemName: "square.and.arrow.up")
-                            .font(.system(size: 14, weight: .semibold))
-                            .foregroundStyle(primaryInk)
-                            .frame(width: 34, height: 34)
-                            .background(Circle().fill(pillFill))
+                            .font(.system(size: 20, weight: .semibold))
+                            .foregroundStyle(primaryInk.opacity(0.88))
+                            .frame(width: 44, height: 44)
+                            .contentShape(Rectangle())
                     }
-                    .buttonStyle(BreezeSoftPressButtonStyle())
-                    .accessibilityLabel("分享歌曲")
+                    .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.86))
+                    .disabled(song == nil)
+                    .opacity(song == nil ? 0.36 : 1.0)
+                    .accessibilityLabel(breezeText("分享歌曲", "Share song", isEnglish: isEnglish))
+                    .accessibilityIdentifier("breeze.player.share")
                 }
+
+                BreezeMarqueeText(
+                    text: (song?.title.isEmpty == false ? song?.title : nil)
+                        ?? breezeText("微风音乐", "BreezeMusic", isEnglish: isEnglish),
+                    font: .system(size: 20, weight: .heavy, design: .rounded),
+                    color: primaryInk,
+                    alignment: .center,
+                    isActive: isPresented && scenePhase == .active
+                )
+                .padding(.horizontal, 48)
+            }
+            .frame(minHeight: 44)
+
+            // Row 2: Centered Artist Name (tappable to open artist)
+            Button {
+                if let song {
+                    BreezeHaptics.selection()
+                    let first = PlayerFormatting.parseArtistNames(song.artist).first
+                    bindings.actions.onOpenArtist(song, first)
+                }
+            } label: {
+                Text(
+                    (song?.artist.isEmpty == false ? song?.artist : nil)
+                        ?? breezeText("未知歌手", "Unknown Artist", isEnglish: isEnglish)
+                )
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(secondaryInk)
+                .lineLimit(1)
+                .truncationMode(.tail)
+                .padding(.horizontal, 40)
+            }
+            .buttonStyle(.plain)
+            .disabled(song == nil)
+
+            // Row 3: Mini Pills Row (shown ONLY on Cover Page; fades out smoothly on Lyric Page)
+            if !showLyricView {
+                HStack(spacing: 7) {
+                    // Left Mini Pill: STRICT User Decision 1 (Car pill ONLY when isCarModeActive, else Audio Route pill + invisible native AirPlay picker)
+                    if state.isCarModeActive {
+                        Button {
+                            BreezeHaptics.lightImpact(intensity: 0.7)
+                            bindings.actions.onOpenCarDrivingMode()
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: "car.fill")
+                                    .font(.system(size: 11, weight: .bold))
+                                Text(
+                                    breezeText(
+                                        "车载 · \(state.carCabinAcousticMode.shortBadge)",
+                                        "Car · \(state.carCabinAcousticMode.shortBadge)",
+                                        isEnglish: isEnglish
+                                    )
+                                )
+                                .font(.system(size: 10.5, weight: .heavy, design: .rounded))
+                                .lineLimit(1)
+                            }
+                            .foregroundStyle(Color(rgbHex: 0x00C4A7))
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3)
+                            .background(
+                                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                    .fill(Color(rgbHex: 0x00C4A7).opacity(0.20))
+                            )
+                        }
+                        .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.92))
+                        .accessibilityLabel(breezeText("车载驾驶模式", "Car Driving Mode", isEnglish: isEnglish))
+                        .accessibilityIdentifier("breeze.player.carmode")
+                    } else {
+                        HStack(spacing: 4) {
+                            Image(systemName: isHeadphones ? "headphones" : "speaker.wave.2")
+                                .font(.system(size: 10.5, weight: .semibold))
+                                .foregroundStyle(primaryInk.opacity(0.72))
+                            Text(routeDisplayLabel)
+                                .font(.system(size: 10.5, weight: .medium, design: .rounded))
+                                .foregroundStyle(primaryInk.opacity(0.78))
+                                .lineLimit(1)
+                        }
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .fill(primaryInk.opacity(0.09))
+                        )
+                        .overlay {
+                            BreezeAirPlayRoutePickerView(tintColor: .clear, activeTintColor: .clear)
+                                .opacity(0.02)
+                                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        }
+                        .accessibilityLabel(
+                            breezeText(
+                                "音频输出路由：\(routeDisplayLabel)",
+                                "Audio output route: \(routeDisplayLabel)",
+                                isEnglish: isEnglish
+                            )
+                        )
+                        .accessibilityIdentifier("breeze.player.route")
+                    }
+
+                    // Right Mini Pill: Quality Selector (borderless)
+                    Button {
+                        BreezeHaptics.selection()
+                        activeSubSheet = .quality
+                    } label: {
+                        HStack(spacing: 2.5) {
+                            Text(rawQuality)
+                                .font(.system(size: 10.5, weight: .heavy, design: .rounded))
+                                .lineLimit(1)
+                            Image(systemName: "chevron.down")
+                                .font(.system(size: 8.5, weight: .bold))
+                        }
+                        .foregroundStyle(isGoldQuality ? Color(rgbHex: 0xFFB800) : primaryInk.opacity(0.86))
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .fill(isGoldQuality ? Color(rgbHex: 0xFFB800).opacity(0.18) : primaryInk.opacity(0.09))
+                        )
+                    }
+                    .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.92))
+                    .accessibilityLabel(
+                        breezeText("音质：\(rawQuality)", "Quality: \(rawQuality)", isEnglish: isEnglish)
+                    )
+                    .accessibilityIdentifier("breeze.player.quality")
+
+                    // Climax 30s Unlock Full Track Pill
+                    if state.climaxModeEnabled && !state.climaxUnlockedForCurrentSong {
+                        Button {
+                            BreezeHaptics.mediumImpact()
+                            bindings.actions.onUnlockFullTrack()
+                        } label: {
+                            Text(breezeText("解锁全曲", "Full Track", isEnglish: isEnglish))
+                                .font(.system(size: 10.5, weight: .bold, design: .rounded))
+                                .foregroundStyle(Color(rgbHex: 0xFFB800))
+                                .padding(.horizontal, 7.5)
+                                .padding(.vertical, 3)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                        .fill(Color(rgbHex: 0xFFB800).opacity(0.20))
+                                )
+                        }
+                        .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.92))
+                    }
+                }
+                .padding(.top, 3)
+                .transition(.opacity)
             }
         }
+        .animation(.easeInOut(duration: 0.20), value: showLyricView)
     }
 
-    private func topPagePill(
-        _ title: String,
-        isSelected: Bool,
-        primaryInk: Color,
-        secondaryInk: Color,
-        accessibilityId: String,
-        action: @escaping () -> Void
-    ) -> some View {
-        Button(action: action) {
-            Text(title)
-                .font(.system(size: 13, weight: isSelected ? .bold : .medium, design: .rounded))
-                .foregroundStyle(isSelected ? primaryInk : secondaryInk)
-                .padding(.horizontal, 14)
-                .padding(.vertical, 5.5)
-                .background(
-                    Capsule().fill(isSelected ? primaryInk.opacity(0.16) : Color.clear)
-                )
-        }
-        .buttonStyle(.plain)
-        .accessibilityIdentifier(accessibilityId)
-    }
+    // MARK: - Portrait Cover Main Page (1:1 Android CoverPlayerPageContent)
 
     private func portraitCoverMainPage(
         geo: GeometryProxy,
@@ -443,680 +592,728 @@ private struct NowPlayingStageInner: View {
         isLightBottomSurface: Bool,
         primaryInk: Color,
         secondaryInk: Color,
-        controlFill: Color,
         trackBg: Color,
         stageAccent: Color
     ) -> some View {
-        let usableW = geo.size.width
-        let usableH = max(geo.size.height - geo.safeAreaInsets.top - geo.safeAreaInsets.bottom - 56, 460)
-        let adaptiveDiscD = min(max(usableW * 0.74, 232), min(304, usableH * 0.42))
-        let adaptiveSquareD = min(max(usableW * 0.76, 236), min(312, usableH * 0.44))
         let durMs = max(state.durationMs, song?.durationMs ?? 0)
         let progRatio = durMs > 0 ? min(max(Double(state.positionMs) / Double(durMs), 0), 1) : 0
+        let isLargePortrait = geo.size.width >= 560
 
         return VStack(spacing: 0) {
-            // 1. 封面视觉主舞台（3 款风格自由切换）
-            Group {
-                if isImmersiveMode {
-                    // 沉浸渐变封面模式下，封面已全出血铺在底层，前景留出可点/长按/轻扫赏析区
-                    Color.clear
-                        .frame(maxWidth: .infinity)
-                        .frame(minHeight: max(220, usableH * 0.41))
+            // 1. 封面视觉主舞台 + 右下角 3 枚垂直无框圆润图标（收藏 / 加入歌单 / 歌词海报）
+            ZStack(alignment: .bottomTrailing) {
+                GeometryReader { stageGeo in
+                    let stageW = max(stageGeo.size.width, 240)
+                    let stageH = max(stageGeo.size.height, 210)
+                    let maxDiscByW = (stageW - 12) / (356.0 / 304.0)
+                    let maxDiscByH = (stageH - 6) / (376.0 / 304.0)
+                    let adaptiveDiscD = min(max(min(maxDiscByW, maxDiscByH), 192), isLargePortrait ? 348 : 300)
+                    let adaptiveSquareD = min(max(min(stageW * 0.72, stageH * 0.74), 188), isLargePortrait ? 332 : 284)
+
+                    Group {
+                        if isImmersiveMode {
+                            Color.clear
+                                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                                .contentShape(Rectangle())
+                                .onTapGesture {
+                                    BreezeHaptics.selection()
+                                    withAnimation(BreezeMotion.resolved(BreezeMotion.spatialSheetEnter, reducedMotion: reduceMotion)) {
+                                        showLyricView = true
+                                    }
+                                }
+                                .onLongPressGesture(minimumDuration: 0.45) {
+                                    BreezeHaptics.mediumImpact()
+                                    showHdArtworkCover = true
+                                }
+                        } else if state.coverStyle == .vinyl {
+                            MasterVinylTurntableView(
+                                coverUrl: song?.coverUrl ?? "",
+                                songId: song?.id ?? "",
+                                accentColor: stageAccent,
+                                isPlaying: state.isPlaying,
+                                isBuffering: state.isBuffering,
+                                playbackProgress: progRatio,
+                                baseDiscDiameter: adaptiveDiscD,
+                                canSwipeSwitch: state.queue.count > 1,
+                                onTapStage: {
+                                    withAnimation(BreezeMotion.resolved(BreezeMotion.spatialSheetEnter, reducedMotion: reduceMotion)) {
+                                        showLyricView = true
+                                    }
+                                },
+                                onLongPressArtwork: { showHdArtworkCover = true },
+                                onPrevious: bindings.actions.onPrevious,
+                                onNext: bindings.actions.onNext
+                            )
+                        } else {
+                            PrismSquareCoverView(
+                                coverUrl: song?.coverUrl ?? "",
+                                accentPrimarySRGB: meshColors.dominantAccentSRGB,
+                                accentSecondarySRGB: meshColors.secondaryAccentSRGB,
+                                isPlaying: state.isPlaying,
+                                size: adaptiveSquareD,
+                                canSwipeSwitch: state.queue.count > 1,
+                                onTapStage: {
+                                    withAnimation(BreezeMotion.resolved(BreezeMotion.spatialSheetEnter, reducedMotion: reduceMotion)) {
+                                        showLyricView = true
+                                    }
+                                },
+                                onLongPressArtwork: { showHdArtworkCover = true },
+                                onPrevious: bindings.actions.onPrevious,
+                                onNext: bindings.actions.onNext
+                            )
+                        }
+                    }
+                    .frame(width: stageGeo.size.width, height: stageGeo.size.height, alignment: .center)
+                    .simultaneousGesture(pullToDismissGesture)
+                }
+
+                // 右下角垂直 3 枚无框饱满 Canvas 图标：收藏红心 / 加入歌单 / 歌词海报
+                VStack(spacing: 4) {
+                    Button {
+                        triggerFavoriteAction()
+                    } label: {
+                        PlumpHeartGlyph(
+                            isFavorite: state.isFavorite,
+                            color: state.isFavorite ? Color(rgbHex: 0xFF4D6D) : primaryInk.opacity(0.88)
+                        )
+                        .frame(width: 22, height: 22)
+                        .scaleEffect(favoriteBurstScale)
+                        .frame(width: 44, height: 44)
                         .contentShape(Rectangle())
-                        .onTapGesture {
-                            BreezeHaptics.selection()
-                            withAnimation(BreezeMotion.coplanarTab) { selectedPortraitPage = 1 }
-                        }
-                        .onLongPressGesture(minimumDuration: 0.45) {
-                            BreezeHaptics.mediumImpact()
-                            showHdArtworkCover = true
-                        }
-                } else if state.coverStyle == .vinyl {
-                    MasterVinylTurntableView(
-                        coverUrl: song?.coverUrl ?? "",
-                        songId: song?.id ?? "",
-                        accentColor: stageAccent,
-                        isPlaying: state.isPlaying,
-                        isBuffering: state.isBuffering,
-                        playbackProgress: progRatio,
-                        baseDiscDiameter: adaptiveDiscD,
-                        canSwipeSwitch: state.queue.count > 1,
-                        onTapStage: {
-                            withAnimation(BreezeMotion.coplanarTab) { selectedPortraitPage = 1 }
-                        },
-                        onLongPressArtwork: { showHdArtworkCover = true },
-                        onPrevious: bindings.actions.onPrevious,
-                        onNext: bindings.actions.onNext
-                    )
-                } else {
-                    PrismSquareCoverView(
-                        coverUrl: song?.coverUrl ?? "",
-                        accentPrimarySRGB: meshColors.dominantAccentSRGB,
-                        accentSecondarySRGB: meshColors.secondaryAccentSRGB,
-                        isPlaying: state.isPlaying,
-                        size: adaptiveSquareD,
-                        canSwipeSwitch: state.queue.count > 1,
-                        onTapStage: {
-                            withAnimation(BreezeMotion.coplanarTab) { selectedPortraitPage = 1 }
-                        },
-                        onLongPressArtwork: { showHdArtworkCover = true },
-                        onPrevious: bindings.actions.onPrevious,
-                        onNext: bindings.actions.onNext
-                    )
-                    .padding(.vertical, 10)
-                }
-            }
-            .frame(maxWidth: .infinity)
-            .simultaneousGesture(pullToDismissGesture)
-
-            Spacer(minLength: 6)
-
-            // 2. 歌名 / 歌手 + 红心 + 评论角标行
-            trackMetadataAndActionRow(
-                state: state,
-                primaryInk: primaryInk,
-                secondaryInk: secondaryInk,
-                accent: stageAccent
-            )
-            .padding(.horizontal, 24)
-
-            // 3. 实时 2–3 行精选歌词预览带（点击进全屏逐字歌词）
-            PortraitLyricPreviewStrip(
-                bindings: bindings,
-                roles: roles,
-                meshColors: meshColors,
-                primaryInk: primaryInk,
-                secondaryInk: secondaryInk
-            ) {
-                withAnimation(BreezeMotion.resolved(BreezeMotion.coplanarTab, reducedMotion: reduceMotion)) {
-                    selectedPortraitPage = 1
-                }
-            }
-            .padding(.horizontal, 24)
-            .padding(.top, 4)
-
-            // 4. 快捷功能徽章行（音质 / 音效 / 专注舱 / 路由 / Climax 解锁全曲）
-            utilityBadgeStrip(
-                state: state,
-                primaryInk: primaryInk,
-                controlFill: controlFill,
-                accent: stageAccent
-            )
-            .padding(.horizontal, 22)
-            .padding(.top, 8)
-
-            // 5. 高精度彗星进度条（含 Climax 30s 区间标注 + 触觉吸附）
-            BreezeCometProgressBar(
-                song: song,
-                state: state,
-                livePositionMsProvider: bindings.actions.livePositionMsProvider,
-                accentColor: stageAccent,
-                trackColor: trackBg,
-                textColor: secondaryInk,
-                onSeekToMs: bindings.actions.onSeekToMs
-            )
-            .padding(.horizontal, 24)
-            .padding(.top, 12)
-
-            // 6. 主播控栏（模式 / 上一首 / 主播停 / 下一首 / 队列）
-            primaryTransportBar(
-                state: state,
-                primaryInk: primaryInk,
-                playButtonGlyphColor: isLightBottomSurface ? Color.white : Color(rgbHex: 0x0A101D),
-                controlFill: controlFill,
-                accent: stageAccent,
-                isCompact: false
-            )
-            .padding(.horizontal, 22)
-            .padding(.top, 12)
-
-            // 7. 底部精简次级快捷栏（PiP 悬浮歌词 / 睡眠定时 / 更多控制；海报收纳至歌词页与更多菜单）
-            HStack(spacing: 0) {
-                bottomIconChip(
-                    icon: "pip.enter",
-                    label: "悬浮词",
-                    isActive: state.lyricSyncExtras.pipFloatingLyricEnabled,
-                    primaryInk: secondaryInk,
-                    accent: stageAccent
-                ) {
-                    BreezeHaptics.lightImpact(intensity: 0.7)
-                    bindings.actions.onTogglePipFloatingLyric()
-                }
-
-                bottomIconChip(
-                    icon: "moon.zzz",
-                    label: state.sleepTimer.isActive ? "定时中" : "定时",
-                    isActive: state.sleepTimer.isActive,
-                    primaryInk: secondaryInk,
-                    accent: stageAccent
-                ) {
-                    BreezeHaptics.selection()
-                    activeSubSheet = .sleepTimer
-                }
-
-                bottomIconChip(
-                    icon: "ellipsis.circle",
-                    label: "更多",
-                    isActive: false,
-                    primaryInk: secondaryInk,
-                    accent: stageAccent
-                ) {
-                    BreezeHaptics.selection()
-                    activeSubSheet = .more
-                }
-            }
-            .padding(.horizontal, 28)
-            .padding(.top, 10)
-            .padding(.bottom, max(geo.safeAreaInsets.bottom, 12) + 6)
-        }
-    }
-
-    // MARK: - Landscape / iPad Merged Dual-Pane Stage
-
-    private func landscapeDualPaneStage(
-        geo: GeometryProxy,
-        state: PlayerStageState,
-        stageAccent: Color
-    ) -> some View {
-        let leftW = min(max(geo.size.width * 0.44, 310), 470)
-        let coverSide = min(max(geo.size.height * 0.42, 168), min(leftW - 56, 286))
-        let durMs = max(state.durationMs, song?.durationMs ?? 0)
-        let progRatio = durMs > 0 ? min(max(Double(state.positionMs) / Double(durMs), 0), 1) : 0
-
-        return HStack(spacing: 0) {
-            // 左栏：顶栏控制 + 封面/黑胶舞台 + 紧凑播控 Dock
-            VStack(spacing: 0) {
-                HStack(spacing: 8) {
-                    Button {
-                        BreezeHaptics.selection()
-                        onDismiss()
-                    } label: {
-                        Image(systemName: "chevron.down")
-                            .font(.system(size: 15, weight: .bold))
-                            .foregroundStyle(.white)
-                            .frame(width: 34, height: 34)
-                            .background(Circle().fill(Color.white.opacity(0.14)))
                     }
-                    .buttonStyle(BreezeSoftPressButtonStyle())
-                    .accessibilityLabel("收起播放页")
-                    .accessibilityIdentifier("breeze.player.dismiss")
-
-                    Spacer()
-
-                    // 横屏专属：一键切换精密黑胶 / 棱镜方封
-                    Button {
-                        BreezeHaptics.selection()
-                        withAnimation(BreezeMotion.expressiveMicro) {
-                            landscapePreferVinyl.toggle()
-                        }
-                    } label: {
-                        HStack(spacing: 4) {
-                            Image(systemName: landscapePreferVinyl ? "opticaldisc" : "square.roundedbottom")
-                                .font(.system(size: 11.5, weight: .semibold))
-                            Text(landscapePreferVinyl ? "黑胶" : "方封")
-                                .font(.system(size: 11.5, weight: .semibold))
-                        }
-                        .foregroundStyle(Color.white.opacity(0.88))
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 6)
-                        .background(Capsule().fill(Color.white.opacity(0.14)))
-                    }
-                    .buttonStyle(BreezeSoftPressButtonStyle())
-
-                    ZStack {
-                        Circle().fill(Color.white.opacity(0.14)).frame(width: 34, height: 34)
-                        BreezeAirPlayRoutePickerView(tintColor: .white, activeTintColor: stageAccent)
-                            .frame(width: 24, height: 24)
-                    }
-
-                    Button {
-                        BreezeHaptics.selection()
-                        activeSubSheet = .more
-                    } label: {
-                        Image(systemName: "ellipsis")
-                            .font(.system(size: 14, weight: .bold))
-                            .foregroundStyle(.white)
-                            .frame(width: 34, height: 34)
-                            .background(Circle().fill(Color.white.opacity(0.14)))
-                    }
-                    .buttonStyle(BreezeSoftPressButtonStyle())
-                }
-                .padding(.top, max(geo.safeAreaInsets.top, 10) + 4)
-                .padding(.horizontal, 18)
-
-                Spacer(minLength: 6)
-
-                // 横屏视觉封面
-                if landscapePreferVinyl {
-                    MasterVinylTurntableView(
-                        coverUrl: song?.coverUrl ?? "",
-                        songId: song?.id ?? "",
-                        accentColor: stageAccent,
-                        isPlaying: state.isPlaying,
-                        isBuffering: state.isBuffering,
-                        playbackProgress: progRatio,
-                        baseDiscDiameter: coverSide,
-                        canSwipeSwitch: state.queue.count > 1,
-                        onTapStage: { showHdArtworkCover = true },
-                        onLongPressArtwork: { showHdArtworkCover = true },
-                        onPrevious: bindings.actions.onPrevious,
-                        onNext: bindings.actions.onNext
+                    .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.82))
+                    .accessibilityLabel(
+                        state.isFavorite
+                            ? breezeText("取消喜欢", "Remove from favorites", isEnglish: isEnglish)
+                            : breezeText("收藏喜欢", "Add to favorites", isEnglish: isEnglish)
                     )
-                } else {
-                    PrismSquareCoverView(
-                        coverUrl: song?.coverUrl ?? "",
-                        accentPrimarySRGB: meshColors.dominantAccentSRGB,
-                        accentSecondarySRGB: meshColors.secondaryAccentSRGB,
-                        isPlaying: state.isPlaying,
-                        size: coverSide,
-                        canSwipeSwitch: state.queue.count > 1,
-                        onTapStage: { showHdArtworkCover = true },
-                        onLongPressArtwork: { showHdArtworkCover = true },
-                        onPrevious: bindings.actions.onPrevious,
-                        onNext: bindings.actions.onNext
-                    )
-                }
+                    .accessibilityIdentifier("breeze.player.favorite")
 
-                Spacer(minLength: 6)
-
-                // 横屏底部集成播控 Dock
-                VStack(spacing: 8) {
-                    trackMetadataAndActionRow(
-                        state: state,
-                        primaryInk: .white,
-                        secondaryInk: Color.white.opacity(0.68),
-                        accent: stageAccent
-                    )
-
-                    utilityBadgeStrip(
-                        state: state,
-                        primaryInk: .white,
-                        controlFill: Color.white.opacity(0.14),
-                        accent: stageAccent
-                    )
-
-                    BreezeCometProgressBar(
-                        song: song,
-                        state: state,
-                        livePositionMsProvider: bindings.actions.livePositionMsProvider,
-                        accentColor: stageAccent,
-                        trackColor: Color.white.opacity(0.22),
-                        textColor: Color.white.opacity(0.68),
-                        onSeekToMs: bindings.actions.onSeekToMs
-                    )
-
-                    primaryTransportBar(
-                        state: state,
-                        primaryInk: .white,
-                        playButtonGlyphColor: Color(rgbHex: 0x0A101D),
-                        controlFill: Color.white.opacity(0.14),
-                        accent: stageAccent,
-                        isCompact: true
-                    )
-                }
-                .padding(.horizontal, 18)
-                .padding(.bottom, max(geo.safeAreaInsets.bottom, 12) + 4)
-            }
-            .frame(width: leftW)
-            .padding(.leading, geo.safeAreaInsets.leading)
-
-            // 精致纵向分隔细线
-            Rectangle()
-                .fill(Color.white.opacity(0.08))
-                .frame(width: 0.7)
-                .padding(.vertical, 24)
-
-            // 右栏：全高实时逐字流光歌词舞台
-            DedicatedLyricView(
-                bindings: bindings,
-                roles: roles,
-                meshColors: meshColors,
-                isLandscapeCompactPane: true,
-                onTapReturnToCover: nil,
-                onOpenLyricSettings: { activeSubSheet = .lyricSettings },
-                onOpenLyricPoster: { activeSubSheet = .lyricPoster }
-            )
-            .padding(.top, max(geo.safeAreaInsets.top, 10))
-            .padding(.bottom, max(geo.safeAreaInsets.bottom, 10))
-            .padding(.trailing, geo.safeAreaInsets.trailing)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-        }
-    }
-
-    // MARK: - Shared Interactive Sub-Sections
-
-    private func trackMetadataAndActionRow(
-        state: PlayerStageState,
-        primaryInk: Color,
-        secondaryInk: Color,
-        accent: Color
-    ) -> some View {
-        HStack(spacing: 12) {
-            VStack(alignment: .leading, spacing: 3) {
-                BreezeMarqueeText(
-                    text: song?.title.isEmpty == false ? (song?.title ?? "") : "微风音乐",
-                    font: .system(size: 21, weight: .bold, design: .rounded),
-                    color: primaryInk,
-                    alignment: .leading,
-                    isActive: isPresented && scenePhase == .active
-                )
-
-                HStack(spacing: 6) {
                     Button {
                         if let song {
                             BreezeHaptics.selection()
-                            let first = PlayerFormatting.parseArtistNames(song.artist).first
-                            bindings.actions.onOpenArtist(song, first)
+                            bindings.actions.onAddToPlaylist(song)
                         }
                     } label: {
-                        Text(song?.artist.isEmpty == false ? (song?.artist ?? "") : "轻点挑选歌曲")
-                            .font(.system(size: 13.5, weight: .medium))
-                            .foregroundStyle(secondaryInk)
-                            .lineLimit(1)
+                        PlumpPlaylistAddGlyph(
+                            color: primaryInk.opacity(0.88),
+                            accentColor: stageAccent
+                        )
+                        .frame(width: 24, height: 24)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.84))
+                    .disabled(song == nil)
+                    .accessibilityLabel(breezeText("添加到歌单", "Add to playlist", isEnglish: isEnglish))
+                    .accessibilityIdentifier("breeze.player.addToPlaylist")
 
-                    if let song {
-                        let cleanAlbum = PlayerFormatting.sanitizeAlbumName(song.album)
-                        if !cleanAlbum.isEmpty {
-                            Text("·")
-                                .foregroundStyle(secondaryInk.opacity(0.6))
-                            Button {
-                                BreezeHaptics.selection()
-                                bindings.actions.onOpenAlbum(song)
-                            } label: {
-                                Text(cleanAlbum)
-                                    .font(.system(size: 13, weight: .regular))
-                                    .foregroundStyle(secondaryInk.opacity(0.82))
-                                    .lineLimit(1)
-                            }
-                            .buttonStyle(.plain)
-                        }
+                    Button {
+                        BreezeHaptics.selection()
+                        activeSubSheet = .lyricPoster
+                    } label: {
+                        PlumpPosterSparkleGlyph(
+                            color: primaryInk.opacity(0.86),
+                            accentColor: stageAccent
+                        )
+                        .frame(width: 22, height: 22)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.84))
+                    .accessibilityLabel(breezeText("歌词海报", "Lyric poster", isEnglish: isEnglish))
+                    .accessibilityIdentifier("breeze.player.poster")
+                }
+                .padding(.trailing, 14)
+                .padding(.bottom, 4)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+            // 下半部歌词预览 + 5 图标工具栏 + 彗星进度条 + 5 按钮主播控栏（iPad 竖屏优雅控宽）
+            VStack(spacing: 0) {
+                // 2. 精选歌词预览带（点击进入全屏逐字歌词页）
+                PortraitLyricPreviewStrip(
+                    bindings: bindings,
+                    roles: roles,
+                    meshColors: meshColors,
+                    primaryInk: primaryInk,
+                    secondaryInk: secondaryInk
+                ) {
+                    withAnimation(BreezeMotion.resolved(BreezeMotion.spatialSheetEnter, reducedMotion: reduceMotion)) {
+                        showLyricView = true
                     }
                 }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 22)
+                .padding(.top, 2)
+                .accessibilityIdentifier("breeze.player.lyric.preview")
+                .accessibilityAddTraits(.isButton)
 
-            // 评论入口带计数角标
-            if let song {
-                Button {
-                    BreezeHaptics.lightImpact(intensity: 0.68)
-                    bindings.actions.onOpenComments(song)
-                } label: {
-                    ZStack(alignment: .topTrailing) {
-                        Image(systemName: "bubble.right")
-                            .font(.system(size: 20, weight: .medium))
-                            .foregroundStyle(primaryInk.opacity(0.86))
-                            .frame(width: 38, height: 38)
+                // 3. 5 图标等距无框饱满功能栏（横屏宽幅 / 悬浮歌词 / 蝰蛇音效 / 带计数评论 / 更多）
+                portraitFiveIconBar(
+                    state: state,
+                    primaryInk: primaryInk,
+                    stageAccent: stageAccent,
+                    secondaryAccent: meshColors.secondaryAccent
+                )
+                .padding(.horizontal, 26)
+                .padding(.top, 8)
 
-                        let badge = PlayerFormatting.formatCommentCount(state.commentCount)
-                        if !badge.isEmpty {
-                            Text(badge)
-                                .font(.system(size: 9, weight: .bold, design: .rounded))
-                                .foregroundStyle(primaryInk)
-                                .padding(.horizontal, 4.5)
-                                .padding(.vertical, 1)
-                                .background(Capsule().fill(accent.opacity(0.85)))
-                                .offset(x: 4, y: 1)
-                        }
-                    }
-                }
-                .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.88))
-                .accessibilityLabel("查看评论")
-            }
+                // 4. 高精度彗星拖尾进度条（含 Climax 30s 区间标亮 + 发光核心 + 底部等宽时间戳）
+                BreezeCometProgressBar(
+                    song: song,
+                    state: state,
+                    livePositionMsProvider: bindings.actions.livePositionMsProvider,
+                    accentColor: stageAccent,
+                    secondaryAccent: meshColors.secondaryAccent,
+                    trackColor: trackBg,
+                    textColor: secondaryInk,
+                    inlineTimestamps: false,
+                    isCompact: false,
+                    onSeekToMs: bindings.actions.onSeekToMs
+                )
+                .padding(.horizontal, 24)
+                .padding(.top, 6)
 
-            // 红心收藏按钮
-            Button {
-                BreezeHaptics.favoritePop()
-                bindings.actions.onToggleFavorite()
-            } label: {
-                Image(systemName: state.isFavorite ? "heart.fill" : "heart")
-                    .font(.system(size: 22, weight: .semibold))
-                    .foregroundStyle(state.isFavorite ? Color(rgbHex: 0xFF4D79) : primaryInk.opacity(0.86))
-                    .scaleEffect(state.isFavorite ? 1.08 : 1.0)
-                    .animation(BreezeMotion.expressiveMicro, value: state.isFavorite)
-                    .frame(width: 38, height: 38)
+                // 5. 五大播放主控按钮（模式 / 上一首 / 64pt 动态封面渐变播停主圆 / 下一首 / 队列音符）
+                primaryTransportBar(
+                    state: state,
+                    primaryInk: primaryInk,
+                    isLightBottomSurface: isLightBottomSurface,
+                    accent: stageAccent,
+                    isCompact: false
+                )
+                .padding(.horizontal, 22)
+                .padding(.top, 10)
             }
-            .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.86))
-            .accessibilityLabel(state.isFavorite ? "取消喜欢" : "收藏喜欢")
+            .frame(maxWidth: isLargePortrait ? 520 : .infinity)
+            .padding(.bottom, max(geo.safeAreaInsets.bottom, 12) + 8)
         }
     }
 
-    private func utilityBadgeStrip(
+    private func portraitFiveIconBar(
         state: PlayerStageState,
         primaryInk: Color,
-        controlFill: Color,
-        accent: Color
+        stageAccent: Color,
+        secondaryAccent: Color
     ) -> some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 8) {
-                // 音质切换徽章
-                badgeButton(
-                    icon: "hifispeaker.2",
-                    title: state.currentQualityLabel.isEmpty ? state.preferredQuality.shortBadge : state.currentQualityLabel,
-                    isHighlighted: state.preferredQuality >= .lossless,
-                    primaryInk: primaryInk,
-                    fill: controlFill,
-                    accent: accent
-                ) {
-                    BreezeHaptics.selection()
-                    activeSubSheet = .quality
-                }
+        let pipEnabled = state.lyricSyncExtras.pipFloatingLyricEnabled
+        let effectEnabled = state.audioEffectConfig.isEnabled
+        let commentBadge = PlayerFormatting.formatCommentCount(state.commentCount)
 
-                // 声场与 10 段 PEQ 工作台
-                badgeButton(
-                    icon: "waveform.path.ecg",
-                    title: state.audioEffectConfig.isEnabled ? state.audioEffectConfig.currentPreset.label : "音效",
-                    isHighlighted: state.audioEffectConfig.isEnabled,
-                    primaryInk: primaryInk,
-                    fill: controlFill,
-                    accent: accent
-                ) {
-                    BreezeHaptics.selection()
-                    activeSubSheet = .audioEffect
+        return HStack(spacing: 0) {
+            // 1. 横屏 / 宽幅舞台切换
+            Button {
+                BreezeHaptics.selection()
+                let enteringWide = !forceLandscapePreview
+                withAnimation(BreezeMotion.resolved(BreezeMotion.spatialSheetEnter, reducedMotion: reduceMotion)) {
+                    forceLandscapePreview = enteringWide
                 }
-
-                // 心流白噪音与专注舱
-                badgeButton(
-                    icon: "cloud.rain",
-                    title: state.focusPodState.isRunning
-                        ? state.focusPodState.formattedRemaining
-                        : (state.ambientMixerState.masterEnabled ? "白噪音" : "专注舱"),
-                    isHighlighted: state.focusPodState.isRunning || state.ambientMixerState.masterEnabled,
-                    primaryInk: primaryInk,
-                    fill: controlFill,
-                    accent: accent
-                ) {
-                    BreezeHaptics.selection()
-                    activeSubSheet = .focusPod
+                if enteringWide {
+                    bindings.actions.onToast(
+                        breezeText("已切换宽幅舞台，轻点左上角返回竖屏", "Wide stage preview active; tap top-left to return", isEnglish: isEnglish)
+                    )
                 }
+            } label: {
+                PlumpLandscapeModeGlyph(
+                    color: primaryInk.opacity(0.88),
+                    accentColor: stageAccent
+                )
+                .frame(width: 24, height: 24)
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.85))
+            .accessibilityLabel(breezeText("横屏宽幅舞台", "Landscape wide stage", isEnglish: isEnglish))
+            .accessibilityIdentifier("breeze.player.landscape")
 
-                // Climax 30s 副歌速刷一键解锁全曲
-                if state.climaxModeEnabled && !state.climaxUnlockedForCurrentSong {
-                    badgeButton(
-                        icon: "flame.fill",
-                        title: "解锁完整版",
-                        isHighlighted: true,
-                        primaryInk: primaryInk,
-                        fill: controlFill,
-                        accent: accent
-                    ) {
-                        BreezeHaptics.mediumImpact()
-                        bindings.actions.onUnlockFullTrack()
+            Spacer(minLength: 0)
+
+            // 2. 画中画悬浮歌词
+            Button {
+                BreezeHaptics.lightImpact(intensity: 0.7)
+                bindings.actions.onTogglePipFloatingLyric()
+            } label: {
+                ZStack(alignment: .topTrailing) {
+                    PlumpPipLyricGlyph(
+                        enabled: pipEnabled,
+                        color: pipEnabled ? stageAccent : primaryInk.opacity(0.88),
+                        accentColor: secondaryAccent
+                    )
+                    .frame(width: 24, height: 24)
+
+                    if pipEnabled {
+                        Circle()
+                            .fill(secondaryAccent)
+                            .frame(width: 6, height: 6)
+                            .offset(x: 4, y: -2)
                     }
                 }
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.85))
+            .accessibilityLabel(breezeText("悬浮歌词", "Floating lyrics", isEnglish: isEnglish))
+            .accessibilityIdentifier("breeze.player.pip")
 
-                // 外部蓝牙/USB DAC 路由实时显示
-                if routeMonitor.isExternalBluetoothOrAirPlay {
-                    HStack(spacing: 4) {
-                        Image(systemName: routeMonitor.routeSymbolName)
-                            .font(.system(size: 10.5, weight: .semibold))
-                        Text(routeMonitor.routeLabel)
-                            .font(.system(size: 11, weight: .medium))
+            Spacer(minLength: 0)
+
+            // 3. 蝰蛇音效工作台 (5 柱饱满波形 + 激活圆点)
+            Button {
+                BreezeHaptics.selection()
+                activeSubSheet = .audioEffect
+            } label: {
+                ZStack(alignment: .topTrailing) {
+                    PlumpAudioWaveGlyph(
+                        color: effectEnabled ? stageAccent : primaryInk.opacity(0.88),
+                        accentColor: effectEnabled ? secondaryAccent : stageAccent
+                    )
+                    .frame(width: 24, height: 24)
+
+                    if effectEnabled {
+                        Circle()
+                            .fill(secondaryAccent)
+                            .frame(width: 6, height: 6)
+                            .offset(x: 4, y: -2)
+                    }
+                }
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.85))
+            .accessibilityLabel(breezeText("音效与声场工作台", "Audio effects & EQ", isEnglish: isEnglish))
+            .accessibilityIdentifier("breeze.player.audioEffect")
+
+            Spacer(minLength: 0)
+
+            // 4. 歌曲评论入口（带紧凑右上角计数角标）
+            Button {
+                if let song {
+                    BreezeHaptics.lightImpact(intensity: 0.68)
+                    bindings.actions.onOpenComments(song)
+                }
+            } label: {
+                ZStack(alignment: .topTrailing) {
+                    PlumpCommentBubbleGlyph(
+                        inkColor: primaryInk.opacity(0.90),
+                        accentColor: stageAccent
+                    )
+                    .frame(width: 23, height: 23)
+                    .offset(x: commentBadge.isEmpty ? 0 : -4, y: commentBadge.isEmpty ? 0 : 2)
+
+                    if !commentBadge.isEmpty {
+                        Text(commentBadge)
+                            .font(.system(size: 9, weight: .heavy, design: .rounded))
+                            .foregroundStyle(primaryInk)
                             .lineLimit(1)
+                            .padding(.horizontal, 4.5)
+                            .padding(.vertical, 1.5)
+                            .background(
+                                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                    .fill(stageAccent.opacity(0.28))
+                            )
+                            .offset(x: 9, y: -6)
                     }
-                    .foregroundStyle(primaryInk.opacity(0.82))
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 5.5)
-                    .background(Capsule().fill(controlFill))
                 }
+                .frame(minWidth: 46, minHeight: 44)
+                .contentShape(Rectangle())
             }
+            .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.86))
+            .disabled(song == nil)
+            .accessibilityLabel(breezeText("查看评论", "Comments", isEnglish: isEnglish))
+            .accessibilityIdentifier("breeze.player.comments")
+
+            Spacer(minLength: 0)
+
+            // 5. 更多控制菜单（3 枚饱满水平圆点）
+            Button {
+                BreezeHaptics.selection()
+                activeSubSheet = .more
+            } label: {
+                PlumpMoreDotsGlyph(color: primaryInk.opacity(0.88))
+                    .frame(width: 24, height: 24)
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.85))
+            .accessibilityLabel(breezeText("更多播放设置", "More playback controls", isEnglish: isEnglish))
+            .accessibilityIdentifier("breeze.player.more")
         }
     }
 
-    private func badgeButton(
-        icon: String,
-        title: String,
-        isHighlighted: Bool,
-        primaryInk: Color,
-        fill: Color,
-        accent: Color,
-        action: @escaping () -> Void
+    // MARK: - Landscape / iPad Merged Dual-Pane Stage (1:1 Android player-landscape.jpg)
+
+    private func landscapeDualPaneStage(
+        stageSize: CGSize,
+        state: PlayerStageState,
+        stageAccent: Color,
+        isForcedLandscape: Bool
     ) -> some View {
-        Button(action: action) {
-            HStack(spacing: 4.5) {
-                Image(systemName: icon)
-                    .font(.system(size: 11, weight: .semibold))
-                Text(title)
-                    .font(.system(size: 11.5, weight: .semibold, design: .rounded))
-                    .lineLimit(1)
+        let isCompactHeight = stageSize.height < 500
+        let leftW = min(max(stageSize.width * 0.45, 290), 480)
+        let durMs = max(state.durationMs, song?.durationMs ?? 0)
+        let progRatio = durMs > 0 ? min(max(Double(state.positionMs) / Double(durMs), 0), 1) : 0
+
+        return ZStack(alignment: .top) {
+            HStack(spacing: 0) {
+                // 左栏 (~45%): 居中黑胶/棱镜方封 + 极简紧凑底部播控坞（无竖向分割线、无杂乱胶囊栏）
+                VStack(spacing: 0) {
+                    Spacer(minLength: isCompactHeight ? 24 : 38)
+                        .frame(maxHeight: isCompactHeight ? 28 : 44)
+
+                    // 封面舞台（轻点丝滑切换黑胶 ↔ 棱镜方封，长按查看高清原图）
+                    GeometryReader { coverGeo in
+                        let availW = max(coverGeo.size.width - 16, 150)
+                        let availH = max(coverGeo.size.height - 10, 140)
+                        let vinylD = min(max(min(availW / (356.0 / 304.0), availH / (376.0 / 304.0)), 148), isCompactHeight ? 220 : 292)
+                        let squareD = min(max(min(availW * 0.78, availH * 0.80), 148), isCompactHeight ? 210 : 274)
+
+                        Group {
+                            if landscapePreferVinyl {
+                                MasterVinylTurntableView(
+                                    coverUrl: song?.coverUrl ?? "",
+                                    songId: song?.id ?? "",
+                                    accentColor: stageAccent,
+                                    isPlaying: state.isPlaying,
+                                    isBuffering: state.isBuffering,
+                                    playbackProgress: progRatio,
+                                    baseDiscDiameter: vinylD,
+                                    canSwipeSwitch: state.queue.count > 1,
+                                    onTapStage: {
+                                        withAnimation(BreezeMotion.resolved(BreezeMotion.expressiveMicro, reducedMotion: reduceMotion)) {
+                                            landscapePreferVinyl.toggle()
+                                        }
+                                    },
+                                    onLongPressArtwork: { showHdArtworkCover = true },
+                                    onPrevious: bindings.actions.onPrevious,
+                                    onNext: bindings.actions.onNext
+                                )
+                            } else {
+                                PrismSquareCoverView(
+                                    coverUrl: song?.coverUrl ?? "",
+                                    accentPrimarySRGB: meshColors.dominantAccentSRGB,
+                                    accentSecondarySRGB: meshColors.secondaryAccentSRGB,
+                                    isPlaying: state.isPlaying,
+                                    size: squareD,
+                                    canSwipeSwitch: state.queue.count > 1,
+                                    onTapStage: {
+                                        withAnimation(BreezeMotion.resolved(BreezeMotion.expressiveMicro, reducedMotion: reduceMotion)) {
+                                            landscapePreferVinyl.toggle()
+                                        }
+                                    },
+                                    onLongPressArtwork: { showHdArtworkCover = true },
+                                    onPrevious: bindings.actions.onPrevious,
+                                    onNext: bindings.actions.onNext
+                                )
+                            }
+                        }
+                        .frame(width: coverGeo.size.width, height: coverGeo.size.height, alignment: .center)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+                    // 底部紧凑播控坞：左歌名/歌手 + 右红心、内嵌两端时间戳彗星进度条、5 枚播控主按钮
+                    VStack(spacing: isCompactHeight ? 4 : 8) {
+                        HStack(spacing: 10) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                BreezeMarqueeText(
+                                    text: (song?.title.isEmpty == false ? song?.title : nil)
+                                        ?? breezeText("微风音乐", "BreezeMusic", isEnglish: isEnglish),
+                                    font: .system(size: isCompactHeight ? 16 : 19, weight: .bold, design: .rounded),
+                                    color: .white,
+                                    alignment: .leading,
+                                    isActive: isPresented && scenePhase == .active
+                                )
+
+                                Button {
+                                    if let song {
+                                        BreezeHaptics.selection()
+                                        let first = PlayerFormatting.parseArtistNames(song.artist).first
+                                        bindings.actions.onOpenArtist(song, first)
+                                    }
+                                } label: {
+                                    Text(
+                                        (song?.artist.isEmpty == false ? song?.artist : nil)
+                                            ?? breezeText("未知歌手", "Unknown Artist", isEnglish: isEnglish)
+                                    )
+                                    .font(.system(size: isCompactHeight ? 12 : 13.5, weight: .medium))
+                                    .foregroundStyle(Color.white.opacity(0.68))
+                                    .lineLimit(1)
+                                    .truncationMode(.tail)
+                                }
+                                .buttonStyle(.plain)
+                                .disabled(song == nil)
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+
+                            Button {
+                                triggerFavoriteAction()
+                            } label: {
+                                PlumpHeartGlyph(
+                                    isFavorite: state.isFavorite,
+                                    color: state.isFavorite ? Color(rgbHex: 0xFF4D6D) : Color.white.opacity(0.86)
+                                )
+                                .frame(width: isCompactHeight ? 19 : 22, height: isCompactHeight ? 19 : 22)
+                                .scaleEffect(favoriteBurstScale)
+                                .frame(width: 44, height: 44)
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.82))
+                            .accessibilityLabel(
+                                state.isFavorite
+                                    ? breezeText("取消喜欢", "Remove from favorites", isEnglish: isEnglish)
+                                    : breezeText("收藏喜欢", "Add to favorites", isEnglish: isEnglish)
+                            )
+                            .accessibilityIdentifier("breeze.player.favorite")
+                        }
+
+                        BreezeCometProgressBar(
+                            song: song,
+                            state: state,
+                            livePositionMsProvider: bindings.actions.livePositionMsProvider,
+                            accentColor: stageAccent,
+                            secondaryAccent: meshColors.secondaryAccent,
+                            trackColor: Color.white.opacity(0.20),
+                            textColor: Color.white.opacity(0.66),
+                            inlineTimestamps: true,
+                            isCompact: isCompactHeight,
+                            onSeekToMs: bindings.actions.onSeekToMs
+                        )
+
+                        primaryTransportBar(
+                            state: state,
+                            primaryInk: .white,
+                            isLightBottomSurface: false,
+                            accent: stageAccent,
+                            isCompact: true
+                        )
+                    }
+                    .padding(.horizontal, isCompactHeight ? 16 : 24)
+                    .padding(.bottom, isCompactHeight ? 8 : 16)
+                }
+                .frame(width: leftW)
+
+                // 右栏（灵活剩余宽度）：全高纯净逐字流光歌词舞台（零垂直硬分割线）
+                DedicatedLyricView(
+                    bindings: bindings,
+                    roles: roles,
+                    meshColors: meshColors,
+                    isLandscapeCompactPane: true,
+                    onTapReturnToCover: nil,
+                    onOpenLyricSettings: { activeSubSheet = .lyricSettings },
+                    onOpenLyricPoster: { activeSubSheet = .lyricPoster }
+                )
+                .padding(.top, isCompactHeight ? 24 : 36)
+                .padding(.bottom, isCompactHeight ? 8 : 14)
+                .padding(.leading, 8)
+                .padding(.trailing, isCompactHeight ? 18 : 28)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
-            .foregroundStyle(isHighlighted ? accent : primaryInk.opacity(0.86))
-            .padding(.horizontal, 10.5)
-            .padding(.vertical, 5.5)
-            .background(
-                Capsule(style: .continuous)
-                    .fill(isHighlighted ? accent.opacity(0.18) : fill)
-            )
-            .overlay(
-                Capsule(style: .continuous)
-                    .strokeBorder(isHighlighted ? accent.opacity(0.45) : Color.clear, lineWidth: 0.7)
-            )
+
+            // 极简悬浮无框顶栏覆盖层（左纯无框返回箭头，右纯无框样式/更多图标，零圆形底框）
+            HStack {
+                Button {
+                    BreezeHaptics.selection()
+                    if isForcedLandscape {
+                        withAnimation(BreezeMotion.resolved(BreezeMotion.spatialSheetEnter, reducedMotion: reduceMotion)) {
+                            forceLandscapePreview = false
+                        }
+                    } else {
+                        onDismiss()
+                    }
+                } label: {
+                    Image(systemName: "arrow.left")
+                        .font(.system(size: 22, weight: .semibold))
+                        .foregroundStyle(Color.white.opacity(0.90))
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.86))
+                .accessibilityLabel(
+                    isForcedLandscape
+                        ? breezeText("返回竖屏播放页", "Exit wide stage", isEnglish: isEnglish)
+                        : breezeText("收起播放页", "Dismiss player", isEnglish: isEnglish)
+                )
+                .accessibilityIdentifier("breeze.player.dismiss")
+
+                Spacer()
+
+                Button {
+                    BreezeHaptics.selection()
+                    activeSubSheet = .more
+                } label: {
+                    Image(systemName: "photo.on.rectangle.angled")
+                        .font(.system(size: 21, weight: .medium))
+                        .foregroundStyle(Color.white.opacity(0.88))
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.86))
+                .accessibilityLabel(breezeText("外观与更多控制", "Styles and more controls", isEnglish: isEnglish))
+                .accessibilityIdentifier("breeze.player.more")
+            }
+            .padding(.horizontal, isCompactHeight ? 12 : 20)
+            .padding(.top, isCompactHeight ? 4 : 8)
         }
-        .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.93))
     }
+
+    // MARK: - Shared 5-Button Primary Playback Transport Bar
 
     private func primaryTransportBar(
         state: PlayerStageState,
         primaryInk: Color,
-        playButtonGlyphColor: Color,
-        controlFill: Color,
+        isLightBottomSurface: Bool,
         accent: Color,
         isCompact: Bool
     ) -> some View {
-        let playBtnSize: CGFloat = isCompact ? 56 : 68
-        let skipIconSize: CGFloat = isCompact ? 22 : 26
-        let sideIconSize: CGFloat = isCompact ? 18 : 20
+        let playBtnSize: CGFloat = isCompact ? 58 : 64
+        let skipGlyphSize: CGFloat = isCompact ? 26 : 30
+        let modeGlyphSize: CGFloat = isCompact ? 21 : 24
 
         return HStack(spacing: 0) {
-            // 播放模式
+            // 1. 播放模式
             Button {
                 BreezeHaptics.selection()
                 bindings.actions.onCyclePlayMode()
             } label: {
-                Image(systemName: playModeSymbol(state.playMode))
-                    .font(.system(size: sideIconSize, weight: .semibold))
-                    .foregroundStyle(primaryInk.opacity(0.84))
-                    .frame(width: 44, height: 44)
+                PlumpPlayModeGlyph(
+                    playMode: state.playMode,
+                    inkColor: primaryInk.opacity(0.88),
+                    accentColor: accent
+                )
+                .frame(width: modeGlyphSize, height: modeGlyphSize)
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
             }
-            .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.88))
-            .accessibilityLabel("切换播放模式，当前 \(state.playMode.label)")
+            .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.86))
+            .accessibilityLabel(
+                breezeText(
+                    "切换播放模式，当前 \(state.playMode.label)",
+                    "Cycle play mode, current \(state.playMode.label)",
+                    isEnglish: isEnglish
+                )
+            )
+            .accessibilityIdentifier("breeze.player.playmode")
 
             Spacer()
 
-            // 上一首
+            // 2. 上一首
             Button {
                 BreezeHaptics.lightImpact(intensity: 0.78)
                 bindings.actions.onPrevious()
             } label: {
-                Image(systemName: "backward.end.fill")
-                    .font(.system(size: skipIconSize, weight: .semibold))
-                    .foregroundStyle(primaryInk)
+                PlumpSkipGlyph(isNext: false, color: primaryInk)
+                    .frame(width: skipGlyphSize, height: skipGlyphSize)
                     .frame(width: 48, height: 48)
+                    .contentShape(Rectangle())
             }
-            .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.88))
-            .accessibilityLabel("上一首")
+            .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.86))
+            .accessibilityLabel(breezeText("上一首", "Previous track", isEnglish: isEnglish))
+            .accessibilityIdentifier("breeze.player.previous")
 
             Spacer()
 
-            // 主播停圆形光感主按钮
+            // 3. 主播停圆形动态封面渐变光感主按钮（64pt 竖屏 / 58pt 横屏，纯净白色形变图元）
             Button {
                 BreezeHaptics.mediumImpact(intensity: 0.82)
                 bindings.actions.onTogglePlayPause()
             } label: {
                 ZStack {
                     Circle()
-                        .fill(primaryInk)
+                        .fill(
+                            RadialGradient(
+                                colors: [
+                                    accent.opacity(state.isPlaying ? 0.34 : 0.18),
+                                    roles.primary.opacity(0.10),
+                                    Color.clear
+                                ],
+                                center: .center,
+                                startRadius: playBtnSize * 0.35,
+                                endRadius: playBtnSize * 0.68
+                            )
+                        )
+                        .frame(width: playBtnSize + 14, height: playBtnSize + 14)
+
+                    Circle()
+                        .fill(
+                            LinearGradient(
+                                colors: [accent, roles.primary],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            )
+                        )
                         .frame(width: playBtnSize, height: playBtnSize)
-                        .shadow(color: accent.opacity(0.32), radius: 14, x: 0, y: 6)
+                        .shadow(color: accent.opacity(0.38), radius: 14, x: 0, y: 6)
 
                     if state.isBuffering {
                         ProgressView()
-                            .tint(playButtonGlyphColor)
+                            .tint(.white)
                     } else {
                         PlayerPlayPauseMorphGlyph(
                             isPlaying: state.isPlaying,
-                            color: playButtonGlyphColor,
-                            size: isCompact ? 20 : 24
+                            color: .white,
+                            size: isCompact ? 22 : 25
                         )
                     }
                 }
             }
             .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.90))
-            .accessibilityLabel(state.isPlaying ? "暂停播放" : "开始播放")
+            .accessibilityLabel(
+                state.isPlaying
+                    ? breezeText("暂停播放", "Pause", isEnglish: isEnglish)
+                    : breezeText("开始播放", "Play", isEnglish: isEnglish)
+            )
+            .accessibilityIdentifier("breeze.player.playpause")
 
             Spacer()
 
-            // 下一首
+            // 4. 下一首
             Button {
                 BreezeHaptics.lightImpact(intensity: 0.78)
                 bindings.actions.onNext()
             } label: {
-                Image(systemName: "forward.end.fill")
-                    .font(.system(size: skipIconSize, weight: .semibold))
-                    .foregroundStyle(primaryInk)
+                PlumpSkipGlyph(isNext: true, color: primaryInk)
+                    .frame(width: skipGlyphSize, height: skipGlyphSize)
                     .frame(width: 48, height: 48)
+                    .contentShape(Rectangle())
             }
-            .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.88))
-            .accessibilityLabel("下一首")
+            .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.86))
+            .accessibilityLabel(breezeText("下一首", "Next track", isEnglish: isEnglish))
+            .accessibilityIdentifier("breeze.player.next")
 
             Spacer()
 
-            // 播放队列
+            // 5. 播放队列（BreezeDesignSystem 三横线 + 青色音符图标）
             Button {
                 BreezeHaptics.selection()
                 activeSubSheet = .queue
             } label: {
-                Image(systemName: "list.bullet")
-                    .font(.system(size: sideIconSize, weight: .semibold))
-                    .foregroundStyle(primaryInk.opacity(0.84))
-                    .frame(width: 44, height: 44)
+                BreezeMiniQueueNoteIcon(
+                    isDark: !isLightBottomSurface,
+                    primaryColor: primaryInk,
+                    cyanColor: accent
+                )
+                .frame(width: 22, height: 22)
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
             }
-            .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.88))
-            .accessibilityLabel("打开播放队列")
+            .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.86))
+            .accessibilityLabel(breezeText("打开播放队列", "Open play queue", isEnglish: isEnglish))
+            .accessibilityIdentifier("breeze.player.queue")
         }
     }
 
-    private func bottomIconChip(
-        icon: String,
-        label: String,
-        isActive: Bool,
-        primaryInk: Color,
-        accent: Color,
-        action: @escaping () -> Void
-    ) -> some View {
-        Button(action: action) {
-            VStack(spacing: 3) {
-                Image(systemName: icon)
-                    .font(.system(size: 16.5, weight: .medium))
-                Text(label)
-                    .font(.system(size: 10.5, weight: .medium))
-            }
-            .foregroundStyle(isActive ? accent : primaryInk)
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 4)
+    private func triggerFavoriteAction() {
+        BreezeHaptics.favoritePop()
+        bindings.actions.onToggleFavorite()
+        guard !reduceMotion else { return }
+        withAnimation(BreezeMotion.expressiveMicro) {
+            favoriteBurstScale = 1.24
         }
-        .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.90))
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 170_000_000)
+            withAnimation(BreezeMotion.expressiveMicro) {
+                favoriteBurstScale = 1.0
+            }
+        }
     }
 
     // MARK: - Pull-To-Dismiss Physics Gesture
@@ -1148,7 +1345,7 @@ private struct NowPlayingStageInner: View {
             }
     }
 
-    // MARK: - Sub-Sheet Routing
+    // MARK: - Sub-Sheet Routing (Locked Exact Initializers)
 
     @ViewBuilder
     private func subSheetDestination(for sheet: ActivePlayerSubSheet) -> some View {
@@ -1259,31 +1456,27 @@ private struct NowPlayingStageInner: View {
             return [.large]
         }
     }
-
-    private func playModeSymbol(_ mode: PlayMode) -> String {
-        switch mode {
-        case .repeatAll: return "repeat"
-        case .repeatOne: return "repeat.1"
-        case .shuffle: return "shuffle"
-        }
-    }
 }
 
-// MARK: - BreezeCometProgressBar (Climax Range Highlight + Haptic Snap + Tabular Timestamps)
+// MARK: - BreezeCometProgressBar (Glowing Comet Wake + Climax 30s Gold + Haptic Snap + Tabular Timestamps)
 
 /// 彗星尾迹高精度音乐进度条：
-/// - 实时高频进度读取、已缓冲灰轨、Climax 30s 副歌高潮区间高亮段；
-/// - 拖动时轨身丝滑增粗、滑块发光膨胀、触达端点/副歌起点自动触发 Taptic Engine 轻点反馈；
-/// - 两侧等宽数字时间戳 (`MM:SS`) 防数字宽度抖动。
+/// - 实时高频进度读取、已缓冲灰轨、Climax 30s 副歌高潮金色标带与柔光彗星拖尾；
+/// - 支持竖屏双端底部时间戳 (`inlineTimestamps = false`) 与横屏首尾同行时间戳 (`inlineTimestamps = true`)；
+/// - 拖动时轨身丝滑增粗、光晕核心膨胀、触达端点/副歌起点自动触发 Taptic Engine 轻点反馈。
 private struct BreezeCometProgressBar: View {
     let song: Song?
     let state: PlayerStageState
     let livePositionMsProvider: @MainActor () -> Int64
     let accentColor: Color
+    let secondaryAccent: Color
     let trackColor: Color
     let textColor: Color
+    let inlineTimestamps: Bool
+    let isCompact: Bool
     let onSeekToMs: @MainActor (Int64) -> Void
 
+    @Environment(\.breezeIsEnglishUI) private var isEnglish
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -1303,104 +1496,191 @@ private struct BreezeCometProgressBar: View {
             let playFraction = totalMs > 0 ? min(max(Double(safePosMs) / Double(totalMs), 0), 1) : 0
             let bufFraction = totalMs > 0 ? min(max(Double(state.bufferedPositionMs) / Double(totalMs), 0), 1) : 0
 
-            VStack(spacing: 6) {
-                GeometryReader { geo in
-                    let w = max(geo.size.width, 40)
-                    let trackH: CGFloat = isDragging ? 5.5 : 3.5
-                    let thumbD: CGFloat = isDragging ? 15.0 : 9.5
-                    let thumbX = w * CGFloat(playFraction)
-
-                    ZStack(alignment: .leading) {
-                        // 底层轨道
-                        Capsule()
-                            .fill(trackColor)
-                            .frame(height: trackH)
-
-                        // 已缓冲进度轨道
-                        if bufFraction > playFraction {
-                            Capsule()
-                                .fill(Color.white.opacity(0.24))
-                                .frame(width: max(0, w * CGFloat(bufFraction)), height: trackH)
-                        }
-
-                        // Climax 30s 副歌高潮高亮区间标带
-                        if let song, totalMs > 30_000, (state.climaxModeEnabled || song.climaxStartMs > 0) {
-                            let cStart = min(max(Double(song.effectiveClimaxStartMs) / Double(totalMs), 0), 1)
-                            let cEnd = min(max(Double(song.effectiveClimaxEndMs) / Double(totalMs), cStart), 1)
-                            let segW = max(6, w * CGFloat(cEnd - cStart))
-                            Capsule()
-                                .fill(Color(rgbHex: 0xFFB74D, alpha: 0.55))
-                                .frame(width: segW, height: trackH)
-                                .offset(x: w * CGFloat(cStart))
-                        }
-
-                        // 已播进度彗星渐变轨
-                        Capsule()
-                            .fill(
-                                LinearGradient(
-                                    colors: [accentColor.opacity(0.70), accentColor],
-                                    startPoint: .leading,
-                                    endPoint: .trailing
-                                )
-                            )
-                            .frame(width: max(0, thumbX), height: trackH)
-
-                        // 发光拖动圆点
-                        Circle()
-                            .fill(Color.white)
-                            .frame(width: thumbD, height: thumbD)
-                            .shadow(color: accentColor.opacity(isDragging ? 0.75 : 0.40), radius: isDragging ? 8 : 4)
-                            .offset(x: min(max(thumbX - thumbD * 0.5, 0), w - thumbD))
-                    }
-                    .frame(height: 26)
-                    .contentShape(Rectangle())
-                    .gesture(
-                        DragGesture(minimumDistance: 0)
-                            .onChanged { value in
-                                guard totalMs > 0 else { return }
-                                if !isDragging {
-                                    isDragging = true
-                                    BreezeHaptics.prepareSelection()
-                                }
-                                let f = min(max(Double(value.location.x / w), 0), 1)
-                                dragFraction = f
-                                triggerMilestoneHapticIfNeeded(fraction: f, totalMs: totalMs)
-                            }
-                            .onEnded { value in
-                                guard totalMs > 0 else {
-                                    isDragging = false
-                                    return
-                                }
-                                let f = min(max(Double(value.location.x / w), 0), 1)
-                                let targetMs = Int64((Double(totalMs) * f).rounded())
-                                isDragging = false
-                                lastSnappedMilestone = -1
-                                BreezeHaptics.lightImpact(intensity: 0.6)
-                                onSeekToMs(targetMs)
-                            }
-                    )
-                    .animation(.easeOut(duration: 0.14), value: isDragging)
-                }
-                .frame(height: 26)
-
-                // 等宽时间戳行
-                HStack {
+            if inlineTimestamps {
+                HStack(spacing: 10) {
                     Text(PlayerFormatting.formatDuration(safePosMs))
-                        .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                        .font(.system(size: isCompact ? 10.5 : 11.5, weight: isDragging ? .bold : .semibold, design: .monospaced))
                         .foregroundStyle(isDragging ? accentColor : textColor)
-                    Spacer()
-                    if state.climaxModeEnabled && !state.climaxUnlockedForCurrentSong {
-                        Text("副歌高潮片段")
-                            .font(.system(size: 10, weight: .bold))
-                            .foregroundStyle(Color(rgbHex: 0xFFB74D))
-                    }
-                    Spacer()
+                        .frame(minWidth: 36, alignment: .leading)
+
+                    cometTrackBar(
+                        totalMs: totalMs,
+                        playFraction: playFraction,
+                        bufFraction: bufFraction
+                    )
+
                     Text(PlayerFormatting.formatDuration(totalMs))
-                        .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                        .font(.system(size: isCompact ? 10.5 : 11.5, weight: .semibold, design: .monospaced))
                         .foregroundStyle(textColor)
+                        .frame(minWidth: 36, alignment: .trailing)
+                }
+            } else {
+                VStack(spacing: 4) {
+                    cometTrackBar(
+                        totalMs: totalMs,
+                        playFraction: playFraction,
+                        bufFraction: bufFraction
+                    )
+
+                    HStack {
+                        Text(PlayerFormatting.formatDuration(safePosMs))
+                            .font(.system(size: 11, weight: isDragging ? .bold : .semibold, design: .monospaced))
+                            .foregroundStyle(isDragging ? accentColor : textColor)
+                        Spacer()
+                        if state.climaxModeEnabled && !state.climaxUnlockedForCurrentSong {
+                            Text(breezeText("副歌高潮片段", "Chorus Preview", isEnglish: isEnglish))
+                                .font(.system(size: 10, weight: .bold))
+                                .foregroundStyle(Color(rgbHex: 0xFFB74D))
+                        }
+                        Spacer()
+                        Text(PlayerFormatting.formatDuration(totalMs))
+                            .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                            .foregroundStyle(textColor)
+                    }
                 }
             }
         }
+    }
+
+    private func cometTrackBar(
+        totalMs: Int64,
+        playFraction: Double,
+        bufFraction: Double
+    ) -> some View {
+        let hitH: CGFloat = isCompact ? 22 : 28
+
+        return GeometryReader { geo in
+            let w = max(geo.size.width, 40)
+            let trackH: CGFloat = isCompact
+                ? (isDragging ? 5.2 : 3.2)
+                : (isDragging ? 6.4 : 4.2)
+            let thumbD: CGFloat = isCompact
+                ? (isDragging ? 11.5 : 8.0)
+                : (isDragging ? 13.5 : 9.5)
+            let haloD: CGFloat = thumbD * (isDragging ? 2.45 : 2.15)
+            let thumbX = min(max(w * CGFloat(playFraction), 0), w)
+            let wakeW = min(thumbX, isCompact ? 42 : 68)
+
+            ZStack(alignment: .leading) {
+                // 1. 底层轨道
+                Capsule()
+                    .fill(trackColor)
+                    .frame(height: trackH)
+
+                // 2. 已缓冲进度轨道
+                if bufFraction > playFraction {
+                    Capsule()
+                        .fill(Color.white.opacity(0.22))
+                        .frame(width: max(0, w * CGFloat(bufFraction)), height: trackH)
+                }
+
+                // 3. Climax 30s 副歌高潮金色标带
+                if let song, totalMs > 30_000, (state.climaxModeEnabled || song.climaxStartMs > 0) {
+                    let cStart = min(max(Double(song.effectiveClimaxStartMs) / Double(totalMs), 0), 1)
+                    let cEnd = min(max(Double(song.effectiveClimaxEndMs) / Double(totalMs), cStart), 1)
+                    let segW = max(6, w * CGFloat(cEnd - cStart))
+                    let highlightGold = state.climaxModeEnabled && !state.climaxUnlockedForCurrentSong
+
+                    if highlightGold {
+                        Capsule()
+                            .fill(Color(rgbHex: 0xFFB74D, alpha: 0.28))
+                            .frame(width: segW, height: trackH * 2.0)
+                            .offset(x: w * CGFloat(cStart))
+                    }
+                    Capsule()
+                        .fill(Color(rgbHex: 0xFFB74D, alpha: highlightGold ? 0.85 : 0.55))
+                        .frame(width: segW, height: trackH)
+                        .offset(x: w * CGFloat(cStart))
+                }
+
+                // 4. 已播进度渐变轨
+                Capsule()
+                    .fill(
+                        LinearGradient(
+                            colors: [accentColor.opacity(0.55), accentColor, secondaryAccent],
+                            startPoint: .leading,
+                            endPoint: .trailing
+                        )
+                    )
+                    .frame(width: max(0, thumbX), height: trackH)
+
+                // 5. 柔和彗星拖尾光流
+                if wakeW > 6 {
+                    Capsule()
+                        .fill(
+                            LinearGradient(
+                                colors: [
+                                    Color.clear,
+                                    accentColor.opacity(0.26),
+                                    secondaryAccent.opacity(0.45),
+                                    Color.white.opacity(0.42)
+                                ],
+                                startPoint: .leading,
+                                endPoint: .trailing
+                            )
+                        )
+                        .frame(width: wakeW, height: trackH * 2.1)
+                        .blur(radius: 2.2)
+                        .offset(x: max(0, thumbX - wakeW))
+                        .allowsHitTesting(false)
+                }
+
+                // 6. 彗星发光柔晕光环 + 炽白滑块核心
+                Circle()
+                    .fill(
+                        RadialGradient(
+                            colors: [
+                                Color.white.opacity(0.90),
+                                secondaryAccent.opacity(isDragging ? 0.62 : 0.44),
+                                accentColor.opacity(0.18),
+                                Color.clear
+                            ],
+                            center: .center,
+                            startRadius: thumbD * 0.25,
+                            endRadius: haloD * 0.5
+                        )
+                    )
+                    .frame(width: haloD, height: haloD)
+                    .offset(x: thumbX - haloD * 0.5)
+                    .allowsHitTesting(false)
+
+                Circle()
+                    .fill(Color.white)
+                    .frame(width: thumbD, height: thumbD)
+                    .shadow(color: accentColor.opacity(isDragging ? 0.85 : 0.48), radius: isDragging ? 8 : 4)
+                    .offset(x: min(max(thumbX - thumbD * 0.5, 0), max(0, w - thumbD)))
+                    .allowsHitTesting(false)
+            }
+            .frame(height: hitH)
+            .contentShape(Rectangle())
+            .gesture(
+                DragGesture(minimumDistance: 0)
+                    .onChanged { value in
+                        guard totalMs > 0 else { return }
+                        if !isDragging {
+                            isDragging = true
+                            BreezeHaptics.prepareSelection()
+                        }
+                        let f = min(max(Double(value.location.x / w), 0), 1)
+                        dragFraction = f
+                        triggerMilestoneHapticIfNeeded(fraction: f, totalMs: totalMs)
+                    }
+                    .onEnded { value in
+                        guard totalMs > 0 else {
+                            isDragging = false
+                            return
+                        }
+                        let f = min(max(Double(value.location.x / w), 0), 1)
+                        let targetMs = Int64((Double(totalMs) * f).rounded())
+                        isDragging = false
+                        lastSnappedMilestone = -1
+                        BreezeHaptics.lightImpact(intensity: 0.6)
+                        onSeekToMs(targetMs)
+                    }
+            )
+            .animation(.easeOut(duration: 0.14), value: isDragging)
+        }
+        .frame(height: hitH)
     }
 
     private func triggerMilestoneHapticIfNeeded(fraction: Double, totalMs: Int64) {
@@ -1421,5 +1701,490 @@ private struct BreezeCometProgressBar: View {
         } else if milestone == -1 {
             lastSnappedMilestone = -1
         }
+    }
+}
+
+// MARK: - Android-Parity Borderless Plump Canvas Glyphs (1:1 NowPlayingPlumpIcons.kt & NowPlayingCanvasControls.kt)
+
+private struct PlumpHeartGlyph: View {
+    let isFavorite: Bool
+    let color: Color
+
+    var body: some View {
+        Canvas { context, size in
+            let w = size.width
+            let h = size.height
+            guard w > 2, h > 2 else { return }
+
+            var path = Path()
+            path.move(to: CGPoint(x: w * 0.50, y: h * 0.85))
+            path.addCurve(
+                to: CGPoint(x: w * 0.28, y: h * 0.16),
+                control1: CGPoint(x: w * 0.10, y: h * 0.60),
+                control2: CGPoint(x: w * 0.06, y: h * 0.25)
+            )
+            path.addCurve(
+                to: CGPoint(x: w * 0.50, y: h * 0.28),
+                control1: CGPoint(x: w * 0.42, y: h * 0.10),
+                control2: CGPoint(x: w * 0.50, y: h * 0.22)
+            )
+            path.addCurve(
+                to: CGPoint(x: w * 0.72, y: h * 0.16),
+                control1: CGPoint(x: w * 0.50, y: h * 0.22),
+                control2: CGPoint(x: w * 0.58, y: h * 0.10)
+            )
+            path.addCurve(
+                to: CGPoint(x: w * 0.50, y: h * 0.85),
+                control1: CGPoint(x: w * 0.94, y: h * 0.25),
+                control2: CGPoint(x: w * 0.90, y: h * 0.60)
+            )
+            path.closeSubpath()
+
+            if isFavorite {
+                context.fill(path, with: .color(color))
+            } else {
+                let strokeW = max(2.0, min(w, h) * 0.105)
+                context.stroke(
+                    path,
+                    with: .color(color),
+                    style: StrokeStyle(lineWidth: strokeW, lineCap: .round, lineJoin: .round)
+                )
+            }
+        }
+        .accessibilityHidden(true)
+    }
+}
+
+private struct PlumpPlaylistAddGlyph: View {
+    let color: Color
+    let accentColor: Color
+
+    var body: some View {
+        Canvas { context, size in
+            let w = size.width
+            let h = size.height
+            guard w > 2, h > 2 else { return }
+
+            let strokeW = max(2.0, min(w, h) * 0.102)
+            let style = StrokeStyle(lineWidth: strokeW, lineCap: .round, lineJoin: .round)
+
+            var linesPath = Path()
+            linesPath.move(to: CGPoint(x: w * 0.14, y: h * 0.26))
+            linesPath.addLine(to: CGPoint(x: w * 0.78, y: h * 0.26))
+            linesPath.move(to: CGPoint(x: w * 0.14, y: h * 0.50))
+            linesPath.addLine(to: CGPoint(x: w * 0.56, y: h * 0.50))
+            linesPath.move(to: CGPoint(x: w * 0.14, y: h * 0.74))
+            linesPath.addLine(to: CGPoint(x: w * 0.46, y: h * 0.74))
+            context.stroke(linesPath, with: .color(color), style: style)
+
+            var plusPath = Path()
+            plusPath.move(to: CGPoint(x: w * 0.74, y: h * 0.52))
+            plusPath.addLine(to: CGPoint(x: w * 0.74, y: h * 0.84))
+            plusPath.move(to: CGPoint(x: w * 0.58, y: h * 0.68))
+            plusPath.addLine(to: CGPoint(x: w * 0.90, y: h * 0.68))
+            context.stroke(plusPath, with: .color(accentColor), style: style)
+        }
+        .accessibilityHidden(true)
+    }
+}
+
+private struct PlumpPosterSparkleGlyph: View {
+    let color: Color
+    let accentColor: Color
+
+    var body: some View {
+        Canvas { context, size in
+            let w = size.width
+            let h = size.height
+            guard w > 2, h > 2 else { return }
+
+            let strokeW = max(1.9, min(w, h) * 0.098)
+            let style = StrokeStyle(lineWidth: strokeW, lineCap: .round, lineJoin: .round)
+
+            let frameRect = CGRect(x: w * 0.12, y: h * 0.12, width: w * 0.76, height: h * 0.76)
+            context.stroke(
+                Path(roundedRect: frameRect, cornerRadius: w * 0.24, style: .continuous),
+                with: .color(color),
+                style: style
+            )
+
+            var topLine = Path()
+            topLine.move(to: CGPoint(x: w * 0.28, y: h * 0.44))
+            topLine.addLine(to: CGPoint(x: w * 0.68, y: h * 0.44))
+            context.stroke(topLine, with: .color(color), style: style)
+
+            var botLine = Path()
+            botLine.move(to: CGPoint(x: w * 0.28, y: h * 0.62))
+            botLine.addLine(to: CGPoint(x: w * 0.54, y: h * 0.62))
+            context.stroke(botLine, with: .color(accentColor), style: style)
+
+            let sparkleR = w * 0.085
+            let sparkleRect = CGRect(
+                x: w * 0.68 - sparkleR,
+                y: h * 0.28 - sparkleR,
+                width: sparkleR * 2.0,
+                height: sparkleR * 2.0
+            )
+            context.fill(Path(ellipseIn: sparkleRect), with: .color(accentColor))
+        }
+        .accessibilityHidden(true)
+    }
+}
+
+private struct PlumpLandscapeModeGlyph: View {
+    let color: Color
+    let accentColor: Color
+
+    var body: some View {
+        Canvas { context, size in
+            let w = size.width
+            let h = size.height
+            guard w > 2, h > 2 else { return }
+
+            let strokeW = max(1.9, min(w, h) * 0.092)
+            let frameStyle = StrokeStyle(lineWidth: strokeW, lineCap: .round, lineJoin: .round)
+            let arrowStyle = StrokeStyle(lineWidth: strokeW * 0.90, lineCap: .round, lineJoin: .round)
+
+            let screenRect = CGRect(x: w * 0.10, y: h * 0.24, width: w * 0.80, height: h * 0.52)
+            context.stroke(
+                Path(roundedRect: screenRect, cornerRadius: w * 0.16, style: .continuous),
+                with: .color(color),
+                style: frameStyle
+            )
+
+            var blArrow = Path()
+            blArrow.move(to: CGPoint(x: w * 0.26, y: h * 0.58))
+            blArrow.addLine(to: CGPoint(x: w * 0.42, y: h * 0.40))
+            blArrow.move(to: CGPoint(x: w * 0.26, y: h * 0.58))
+            blArrow.addLine(to: CGPoint(x: w * 0.40, y: h * 0.58))
+            blArrow.move(to: CGPoint(x: w * 0.26, y: h * 0.58))
+            blArrow.addLine(to: CGPoint(x: w * 0.26, y: h * 0.44))
+            context.stroke(blArrow, with: .color(accentColor), style: arrowStyle)
+
+            var trArrow = Path()
+            trArrow.move(to: CGPoint(x: w * 0.74, y: h * 0.42))
+            trArrow.addLine(to: CGPoint(x: w * 0.58, y: h * 0.60))
+            trArrow.move(to: CGPoint(x: w * 0.74, y: h * 0.42))
+            trArrow.addLine(to: CGPoint(x: w * 0.60, y: h * 0.42))
+            trArrow.move(to: CGPoint(x: w * 0.74, y: h * 0.42))
+            trArrow.addLine(to: CGPoint(x: w * 0.74, y: h * 0.56))
+            context.stroke(trArrow, with: .color(color), style: arrowStyle)
+        }
+        .accessibilityHidden(true)
+    }
+}
+
+private struct PlumpPipLyricGlyph: View {
+    let enabled: Bool
+    let color: Color
+    let accentColor: Color
+
+    var body: some View {
+        Canvas { context, size in
+            let w = size.width
+            let h = size.height
+            guard w > 2, h > 2 else { return }
+
+            let strokeW = max(1.9, min(w, h) * 0.095)
+            let style = StrokeStyle(lineWidth: strokeW, lineCap: .round, lineJoin: .round)
+            let cardRect = CGRect(x: w * 0.12, y: h * 0.18, width: w * 0.76, height: h * 0.64)
+            let cardPath = Path(roundedRect: cardRect, cornerRadius: w * 0.22, style: .continuous)
+
+            if enabled {
+                context.fill(cardPath, with: .color(color.opacity(0.20)))
+            }
+            context.stroke(cardPath, with: .color(color), style: style)
+
+            var line1 = Path()
+            line1.move(to: CGPoint(x: w * 0.28, y: h * 0.42))
+            line1.addLine(to: CGPoint(x: w * 0.72, y: h * 0.42))
+            context.stroke(line1, with: .color(color), style: style)
+
+            var line2 = Path()
+            line2.move(to: CGPoint(x: w * 0.28, y: h * 0.60))
+            line2.addLine(to: CGPoint(x: w * 0.56, y: h * 0.60))
+            context.stroke(line2, with: .color(enabled ? accentColor : color), style: style)
+        }
+        .accessibilityHidden(true)
+    }
+}
+
+private struct PlumpAudioWaveGlyph: View {
+    let color: Color
+    let accentColor: Color
+
+    var body: some View {
+        Canvas { context, size in
+            let w = size.width
+            let h = size.height
+            guard w > 2, h > 2 else { return }
+
+            let barW = w * 0.115
+            let xs: [CGFloat] = [0.10, 0.27, 0.44, 0.61, 0.78]
+            let hs: [CGFloat] = [0.34, 0.76, 0.54, 0.68, 0.36]
+            for idx in 0 ..< xs.count {
+                let bh = h * hs[idx]
+                let topY = (h - bh) * 0.5
+                let rect = CGRect(x: w * xs[idx], y: topY, width: barW, height: bh)
+                let fill = (idx == 1 || idx == 3) ? accentColor : color
+                context.fill(
+                    Path(roundedRect: rect, cornerRadius: barW * 0.5, style: .continuous),
+                    with: .color(fill)
+                )
+            }
+        }
+        .accessibilityHidden(true)
+    }
+}
+
+private struct PlumpCommentBubbleGlyph: View {
+    let inkColor: Color
+    let accentColor: Color
+
+    var body: some View {
+        Canvas { context, size in
+            let w = size.width
+            let h = size.height
+            guard w > 2, h > 2 else { return }
+
+            let strokeW = max(1.8, min(w, h) * 0.091)
+            var bubblePath = Path()
+            bubblePath.move(to: CGPoint(x: w * 0.20, y: h * 0.22))
+            bubblePath.addLine(to: CGPoint(x: w * 0.80, y: h * 0.22))
+            bubblePath.addQuadCurve(
+                to: CGPoint(x: w * 0.90, y: h * 0.36),
+                control: CGPoint(x: w * 0.90, y: h * 0.22)
+            )
+            bubblePath.addLine(to: CGPoint(x: w * 0.90, y: h * 0.65))
+            bubblePath.addQuadCurve(
+                to: CGPoint(x: w * 0.78, y: h * 0.77),
+                control: CGPoint(x: w * 0.90, y: h * 0.77)
+            )
+            bubblePath.addLine(to: CGPoint(x: w * 0.44, y: h * 0.77))
+            bubblePath.addLine(to: CGPoint(x: w * 0.24, y: h * 0.91))
+            bubblePath.addLine(to: CGPoint(x: w * 0.26, y: h * 0.77))
+            bubblePath.addLine(to: CGPoint(x: w * 0.20, y: h * 0.77))
+            bubblePath.addQuadCurve(
+                to: CGPoint(x: w * 0.10, y: h * 0.65),
+                control: CGPoint(x: w * 0.10, y: h * 0.77)
+            )
+            bubblePath.addLine(to: CGPoint(x: w * 0.10, y: h * 0.36))
+            bubblePath.addQuadCurve(
+                to: CGPoint(x: w * 0.20, y: h * 0.22),
+                control: CGPoint(x: w * 0.10, y: h * 0.22)
+            )
+            bubblePath.closeSubpath()
+
+            context.stroke(
+                bubblePath,
+                with: .color(inkColor),
+                style: StrokeStyle(lineWidth: strokeW, lineCap: .round, lineJoin: .round)
+            )
+
+            let dotR = max(1.3, min(w, h) * 0.066)
+            let dots: [(CGFloat, Color)] = [
+                (0.36, accentColor),
+                (0.50, inkColor),
+                (0.64, inkColor)
+            ]
+            for (xr, c) in dots {
+                let rect = CGRect(x: w * xr - dotR, y: h * 0.49 - dotR, width: dotR * 2, height: dotR * 2)
+                context.fill(Path(ellipseIn: rect), with: .color(c))
+            }
+        }
+        .accessibilityHidden(true)
+    }
+}
+
+private struct PlumpMoreDotsGlyph: View {
+    let color: Color
+
+    var body: some View {
+        Canvas { context, size in
+            let w = size.width
+            let h = size.height
+            guard w > 2, h > 2 else { return }
+
+            let r = w * 0.088
+            for xr: CGFloat in [0.23, 0.50, 0.77] {
+                let rect = CGRect(x: w * xr - r, y: h * 0.50 - r, width: r * 2, height: r * 2)
+                context.fill(Path(ellipseIn: rect), with: .color(color))
+            }
+        }
+        .accessibilityHidden(true)
+    }
+}
+
+private struct PlumpPlayModeGlyph: View {
+    let playMode: PlayMode
+    let inkColor: Color
+    let accentColor: Color
+
+    var body: some View {
+        Canvas { context, size in
+            let w = size.width
+            let h = size.height
+            guard w > 2, h > 2 else { return }
+
+            let strokeW = max(1.9, min(w, h) * 0.095)
+            let style = StrokeStyle(lineWidth: strokeW, lineCap: .round, lineJoin: .round)
+            let center = CGPoint(x: w * 0.5, y: h * 0.5)
+            let arcR = min(w, h) * 0.36
+
+            switch playMode {
+            case .repeatAll:
+                var arcs = Path()
+                arcs.addArc(center: center, radius: arcR, startAngle: .degrees(-155), endAngle: .degrees(-25), clockwise: false)
+                context.stroke(arcs, with: .color(inkColor), style: style)
+
+                var botArc = Path()
+                botArc.addArc(center: center, radius: arcR, startAngle: .degrees(25), endAngle: .degrees(155), clockwise: false)
+                context.stroke(botArc, with: .color(inkColor), style: style)
+
+                let arrowLen = w * 0.16
+                let topTip = CGPoint(x: w * 0.79, y: h * 0.28)
+                var topHead = Path()
+                topHead.move(to: CGPoint(x: topTip.x - arrowLen, y: topTip.y - arrowLen * 0.22))
+                topHead.addLine(to: topTip)
+                topHead.addLine(to: CGPoint(x: topTip.x - arrowLen * 0.22, y: topTip.y + arrowLen))
+                context.stroke(topHead, with: .color(inkColor), style: style)
+
+                let botTip = CGPoint(x: w * 0.21, y: h * 0.72)
+                var botHead = Path()
+                botHead.move(to: CGPoint(x: botTip.x + arrowLen, y: botTip.y + arrowLen * 0.22))
+                botHead.addLine(to: botTip)
+                botHead.addLine(to: CGPoint(x: botTip.x + arrowLen * 0.22, y: botTip.y - arrowLen))
+                context.stroke(botHead, with: .color(inkColor), style: style)
+
+            case .repeatOne:
+                var topArc = Path()
+                topArc.addArc(center: center, radius: arcR, startAngle: .degrees(-155), endAngle: .degrees(-25), clockwise: false)
+                context.stroke(topArc, with: .color(accentColor), style: style)
+
+                var botArc = Path()
+                botArc.addArc(center: center, radius: arcR, startAngle: .degrees(25), endAngle: .degrees(155), clockwise: false)
+                context.stroke(botArc, with: .color(accentColor), style: style)
+
+                var onePath = Path()
+                onePath.move(to: CGPoint(x: w * 0.42, y: h * 0.41))
+                onePath.addLine(to: CGPoint(x: w * 0.50, y: h * 0.34))
+                onePath.addLine(to: CGPoint(x: w * 0.50, y: h * 0.66))
+                context.stroke(onePath, with: .color(inkColor), style: StrokeStyle(lineWidth: strokeW * 1.05, lineCap: .round, lineJoin: .round))
+
+            case .shuffle:
+                var path1 = Path()
+                path1.move(to: CGPoint(x: w * 0.15, y: h * 0.32))
+                path1.addCurve(
+                    to: CGPoint(x: w * 0.85, y: h * 0.68),
+                    control1: CGPoint(x: w * 0.45, y: h * 0.32),
+                    control2: CGPoint(x: w * 0.55, y: h * 0.68)
+                )
+                context.stroke(path1, with: .color(inkColor), style: style)
+
+                var path2 = Path()
+                path2.move(to: CGPoint(x: w * 0.15, y: h * 0.68))
+                path2.addCurve(
+                    to: CGPoint(x: w * 0.85, y: h * 0.32),
+                    control1: CGPoint(x: w * 0.45, y: h * 0.68),
+                    control2: CGPoint(x: w * 0.55, y: h * 0.32)
+                )
+                context.stroke(path2, with: .color(accentColor), style: style)
+
+                let dx = w * 0.14
+                let dy = h * 0.12
+                let tipTop = CGPoint(x: w * 0.86, y: h * 0.32)
+                var headTop = Path()
+                headTop.move(to: CGPoint(x: tipTop.x - dx, y: tipTop.y - dy))
+                headTop.addLine(to: tipTop)
+                headTop.addLine(to: CGPoint(x: tipTop.x - dx, y: tipTop.y + dy))
+                context.stroke(headTop, with: .color(accentColor), style: style)
+
+                let tipBot = CGPoint(x: w * 0.86, y: h * 0.68)
+                var headBot = Path()
+                headBot.move(to: CGPoint(x: tipBot.x - dx, y: tipBot.y - dy))
+                headBot.addLine(to: tipBot)
+                headBot.addLine(to: CGPoint(x: tipBot.x - dx, y: tipBot.y + dy))
+                context.stroke(headBot, with: .color(inkColor), style: style)
+            }
+        }
+        .accessibilityHidden(true)
+    }
+}
+
+private struct PlumpSkipGlyph: View {
+    let isNext: Bool
+    let color: Color
+
+    var body: some View {
+        Canvas { context, size in
+            let w = size.width
+            let h = size.height
+            guard w > 2, h > 2 else { return }
+
+            if !isNext {
+                context.translateBy(x: w * 0.5, y: h * 0.5)
+                context.rotate(by: .degrees(180))
+                context.translateBy(x: -w * 0.5, y: -h * 0.5)
+            }
+
+            let triSize = min(w, h) * 0.66
+            let triPath = Self.makeRoundedTriangle(
+                centerX: w * 0.40,
+                centerY: h * 0.50,
+                size: triSize
+            )
+            context.fill(triPath, with: .color(color))
+
+            let barW = w * 0.145
+            let barH = h * 0.60
+            let barRect = CGRect(x: w * 0.72, y: (h - barH) * 0.5, width: barW, height: barH)
+            context.fill(
+                Path(roundedRect: barRect, cornerRadius: barW * 0.5, style: .continuous),
+                with: .color(color)
+            )
+        }
+        .accessibilityHidden(true)
+    }
+
+    private static func makeRoundedTriangle(centerX: CGFloat, centerY: CGFloat, size: CGFloat) -> Path {
+        let halfH = size * 0.50
+        let leftX = centerX - size * 0.42
+        let rightX = centerX + size * 0.48
+        let topY = centerY - halfH
+        let bottomY = centerY + halfH
+        let corner = size * 0.19
+
+        let p1 = CGPoint(x: leftX, y: topY)
+        let p2 = CGPoint(x: rightX, y: centerY)
+        let p3 = CGPoint(x: leftX, y: bottomY)
+
+        func moveAlong(from: CGPoint, to: CGPoint, dist: CGFloat) -> CGPoint {
+            let dx = Double(to.x - from.x)
+            let dy = Double(to.y - from.y)
+            let len = max(Foundation.sqrt(dx * dx + dy * dy), 0.001)
+            let ratio = CGFloat(min(max(Double(dist) / len, 0.0), 0.45))
+            return CGPoint(
+                x: from.x + (to.x - from.x) * ratio,
+                y: from.y + (to.y - from.y) * ratio
+            )
+        }
+
+        let p1a = moveAlong(from: p1, to: p3, dist: corner)
+        let p1b = moveAlong(from: p1, to: p2, dist: corner)
+        let p2a = moveAlong(from: p2, to: p1, dist: corner)
+        let p2b = moveAlong(from: p2, to: p3, dist: corner)
+        let p3a = moveAlong(from: p3, to: p2, dist: corner)
+        let p3b = moveAlong(from: p3, to: p1, dist: corner)
+
+        var path = Path()
+        path.move(to: p1b)
+        path.addLine(to: p2a)
+        path.addQuadCurve(to: p2b, control: p2)
+        path.addLine(to: p3a)
+        path.addQuadCurve(to: p3b, control: p3)
+        path.addLine(to: p1a)
+        path.addQuadCurve(to: p1b, control: p1)
+        path.closeSubpath()
+        return path
     }
 }

@@ -244,7 +244,7 @@ public struct MasterVinylTurntableView: View {
         let shouldTick = !reduceMotion && scenePhase == .active && (shouldSpinDisc || isRotationLoopActive)
 
         ZStack(alignment: .topLeading) {
-            // L0: 氛围柔光 + 压铸铝合金转盘托缘（含频闪测速点）
+            // L0: 氛围柔光 + 偏右下悬浮深影 + 紧致暗阳极铝托盘底缘 (1.022R)
             platterHaloAndBase(discCenter: discCenter, discR: discR, scale: scale)
 
             // L1: 旋转黑胶实体（离屏烘焙纹理 + 56% 中心圆标封面）
@@ -256,7 +256,7 @@ public struct MasterVinylTurntableView: View {
                         .interpolation(.high)
                         .frame(width: discD, height: discD)
 
-                    // 中心 56% 专辑纸标封面 + 边缘压痕暗角
+                    // 中心 56% 专辑纸标封面 + 柔和凹槽暗角（无生硬白圈外描边）
                     PlayerArtworkImage(
                         urlString: coverUrl,
                         sizeToken: "480",
@@ -267,19 +267,20 @@ public struct MasterVinylTurntableView: View {
                     .clipShape(Circle())
                     .overlay(
                         Circle()
-                            .strokeBorder(
+                            .fill(
                                 RadialGradient(
-                                    colors: [Color.clear, Color.black.opacity(0.32)],
+                                    gradient: Gradient(stops: [
+                                        .init(color: .clear, location: 0.78),
+                                        .init(color: Color.black.opacity(0.16), location: 0.92),
+                                        .init(color: Color.black.opacity(0.46), location: 0.975),
+                                        .init(color: Color.black.opacity(0.64), location: 1.00)
+                                    ]),
                                     center: .center,
-                                    startRadius: coverD * 0.42,
-                                    endRadius: coverD * 0.50
-                                ),
-                                lineWidth: max(2, 4 * scale)
+                                    startRadius: 0,
+                                    endRadius: coverD * 0.5
+                                )
                             )
-                    )
-                    .overlay(
-                        Circle()
-                            .strokeBorder(Color.white.opacity(0.18), lineWidth: 0.75)
+                            .allowsHitTesting(false)
                     )
                 }
                 .frame(width: discD, height: discD)
@@ -395,66 +396,88 @@ public struct MasterVinylTurntableView: View {
 
     private func platterHaloAndBase(discCenter: CGPoint, discR: CGFloat, scale: CGFloat) -> some View {
         ZStack {
-            // 唱片底面柔和氛围光晕
+            // 1. 唱片底面柔和氛围背光
             Circle()
                 .fill(
                     RadialGradient(
-                        colors: [
-                            accentColor.opacity(isPlaying ? 0.34 : 0.16),
-                            accentColor.opacity(0.08),
-                            Color.clear
-                        ],
+                        gradient: Gradient(stops: [
+                            .init(color: accentColor.opacity(isPlaying ? 0.26 : 0.14), location: 0.00),
+                            .init(color: accentColor.opacity(isPlaying ? 0.11 : 0.06), location: 0.74),
+                            .init(color: Color.black.opacity(0.28), location: 0.90),
+                            .init(color: Color.clear, location: 1.00)
+                        ]),
                         center: .center,
-                        startRadius: discR * 0.65,
-                        endRadius: discR * 1.24
+                        startRadius: 0,
+                        endRadius: discR * 1.18
                     )
                 )
-                .frame(width: discR * 2.48, height: discR * 2.48)
+                .frame(width: discR * 2.36, height: discR * 2.36)
                 .position(discCenter)
                 .animation(.easeInOut(duration: 0.45), value: isPlaying)
 
-            // 压铸铝合金转盘托缘 + 频闪点刻环
+            // 2. 偏右下定向悬浮深影 + 精工暗阳极铝托盘底缘 (1.022R，紧致无频闪白点)
             Canvas { context, _ in
-                let platterR = discR + 6.5 * scale
+                let shadowCenter = CGPoint(x: discCenter.x + 4.0 * scale, y: discCenter.y + 11.0 * scale)
+                let shadowR = discR * 1.12
+                let shadowRect = CGRect(
+                    x: shadowCenter.x - shadowR,
+                    y: shadowCenter.y - shadowR,
+                    width: shadowR * 2.0,
+                    height: shadowR * 2.0
+                )
+                context.fill(
+                    Path(ellipseIn: shadowRect),
+                    with: .radialGradient(
+                        Gradient(stops: [
+                            .init(color: Color(rgbHex: 0x040508, alpha: 0.74), location: 0.00),
+                            .init(color: Color(rgbHex: 0x040508, alpha: 0.48), location: 0.78),
+                            .init(color: Color(rgbHex: 0x040508, alpha: 0.14), location: 0.94),
+                            .init(color: Color.clear, location: 1.00)
+                        ]),
+                        center: shadowCenter,
+                        startRadius: 0,
+                        endRadius: shadowR
+                    )
+                )
+
+                let platterR = discR * 1.022
                 let platterRect = CGRect(
                     x: discCenter.x - platterR,
                     y: discCenter.y - platterR,
-                    width: platterR * 2,
-                    height: platterR * 2
+                    width: platterR * 2.0,
+                    height: platterR * 2.0
                 )
-                context.drawLayer { layer in
-                    layer.addFilter(.shadow(color: Color.black.opacity(0.55), radius: 18 * scale, x: 0, y: 12 * scale))
-                    layer.fill(
-                        Path(ellipseIn: platterRect),
-                        with: .linearGradient(
-                            Gradient(colors: [
-                                Color(rgbHex: 0x2E3440),
-                                Color(rgbHex: 0x161922),
-                                Color(rgbHex: 0x242A36)
-                            ]),
-                            startPoint: CGPoint(x: platterRect.minX, y: platterRect.minY),
-                            endPoint: CGPoint(x: platterRect.maxX, y: platterRect.maxY)
-                        )
+                context.fill(
+                    Path(ellipseIn: platterRect),
+                    with: .radialGradient(
+                        Gradient(stops: [
+                            .init(color: Color(rgbHex: 0x090B10, alpha: 0.78), location: 0.93),
+                            .init(color: Color(rgbHex: 0x1A1E28, alpha: 0.72), location: 0.985),
+                            .init(color: Color(rgbHex: 0x0D1016, alpha: 0.60), location: 1.00)
+                        ]),
+                        center: discCenter,
+                        startRadius: 0,
+                        endRadius: platterR
                     )
-                }
-
-                // 铝合金斜边外高光
-                context.stroke(
-                    Path(ellipseIn: platterRect.insetBy(dx: 0.75 * scale, dy: 0.75 * scale)),
-                    with: .color(Color.white.opacity(0.20)),
-                    lineWidth: 1.0 * scale
                 )
 
-                // SL-1200 经典频闪测速小圆点刻度 (72 颗)
-                let dotOrbitR = discR + 3.4 * scale
-                let dotR = 1.05 * scale
-                for idx in 0 ..< 72 {
-                    let theta = Double(idx) * (.pi * 2.0 / 72.0)
-                    let px = discCenter.x + cos(theta) * dotOrbitR
-                    let py = discCenter.y + sin(theta) * dotOrbitR
-                    let dotRect = CGRect(x: px - dotR, y: py - dotR, width: dotR * 2, height: dotR * 2)
-                    context.fill(Path(ellipseIn: dotRect), with: .color(Color.white.opacity(idx % 2 == 0 ? 0.24 : 0.11)))
-                }
+                // 精工暗阳极铝外缘定向扫光倒角 (0.06..0.22 柔和受光，左上 225° 金属捕光)
+                context.stroke(
+                    Path(ellipseIn: platterRect),
+                    with: .conicGradient(
+                        Gradient(stops: [
+                            .init(color: Color.white.opacity(0.06), location: 0.00),
+                            .init(color: Color.black.opacity(0.48), location: 0.16),
+                            .init(color: Color.white.opacity(0.08), location: 0.45),
+                            .init(color: Color(rgbHex: 0xEAF1FC, alpha: 0.22), location: 0.625),
+                            .init(color: Color.white.opacity(0.09), location: 0.82),
+                            .init(color: Color.white.opacity(0.06), location: 1.00)
+                        ]),
+                        center: discCenter,
+                        angle: .zero
+                    ),
+                    style: StrokeStyle(lineWidth: 1.0 * scale)
+                )
             }
         }
     }
@@ -495,19 +518,22 @@ public struct MasterVinylTurntableView: View {
                 )
             )
 
-            // 菲涅尔外缘高光与顶部入射柔光
+            // 外缘倒角菲涅尔捕光弧（左上 225° 柔和银白轮廓，暗背景下边界克制锐利）
             context.stroke(
-                Path(ellipseIn: discRect.insetBy(dx: 0.8 * scale, dy: 0.8 * scale)),
-                with: .linearGradient(
-                    Gradient(colors: [
-                        Color.white.opacity(0.32),
-                        Color.white.opacity(0.05),
-                        Color.white.opacity(0.18)
+                Path(ellipseIn: discRect.insetBy(dx: 0.7 * scale, dy: 0.7 * scale)),
+                with: .conicGradient(
+                    Gradient(stops: [
+                        .init(color: Color.white.opacity(0.06), location: 0.00),
+                        .init(color: Color.black.opacity(0.45), location: 0.125),
+                        .init(color: Color.white.opacity(0.08), location: 0.38),
+                        .init(color: Color(rgbHex: 0xF2F7FF, alpha: 0.26), location: 0.615),
+                        .init(color: Color.white.opacity(0.10), location: 0.78),
+                        .init(color: Color.white.opacity(0.06), location: 1.00)
                     ]),
-                    startPoint: CGPoint(x: discRect.minX, y: discRect.minY),
-                    endPoint: CGPoint(x: discRect.maxX, y: discRect.maxY)
+                    center: discCenter,
+                    angle: .zero
                 ),
-                lineWidth: 1.1 * scale
+                style: StrokeStyle(lineWidth: 1.2 * scale)
             )
 
             // 中心精密不锈钢主轴与底座垫圈
@@ -1023,24 +1049,103 @@ public struct PrismSquareCoverView: View {
             let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
 
             ZStack {
-                // 多层低饱和环境色散投影光晕
-                shape
-                    .fill(
-                        LinearGradient(
-                            colors: [
-                                accentPrimarySRGB.withAlpha(0.38).swiftUIColor,
-                                accentSecondarySRGB.withAlpha(0.28).swiftUIColor
-                            ],
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing
-                        )
-                    )
-                    .frame(width: size * 0.94, height: size * 0.94)
-                    .blur(radius: 34)
-                    .offset(y: 16)
-                    .opacity(0.42 + 0.34 * sample.intensity)
+                // 1. 多通道环境色散柔晕光场
+                let dispAmp = CGFloat(3.4 + 2.4 * sample.intensity)
+                let cyanDx = CGFloat(Foundation.cos(sample.phase)) * dispAmp
+                let cyanDy = CGFloat(Foundation.sin(sample.phase)) * dispAmp
+                let magentaDx = CGFloat(Foundation.cos(sample.phase + 2.094)) * dispAmp
+                let magentaDy = CGFloat(Foundation.sin(sample.phase + 2.094)) * dispAmp
 
-                // 主专辑封面 + Metal 4 层棱镜流光框
+                ZStack {
+                    shape
+                        .fill(
+                            LinearGradient(
+                                colors: [
+                                    Color(rgbHex: 0x38BDF8).opacity(0.30),
+                                    accentPrimarySRGB.withAlpha(0.38).swiftUIColor
+                                ],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            )
+                        )
+                        .frame(width: size * 0.94, height: size * 0.94)
+                        .offset(x: cyanDx, y: cyanDy + 12)
+
+                    shape
+                        .fill(
+                            LinearGradient(
+                                colors: [
+                                    Color(rgbHex: 0xF472B6).opacity(0.24),
+                                    accentSecondarySRGB.withAlpha(0.32).swiftUIColor
+                                ],
+                                startPoint: .bottomLeading,
+                                endPoint: .topTrailing
+                            )
+                        )
+                        .frame(width: size * 0.94, height: size * 0.94)
+                        .offset(x: magentaDx, y: magentaDy + 14)
+                }
+                .blur(radius: 30)
+                .opacity(0.46 + 0.32 * sample.intensity)
+                .offset(x: swipeOffsetX)
+                .allowsHitTesting(false)
+
+                // 2. 经典 45° 旋转 4 层棱镜圆角流光方框（1:1 安卓 player-landscape.jpg 菱形角柔光探出）
+                let prismFrameCanvasSide = size * 1.48
+                Canvas { context, canvasSize in
+                    let center = CGPoint(x: canvasSize.width * 0.5, y: canvasSize.height * 0.5)
+                    let prismCyan = Color(rgbHex: 0x38BDF8)
+                    let prismPrimary = accentPrimarySRGB.swiftUIColor
+                    let prismMagenta = Color(rgbHex: 0xF472B6)
+                    let prismGold = Color(rgbHex: 0xFFD166)
+                    let prismViolet = Color(rgbHex: 0xA78BFA)
+                    let prismSecondary = accentSecondarySRGB.swiftUIColor
+
+                    let sweepGradient = Gradient(stops: [
+                        .init(color: prismCyan, location: 0.00),
+                        .init(color: prismPrimary, location: 0.16),
+                        .init(color: prismMagenta, location: 0.33),
+                        .init(color: prismGold, location: 0.50),
+                        .init(color: prismViolet, location: 0.66),
+                        .init(color: prismSecondary, location: 0.83),
+                        .init(color: Color.white.opacity(0.90), location: 0.92),
+                        .init(color: prismCyan, location: 1.00)
+                    ])
+
+                    let baseSide = size * 0.90
+                    let outsets: [CGFloat] = [2.2, 5.8, 9.8, 14.2]
+                    let alphas: [Double] = [0.40, 0.24, 0.14, 0.08]
+                    let strokeWidths: [CGFloat] = [4.4, 3.5, 2.6, 1.8]
+                    let activityBoost = 0.74 + 0.26 * sample.intensity
+
+                    for idx in 0 ..< 4 {
+                        let outset = outsets[idx]
+                        let ringSide = baseSide + outset * 2.0
+                        let ringRect = CGRect(
+                            x: center.x - ringSide * 0.5,
+                            y: center.y - ringSide * 0.5,
+                            width: ringSide,
+                            height: ringSide
+                        )
+                        let ringCorner = max(4.0, cornerRadius + outset)
+                        var ringContext = context
+                        ringContext.opacity = alphas[idx] * activityBoost
+                        ringContext.stroke(
+                            Path(roundedRect: ringRect, cornerRadius: ringCorner, style: .continuous),
+                            with: .conicGradient(sweepGradient, center: center, angle: .zero),
+                            style: StrokeStyle(lineWidth: strokeWidths[idx], lineCap: .round, lineJoin: .round)
+                        )
+                    }
+                }
+                .frame(width: prismFrameCanvasSide, height: prismFrameCanvasSide)
+                .blur(radius: 3.2)
+                .rotationEffect(.degrees(45.0 + sample.phase * 14.0))
+                .scaleEffect(isPlaying ? 1.0 : 0.935)
+                .offset(x: swipeOffsetX)
+                .allowsHitTesting(false)
+                .animation(BreezeMotion.resolved(BreezeMotion.spatialSheetEnter, reducedMotion: reduceMotion), value: isPlaying)
+
+                // 3. 主专辑封面 + Metal 4 层光学棱镜倒角流光框（移除多余硬外描边）
                 PlayerArtworkImage(
                     urlString: coverUrl,
                     sizeToken: "720",
@@ -1058,22 +1163,6 @@ public struct PrismSquareCoverView: View {
                             playIntensity: sample.intensity,
                             primaryColor: accentPrimarySRGB,
                             secondaryColor: accentSecondarySRGB
-                        )
-                        .allowsHitTesting(false)
-                }
-                .overlay {
-                    shape
-                        .strokeBorder(
-                            LinearGradient(
-                                colors: [
-                                    Color.white.opacity(0.32),
-                                    Color.white.opacity(0.06),
-                                    accentSecondarySRGB.withAlpha(0.26).swiftUIColor
-                                ],
-                                startPoint: .topLeading,
-                                endPoint: .bottomTrailing
-                            ),
-                            lineWidth: 1.0
                         )
                         .allowsHitTesting(false)
                 }
