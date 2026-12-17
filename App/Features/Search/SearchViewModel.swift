@@ -193,6 +193,28 @@ public final class SearchViewModel {
         }
     }
 
+    /// Seeds deterministic offline search history and hot keywords for `-BreezeUITestMode`.
+    public func seedUITestPreviewData() {
+        hasInitialized = true
+        if searchHistory.isEmpty {
+            searchHistory = ["微风序曲", "粤语经典", "Hi-Res 无损", "深夜电台"]
+        }
+        if hotKeywords.isEmpty {
+            hotKeywords = [
+                SearchHotKeyword(keyword: "起风了", badge: "热", reason: "本周飙升热曲"),
+                SearchHotKeyword(keyword: "周杰伦", badge: "沸", reason: "华语流行榜 TOP1"),
+                SearchHotKeyword(keyword: "陈奕迅", badge: "新", reason: "粤语金曲精选"),
+                SearchHotKeyword(keyword: "晚风告白", badge: "", reason: "治愈系轻流行"),
+                SearchHotKeyword(keyword: "YOASOBI", badge: "", reason: "日韩新歌热搜"),
+                SearchHotKeyword(keyword: "富士山下", badge: "", reason: "经典港乐必听"),
+                SearchHotKeyword(keyword: "夜曲", badge: "", reason: "经典回响"),
+                SearchHotKeyword(keyword: "晴天", badge: "", reason: "校园旋律"),
+                SearchHotKeyword(keyword: "落日飞车", badge: "", reason: "独立迷幻摇滚"),
+                SearchHotKeyword(keyword: "纯音乐专注", badge: "", reason: "心流伴音")
+            ]
+        }
+    }
+
     // MARK: - Input Debounce & Kugou Share Signal Detection
 
     public func onQueryChange(_ newValue: String) {

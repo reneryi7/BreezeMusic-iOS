@@ -28,6 +28,7 @@ public struct BreezeFrostedSurface<Content: View, SurfaceShape: InsettableShape>
     private let coverTintSRGB: SRGBColor?
     private let cornerRadiusForShader: CGFloat
     private let enableMetalEdgeSheen: Bool
+    private let extendBackgroundIntoBottomSafeArea: Bool
     private let content: () -> Content
 
     public init(
@@ -43,6 +44,25 @@ public struct BreezeFrostedSurface<Content: View, SurfaceShape: InsettableShape>
         self.coverTintSRGB = coverTint
         self.cornerRadiusForShader = cornerRadiusForShader
         self.enableMetalEdgeSheen = enableMetalEdgeSheen
+        self.extendBackgroundIntoBottomSafeArea = false
+        self.content = content
+    }
+
+    private init(
+        variant: BreezeFrostedSurfaceVariant,
+        shape: SurfaceShape,
+        coverTint: SRGBColor?,
+        cornerRadiusForShader: CGFloat,
+        enableMetalEdgeSheen: Bool,
+        extendBackgroundIntoBottomSafeArea: Bool,
+        @ViewBuilder content: @escaping () -> Content
+    ) {
+        self.variant = variant
+        self.shape = shape
+        self.coverTintSRGB = coverTint
+        self.cornerRadiusForShader = cornerRadiusForShader
+        self.enableMetalEdgeSheen = enableMetalEdgeSheen
+        self.extendBackgroundIntoBottomSafeArea = extendBackgroundIntoBottomSafeArea
         self.content = content
     }
 
@@ -51,50 +71,80 @@ public struct BreezeFrostedSurface<Content: View, SurfaceShape: InsettableShape>
         let tintOpacity = resolvedTintOpacity()
         let baseVeilOpacity = resolvedBaseVeilOpacity()
 
-        content()
-            .background {
-                ZStack {
-                    // Keep Apple's live hardware Material completely outside any Metal `.colorEffect`
-                    // so Light Mode never flattens into an opaque dark-grey offscreen buffer.
-                    materialBackdrop
-
-                    // Subtle theme-adaptive translucent backing to anchor legibility over bright/busy artwork
-                    shape
-                        .fill(baseVeilColor.opacity(baseVeilOpacity))
-
-                    // Low-saturation cover hue wash
-                    shape
-                        .fill(
-                            LinearGradient(
-                                colors: [
-                                    activeTint.withAlpha(tintOpacity).swiftUIColor,
-                                    activeTint.withAlpha(tintOpacity * 0.45).swiftUIColor
-                                ],
-                                startPoint: .topLeading,
-                                endPoint: .bottomTrailing
-                            )
+        Group {
+            if extendBackgroundIntoBottomSafeArea {
+                content()
+                    .background {
+                        frostedBackdropStack(
+                            activeTint: activeTint,
+                            tintOpacity: tintOpacity,
+                            baseVeilOpacity: baseVeilOpacity
                         )
-                        .modifier(
-                            OptionalMetalGlassTintModifier(
-                                enabled: enableMetalEdgeSheen && isDark,
-                                cornerRadius: cornerRadiusForShader,
-                                isDark: isDark,
-                                tintColor: activeTint
-                            )
+                        .clipShape(shape)
+                        .ignoresSafeArea(edges: .bottom)
+                    }
+                    .overlay {
+                        borderHighlightOverlay(tint: activeTint)
+                    }
+            } else {
+                content()
+                    .background {
+                        frostedBackdropStack(
+                            activeTint: activeTint,
+                            tintOpacity: tintOpacity,
+                            baseVeilOpacity: baseVeilOpacity
                         )
-                }
+                    }
+                    .clipShape(shape)
+                    .overlay {
+                        borderHighlightOverlay(tint: activeTint)
+                    }
             }
-            .clipShape(shape)
-            .overlay {
-                borderHighlightOverlay(tint: activeTint)
-            }
-            .modifier(
-                FrostedShadowModifier(
-                    variant: variant,
-                    isDark: isDark,
-                    coverTint: activeTint
-                )
+        }
+        .modifier(
+            FrostedShadowModifier(
+                variant: variant,
+                isDark: isDark,
+                coverTint: activeTint
             )
+        )
+    }
+
+    private func frostedBackdropStack(
+        activeTint: SRGBColor,
+        tintOpacity: Double,
+        baseVeilOpacity: Double
+    ) -> some View {
+        ZStack {
+            // Keep Apple's live hardware Material completely outside any Metal `.colorEffect`
+            // so Light Mode never flattens into an opaque dark-grey offscreen buffer.
+            materialBackdrop
+
+            // Subtle theme-adaptive translucent backing to anchor legibility over bright/busy artwork
+            shape
+                .fill(baseVeilColor.opacity(baseVeilOpacity))
+
+            // Low-saturation cover hue wash
+            shape
+                .fill(
+                    LinearGradient(
+                        colors: [
+                            activeTint.withAlpha(tintOpacity).swiftUIColor,
+                            activeTint.withAlpha(tintOpacity * 0.45).swiftUIColor
+                        ],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    )
+                )
+                .modifier(
+                    OptionalMetalGlassTintModifier(
+                        enabled: enableMetalEdgeSheen && isDark,
+                        cornerRadius: cornerRadiusForShader,
+                        isDark: isDark,
+                        tintColor: activeTint
+                    )
+                )
+        }
     }
 
     @ViewBuilder
@@ -159,17 +209,16 @@ public struct BreezeFrostedSurface<Content: View, SurfaceShape: InsettableShape>
                 .allowsHitTesting(false)
 
         case .dockedBottomBar:
+            // Android BottomNavBar.kt L136–173 dual-line optical top bevel:
+            // Light mode: 0.5pt cool slate anchor hairline + 0.85pt bright white refractive highlight
+            // Dark mode: 0.85pt crisp white 12% top edge hairline
             VStack(spacing: 0) {
-                LinearGradient(
-                    colors: [
-                        isDark ? Color.white.opacity(0.14) : Color.white.opacity(0.75),
-                        tint.withAlpha(isDark ? 0.16 : 0.14).swiftUIColor,
-                        isDark ? Color.white.opacity(0.14) : Color.white.opacity(0.75)
-                    ],
-                    startPoint: .leading,
-                    endPoint: .trailing
-                )
-                .frame(height: 0.6)
+                if !isDark {
+                    Color(rgbHex: 0x0F1D33, alpha: 0.07)
+                        .frame(height: 0.5)
+                }
+                Color.white.opacity(isDark ? 0.12 : 0.90)
+                    .frame(height: 0.85)
                 Spacer(minLength: 0)
             }
             .clipShape(shape)
@@ -274,6 +323,43 @@ public extension BreezeFrostedSurface where SurfaceShape == Capsule {
             coverTint: coverTint,
             cornerRadiusForShader: 999,
             enableMetalEdgeSheen: enableMetalEdgeSheen,
+            content: content
+        )
+    }
+}
+
+public extension BreezeFrostedSurface where SurfaceShape == Rectangle {
+    /// Full-width bottom-docked frosted glass surface aligned with Android `BottomNavBar`
+    /// (`RectangleShape` + dual-line optical top bevel + seamless bottom safe-area fill).
+    init(
+        dockedBottomBarWithCoverTint coverTint: SRGBColor? = nil,
+        enableMetalEdgeSheen: Bool = false,
+        @ViewBuilder content: @escaping () -> Content
+    ) {
+        self.init(
+            variant: .dockedBottomBar,
+            shape: Rectangle(),
+            coverTint: coverTint,
+            cornerRadiusForShader: 0,
+            enableMetalEdgeSheen: enableMetalEdgeSheen,
+            extendBackgroundIntoBottomSafeArea: true,
+            content: content
+        )
+    }
+
+    init(
+        rectangleVariant variant: BreezeFrostedSurfaceVariant = .dockedBottomBar,
+        coverTint: SRGBColor? = nil,
+        enableMetalEdgeSheen: Bool = false,
+        @ViewBuilder content: @escaping () -> Content
+    ) {
+        self.init(
+            variant: variant,
+            shape: Rectangle(),
+            coverTint: coverTint,
+            cornerRadiusForShader: 0,
+            enableMetalEdgeSheen: enableMetalEdgeSheen,
+            extendBackgroundIntoBottomSafeArea: variant == .dockedBottomBar,
             content: content
         )
     }

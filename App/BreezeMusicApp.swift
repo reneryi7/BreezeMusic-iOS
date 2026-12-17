@@ -35,7 +35,9 @@ private enum BreezeLaunchEnvironment {
             }
         }
         if args.contains("-BreezeUITestSeedDemoPlayer") {
-            container.playbackStore.seedUITestPreviewState()
+            BreezeUITestSeedSupport.seedAllUITestDemoData(into: container, seedDemoPlayer: true)
+        } else {
+            BreezeUITestSeedSupport.seedAllUITestDemoData(into: container, seedDemoPlayer: false)
         }
     }
 }

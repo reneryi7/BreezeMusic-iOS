@@ -23,6 +23,17 @@ public enum BreezeMainTab: String, Hashable, CaseIterable, Identifiable, Sendabl
         }
     }
 
+    public var englishTitle: String {
+        switch self {
+        case .discover: return "Discover"
+        case .library: return "Library"
+        }
+    }
+
+    public func localizedTitle(isEnglish: Bool) -> String {
+        isEnglish ? englishTitle : title
+    }
+
     public var symbolName: String {
         switch self {
         case .discover: return "sparkles"

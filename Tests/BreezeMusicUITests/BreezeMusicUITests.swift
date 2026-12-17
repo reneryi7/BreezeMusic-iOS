@@ -151,6 +151,15 @@ final class BreezeMusicUITests: XCTestCase {
             "iPad dual-pane light home should render cleanly"
         )
         captureScreenshot(named: "14_ipad_landscape_light_dual_pane")
+
+        // Verify iPad portrait left-edge floating vertical capsule navigation bar
+        XCUIDevice.shared.orientation = .portrait
+        Thread.sleep(forTimeInterval: 0.8)
+        XCTAssertTrue(
+            lightApp.buttons["breeze.tab.discover"].firstMatch.waitForExistence(timeout: 12),
+            "iPad portrait left floating navigation capsule should appear"
+        )
+        captureScreenshot(named: "15_ipad_portrait_light_side_nav")
         XCTAssertEqual(lightApp.state, .runningForeground)
     }
 

@@ -3,16 +3,38 @@ import BreezeDesignSystem
 import BreezeKugouKit
 import BreezeRecommendation
 import SwiftUI
+#if canImport(UIKit)
+import UIKit
+#endif
 
-// MARK: - DiscoverHomeView (Main Discover Hub)
+// MARK: - Anchor Preference Key for Borderless Personal FM Mode Popover
 
-/// 「发现」首页全矩阵（自动适配 iPhone 单列与 iPad `dualPaneHome` 左栏）：
-/// - 顶部全时段自然问候 + 优雅搜索胶囊栏 + 原创「微风声纹音符」听歌识曲按钮 + 按需设置入口；
-/// - 快捷四大金刚卡片入口（「每日推荐（日历徽标）」「随心听电台（70席）」「灵感歌单」「巅峰榜单（65席）」）+「新歌速递」；
-/// - 旗舰「猜你喜欢」内联舞台卡 (`PersonalFmStageCardView`)：内联三模式切换、默认开启自动续杯、可解释推荐理由胶囊、黑胶唱片舞台、不喜欢即时撤回、换一批零意外起播；
-/// - 灵感歌单（精选 / 场景）纯封面横滑画廊、新歌速递三行横向流、巅峰榜精选画廊与场景电台横滑区（均采用 `.scrollTargetBehavior(.viewAligned)`）。
+private struct PersonalFmModeAnchorPreferenceKey: PreferenceKey {
+    static let defaultValue: CGRect = .zero
+
+    static func reduce(value: inout CGRect, nextValue: () -> CGRect) {
+        let next = nextValue()
+        if next != .zero {
+            value = next
+        }
+    }
+}
+
+private let discoverRootCoordinateSpaceName = "breezeDiscoverRootSpace"
+
+// MARK: - DiscoverHomeView (Main Discover Hub — 1:1 Android Parity)
+
+/// 「发现」首页全矩阵（1:1 复刻安卓版视觉、信息架构、精简猜你喜欢与 4 语种新歌速递）：
+/// 1. 顶部自然问候标题栏 + 无边框听歌识曲纯圆钮 + 紧凑搜索胶囊；
+/// 2. 每日推荐暖珊瑚渐变大横幅（宽屏独立页与「猜你喜欢」并排呈现）；
+/// 3. 黄金精简「猜你喜欢」黑胶封套画境卡 + 样式 C 极简模式微胶囊 (`BreezeAnchoredPopup`) + 无圆底流体刷新 + 贴底 3 键操控；
+/// 4. 开放式「新歌速递」（`BreezeSlidingCategoryTabs` 4 语种：华语 / 欧美 / 日韩 / 粤语 + 三行横向歌曲流 + `BreezeMicroQualityBadge`）；
+/// 5. 开放式「巅峰排行榜」（`BreezeSlidingCategoryTabs` 多彩下划线分类 + 横向微渐变榜单卡）；
+/// 6. 画廊式「精选场景电台」（无外框大封面 + FM 频率 + 主题色播放圆钮）；
+/// 7. 页面最底部「灵感歌单」（`BreezeSlidingCategoryTabs` 精选 / 场景 + 无框刷新与更多 + 纯封面画廊）。
 public struct DiscoverHomeView: View {
     @Environment(\.breezeThemePalette) private var palette
+    @Environment(\.breezeIsEnglishUI) private var isEnglish
     @Environment(\.breezeAdaptiveLayout) private var adaptiveLayout
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
@@ -40,11 +62,15 @@ public struct DiscoverHomeView: View {
     public var onToggleFavoriteSong: ((_ song: Song) -> Void)?
 
     @State private var showPersonalFmQueueSheet = false
+    @State private var showFmModeMenu = false
+    @State private var fmModeAnchorRect: CGRect = .zero
     @State private var quickRadioSheetChannel: FmChannel?
     @State private var quickRadioSongs: [Song] = []
     @State private var quickRadioLoading = false
     @State private var quickRadioAppending = false
     @State private var loadingRankPlayId: Int?
+    @State private var newSongsRefreshSpin = 0
+    @State private var curationRefreshSpin = 0
 
     public init(
         viewModel: DiscoverViewModel,
@@ -97,11 +123,37 @@ public struct DiscoverHomeView: View {
         return DiscoverFormatters.isSameSong(currentSong, active)
     }
 
+    private var fallbackCoverPool: [String] {
+        var result: [String] = []
+        var seen = Set<String>()
+        let sources: [String] =
+            viewModel.dailyRecommendSongs.map(\.coverUrl)
+            + viewModel.currentNewSongs.map(\.coverUrl)
+            + viewModel.personalFmCards.map(\.song.coverUrl)
+            + viewModel.ranks.map(\.coverUrl)
+        for url in sources where !url.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            if seen.insert(url).inserted {
+                result.append(url)
+            }
+        }
+        return result
+    }
+
+    private var fmModePopupEdgeInsets: EdgeInsets {
+        guard fmModeAnchorRect != .zero else {
+            return EdgeInsets(top: 260, leading: 16, bottom: 16, trailing: 56)
+        }
+        let topOffset = max(64, fmModeAnchorRect.maxY + 6)
+        let leadingOffset = max(16, fmModeAnchorRect.maxX - 236)
+        return EdgeInsets(top: topOffset, leading: leadingOffset, bottom: 16, trailing: 0)
+    }
+
     public var body: some View {
         ZStack(alignment: .bottom) {
             BreezeStageBackground {
                 ScrollView(.vertical, showsIndicators: false) {
                     VStack(alignment: .leading, spacing: 24) {
+                        // 1. 顶部自然问候标题栏 + 听歌识曲圆钮 + 紧凑搜索胶囊
                         discoverTopHeaderSection
 
                         if viewModel.isInitialLoading && viewModel.dailyRecommendSongs.isEmpty {
@@ -110,25 +162,38 @@ public struct DiscoverHomeView: View {
                                 .tint(palette.brandPrimary)
                         }
 
-                        quickMatrixSection
+                        // 2 & 3. 每日推荐大横幅 + 精简猜你喜欢（宽屏独立发现页采用并排布局）
+                        if isWideStandaloneDiscover {
+                            HStack(alignment: .center, spacing: 16) {
+                                dailyRecommendHeroBanner
+                                    .frame(maxWidth: .infinity)
+                                personalFmStageCard
+                                    .frame(maxWidth: .infinity)
+                            }
+                        } else {
+                            dailyRecommendHeroBanner
+                            personalFmStageCard
+                        }
 
-                        personalFmStageCard
-
-                        inspirationPreviewGallerySection
-
+                        // 4. 新歌速递（4 语种开放式滑条 + 横向三行歌曲流）
                         newSongExpressPreviewSection
 
+                        // 5. 巅峰排行榜（开放式分类下划线 Tab + 横向微渐变榜单卡）
                         if !viewModel.ranks.isEmpty {
                             topRanksPreviewSection
                         }
 
+                        // 6. 精选场景电台（画廊无外框大封面卡）
                         if !viewModel.fmChannels.isEmpty {
                             radioPreviewGallerySection
                         }
+
+                        // 7. 灵感歌单（移至页面最下方，严格对齐安卓顺序）
+                        inspirationPreviewGallerySection
                     }
                     .padding(.horizontal, adaptiveLayout.horizontalContentPadding)
                     .padding(.top, 10)
-                    .padding(.bottom, adaptiveLayout.navigationMode == .dualPaneHome ? 120 : 172)
+                    .padding(.bottom, adaptiveLayout.navigationMode == .dualPaneHome ? 124 : 168)
                     .frame(maxWidth: adaptiveLayout.navigationMode == .dualPaneHome ? .infinity : 920)
                     .frame(maxWidth: .infinity)
                 }
@@ -151,6 +216,36 @@ public struct DiscoverHomeView: View {
             .padding(.bottom, adaptiveLayout.navigationMode == .dualPaneHome ? 24 : 92)
             .animation(BreezeMotion.resolved(BreezeMotion.floatingPopupEnter, reducedMotion: reduceMotion), value: viewModel.dislikeUndoToken?.id)
             .animation(BreezeMotion.resolved(BreezeMotion.floatingPopupEnter, reducedMotion: reduceMotion), value: viewModel.toastMessage)
+        }
+        .coordinateSpace(name: discoverRootCoordinateSpaceName)
+        .onPreferenceChange(PersonalFmModeAnchorPreferenceKey.self) { rect in
+            if rect != .zero {
+                fmModeAnchorRect = rect
+            }
+        }
+        .breezeAnchoredPopupOverlay(
+            isPresented: $showFmModeMenu,
+            width: 236,
+            cornerRadius: 18,
+            anchor: .topTrailing,
+            alignment: fmModeAnchorRect != .zero ? .topLeading : .topTrailing,
+            edgeInsets: fmModePopupEdgeInsets
+        ) { dismiss in
+            PersonalFmModePopupMenuList(
+                selectedMode: viewModel.fmMode,
+                isDark: palette.isDark,
+                isEnglish: isEnglish,
+                palette: palette,
+                onSelect: { targetMode in
+                    dismiss()
+                    guard targetMode != viewModel.fmMode else { return }
+                    BreezeHaptics.selection()
+                    Task {
+                        // 仅刷新候选列表与模式，绝不意外自动起播
+                        _ = await viewModel.switchPersonalFmMode(targetMode)
+                    }
+                }
+            )
         }
         .onAppear {
             viewModel.bootstrapIfNeeded()
@@ -228,289 +323,154 @@ public struct DiscoverHomeView: View {
         }
     }
 
-    // MARK: - 1. Top Header (Greeting + Search Bar + Audio Match Button + Optional Settings)
+    // MARK: - 1. Top Header (1:1 Android DiscoverTopHeader)
 
     private var discoverTopHeaderSection: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(alignment: .center, spacing: 10) {
-                Text("发现")
-                    .breezeFont(.headlineLarge)
-                    .foregroundStyle(palette.textPrimary)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+        let greeting = DiscoverFormatters.timeGreeting(palette: palette)
 
+        return HStack(alignment: .center, spacing: 8) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(breezeText("发现", "Discover", isEnglish: isEnglish))
+                    .font(.system(size: 26, weight: .heavy))
+                    .tracking(0.5)
+                    .foregroundStyle(palette.textPrimary)
+                    .lineLimit(1)
+
+                if !isEnglish {
+                    HStack(spacing: 7) {
+                        Circle()
+                            .fill(greeting.accent)
+                            .frame(width: 6, height: 6)
+                        Text(greeting.message)
+                            .font(.system(size: 12, weight: .medium))
+                            .tracking(0.2)
+                            .foregroundStyle(palette.textSecondary)
+                            .lineLimit(1)
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+
+            HStack(spacing: 8) {
                 BreezeAudioMatchEntryButton(
-                    containerSize: 40,
-                    iconSize: 21,
+                    containerSize: 36,
+                    iconSize: 20,
                     action: onRecognizeClick
                 )
 
-                if showSettingsButton {
-                    Button {
-                        BreezeHaptics.lightImpact()
-                        onSettingsClick()
-                    } label: {
-                        Image(systemName: "gearshape.fill")
-                            .font(.system(size: 17, weight: .semibold))
+                Button {
+                    BreezeHaptics.selection()
+                    onSearchClick()
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "magnifyingglass")
+                            .font(.system(size: 15, weight: .bold))
+                            .foregroundStyle(palette.brandPrimary)
+                        Text(breezeText("搜索", "Search", isEnglish: isEnglish))
+                            .font(.system(size: 12.5, weight: .semibold))
                             .foregroundStyle(palette.textPrimary)
-                            .frame(width: 40, height: 40)
-                            .background(palette.cardSurface, in: Circle())
-                            .overlay(
-                                Circle()
-                                    .strokeBorder(palette.divider, lineWidth: 0.7)
-                            )
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: true)
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("设置")
-                    .accessibilityIdentifier("breeze.discover.settings")
+                    .padding(.horizontal, 13)
+                    .frame(height: 36)
+                    .background(palette.cardSurface, in: Capsule())
                 }
-            }
-
-            // 顶部优雅搜索胶囊栏
-            Button {
-                BreezeHaptics.selection()
-                onSearchClick()
-            } label: {
-                HStack(spacing: 10) {
-                    Image(systemName: "magnifyingglass")
-                        .font(.system(size: 15, weight: .bold))
-                        .foregroundStyle(palette.brandPrimary)
-                    Text("搜索歌曲、歌手、专辑或歌词")
-                        .breezeFont(.bodyMedium)
-                        .foregroundStyle(palette.textSecondary)
-                        .lineLimit(1)
-                    Spacer()
-                }
-                .padding(.horizontal, 14)
-                .frame(height: 44)
-                .background(palette.cardSurface, in: Capsule())
-                .overlay(
-                    Capsule()
-                        .strokeBorder(palette.brandPrimary.opacity(palette.isDark ? 0.18 : 0.12), lineWidth: 0.75)
-                )
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("搜索音乐")
-            .accessibilityIdentifier("breeze.discover.search")
-        }
-    }
-
-    // MARK: - 2. Quick Four-King Matrix + New Song Express Shortcut
-
-    private var quickMatrixSection: some View {
-        let today = DiscoverFormatters.todayMonthDayPair()
-        let radioCount = max(viewModel.fmChannels.count, KugouRadioCatalog.stations.count)
-        let rankCount = max(viewModel.ranks.count, 65)
-
-        return VStack(spacing: 10) {
-            LazyVGrid(
-                columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: 4),
-                spacing: 10
-            ) {
-                quickKingTile(
-                    title: "每日推荐",
-                    badgeText: "\(today.month)/\(today.day)",
-                    accent: palette.coralAccent,
-                    iconView: {
-                        ZStack {
-                            RoundedRectangle(cornerRadius: 11, style: .continuous)
-                                .fill(
-                                    LinearGradient(
-                                        colors: [palette.coralAccent, palette.roseAccent],
-                                        startPoint: .topLeading,
-                                        endPoint: .bottomTrailing
-                                    )
-                                )
-                                .frame(width: 38, height: 38)
-                            VStack(spacing: -2) {
-                                Text("\(today.month)月")
-                                    .font(.system(size: 8.5, weight: .bold))
-                                    .foregroundStyle(.white.opacity(0.88))
-                                Text(today.day)
-                                    .font(.system(size: 16, weight: .black).monospacedDigit())
-                                    .foregroundStyle(.white)
-                            }
-                        }
-                    },
-                    action: onOpenDailyRecommend
-                )
-
-                quickKingTile(
-                    title: "随心听电台",
-                    badgeText: "\(radioCount)席",
-                    accent: palette.cyanAccent,
-                    iconView: {
-                        ZStack {
-                            RoundedRectangle(cornerRadius: 11, style: .continuous)
-                                .fill(
-                                    LinearGradient(
-                                        colors: [palette.cyanAccent, palette.brandPrimary],
-                                        startPoint: .topLeading,
-                                        endPoint: .bottomTrailing
-                                    )
-                                )
-                                .frame(width: 38, height: 38)
-                            Image(systemName: "radio.fill")
-                                .font(.system(size: 17, weight: .bold))
-                                .foregroundStyle(.white)
-                        }
-                    },
-                    action: { onOpenRadioSquare(nil) }
-                )
-
-                quickKingTile(
-                    title: "灵感歌单",
-                    badgeText: "精选·场景",
-                    accent: palette.mintAccent,
-                    iconView: {
-                        ZStack {
-                            RoundedRectangle(cornerRadius: 11, style: .continuous)
-                                .fill(
-                                    LinearGradient(
-                                        colors: [palette.mintAccent, palette.cyanAccent],
-                                        startPoint: .topLeading,
-                                        endPoint: .bottomTrailing
-                                    )
-                                )
-                                .frame(width: 38, height: 38)
-                            Image(systemName: "square.stack.3d.up.fill")
-                                .font(.system(size: 17, weight: .bold))
-                                .foregroundStyle(.white)
-                        }
-                    },
-                    action: { onOpenInspirationPlaylists(.featured, "") }
-                )
-
-                quickKingTile(
-                    title: "巅峰榜单",
-                    badgeText: "\(rankCount)席",
-                    accent: palette.amberAccent,
-                    iconView: {
-                        ZStack {
-                            RoundedRectangle(cornerRadius: 11, style: .continuous)
-                                .fill(
-                                    LinearGradient(
-                                        colors: [palette.amberAccent, palette.vipGold],
-                                        startPoint: .topLeading,
-                                        endPoint: .bottomTrailing
-                                    )
-                                )
-                                .frame(width: 38, height: 38)
-                            Image(systemName: "chart.bar.fill")
-                                .font(.system(size: 17, weight: .bold))
-                                .foregroundStyle(.white)
-                        }
-                    },
-                    action: { onOpenRankSquare(nil) }
-                )
+                .buttonStyle(.plain)
+                .accessibilityLabel(breezeText("搜索音乐", "Search", isEnglish: isEnglish))
+                .accessibilityIdentifier("breeze.discover.search")
             }
         }
+        .padding(.top, 6)
     }
 
-    private func quickKingTile<IconContent: View>(
-        title: String,
-        badgeText: String,
-        accent: Color,
-        @ViewBuilder iconView: () -> IconContent,
-        action: @escaping () -> Void
-    ) -> some View {
-        Button {
-            BreezeHaptics.selection()
-            action()
-        } label: {
-            VStack(spacing: 7) {
-                iconView()
-                    .shadow(color: accent.opacity(palette.isDark ? 0.26 : 0.20), radius: 8, x: 0, y: 4)
-
-                Text(title)
-                    .font(.system(size: 12.5, weight: .bold))
-                    .foregroundStyle(palette.textPrimary)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.85)
-
-                Text(badgeText)
-                    .font(.system(size: 10, weight: .semibold).monospacedDigit())
-                    .foregroundStyle(accent)
-                    .lineLimit(1)
-            }
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 12)
-            .padding(.horizontal, 6)
-            .background(palette.cardSurface, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
-        }
-        .buttonStyle(.plain)
-    }
-
-    // MARK: - 3. Daily Recommend Hero Banner
+    // MARK: - 2. Daily Recommend Hero Banner (1:1 Android DailyRecommendBanner)
 
     private var dailyRecommendHeroBanner: some View {
         let dateText = DiscoverFormatters.todaySlashLabel()
         let bgColors: [Color] = palette.isDark
             ? [Color(rgbHex: 0x281A28), Color(rgbHex: 0x1B1C30), Color(rgbHex: 0x141C2E)]
             : [Color(rgbHex: 0xFFEAE4), Color(rgbHex: 0xFFF4F0), Color(rgbHex: 0xF3F8FF)]
+        let titleColor = palette.isDark ? Color.white : Color(rgbHex: 0x141C2B)
+        let subColor = palette.isDark ? Color.white.opacity(0.72) : Color(rgbHex: 0x52637A)
+        let bannerShape = RoundedRectangle(cornerRadius: 28, style: .continuous)
 
-        return Button {
-            BreezeHaptics.selection()
-            onOpenDailyRecommend()
-        } label: {
-            HStack(spacing: 12) {
-                DiscoverStaggeredThreeCovers(
-                    songs: Array(viewModel.dailyRecommendSongs.prefix(3)),
-                    primarySize: 82,
-                    secondarySize: 70,
-                    tertiarySize: 60
-                )
+        return HStack(spacing: 10) {
+            DiscoverStaggeredThreeCovers(
+                songs: Array(viewModel.dailyRecommendSongs.prefix(3)),
+                primarySize: 88,
+                secondarySize: 76,
+                tertiarySize: 64
+            )
 
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(dateText)
-                        .font(.system(size: 12.5, weight: .black).monospacedDigit())
-                        .foregroundStyle(palette.coralAccent)
-                        .tracking(0.8)
+            VStack(alignment: .center, spacing: 3) {
+                Text(dateText)
+                    .font(.system(size: 13, weight: .heavy).monospacedDigit())
+                    .tracking(1.2)
+                    .foregroundStyle(palette.coralAccent)
+                    .lineLimit(1)
 
-                    Text("每日推荐")
-                        .breezeFont(.headlineSmall)
-                        .foregroundStyle(palette.textPrimary)
-                        .lineLimit(1)
+                Text(breezeText("每日推荐", "Daily Picks", isEnglish: isEnglish))
+                    .font(.system(size: isEnglish ? 18.5 : 20, weight: .heavy))
+                    .tracking(0.5)
+                    .foregroundStyle(titleColor)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.84)
 
+                if !isEnglish {
                     Text(
                         viewModel.dailyRecommendSongs.isEmpty
                             ? "懂你的今日专属旋律"
-                            : "今日精选 \(viewModel.dailyRecommendSongs.count) 首 · 每日 0:00 焕新"
+                            : "今日精选 \(viewModel.dailyRecommendSongs.count) 首"
                     )
-                    .breezeFont(.labelSmall)
-                    .foregroundStyle(palette.textSecondary)
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(subColor)
                     .lineLimit(1)
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
-
-                Button {
-                    BreezeHaptics.mediumImpact()
-                    if let first = viewModel.dailyRecommendSongs.first {
-                        onPlaySongs(first, viewModel.dailyRecommendSongs, "daily_recommend")
-                    } else {
-                        viewModel.showToast("每日推荐正在加载中")
-                    }
-                } label: {
-                    Image(systemName: "play.fill")
-                        .font(.system(size: 19, weight: .bold))
-                        .foregroundStyle(.white)
-                        .frame(width: 44, height: 44)
-                        .background(palette.coralAccent, in: Circle())
-                        .shadow(color: palette.coralAccent.opacity(0.36), radius: 10, x: 0, y: 4)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("播放每日推荐")
             }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 14)
-            .background(
-                LinearGradient(colors: bgColors, startPoint: .topLeading, endPoint: .bottomTrailing),
-                in: RoundedRectangle(cornerRadius: 26, style: .continuous)
-            )
+            .frame(maxWidth: .infinity)
+
+            Button {
+                BreezeHaptics.mediumImpact()
+                if let first = viewModel.dailyRecommendSongs.first {
+                    onPlaySongs(first, viewModel.dailyRecommendSongs, "daily_recommend")
+                } else {
+                    viewModel.showToast(breezeText("每日推荐正在加载中", "Loading daily picks...", isEnglish: isEnglish))
+                }
+            } label: {
+                Image(systemName: "play.fill")
+                    .font(.system(size: 19, weight: .bold))
+                    .foregroundStyle(.white)
+                    .frame(width: 44, height: 44)
+                    .background(palette.coralAccent, in: Circle())
+                    .shadow(color: palette.coralAccent.opacity(0.36), radius: 10, x: 0, y: 4)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(breezeText("播放每日推荐", "Play Daily Picks", isEnglish: isEnglish))
         }
-        .buttonStyle(.plain)
+        .padding(.horizontal, 18)
+        .padding(.vertical, 14)
+        .frame(maxWidth: .infinity, minHeight: 146)
+        .background(
+            LinearGradient(colors: bgColors, startPoint: .topLeading, endPoint: .bottomTrailing),
+            in: bannerShape
+        )
+        .shadow(
+            color: palette.isDark ? .clear : Color(rgbHex: 0x0F172A, alpha: 0.07),
+            radius: 14,
+            x: 0,
+            y: 5
+        )
+        .contentShape(bannerShape)
+        .onTapGesture {
+            BreezeHaptics.selection()
+            onOpenDailyRecommend()
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(breezeText("每日推荐", "Daily Picks", isEnglish: isEnglish))
     }
 
-    // MARK: - 4. Personal FM Flagship Inline Stage Card
+    // MARK: - 3. Personal FM Compact Stage Card (1:1 Android PersonalFmPlayerCard)
 
     private var personalFmStageCard: some View {
         PersonalFmStageCardView(
@@ -522,6 +482,7 @@ public struct DiscoverHomeView: View {
             totalCount: viewModel.personalFmCards.count,
             sceneIsActive: scenePhase == .active,
             onOpenQueueSheet: {
+                showFmModeMenu = false
                 showPersonalFmQueueSheet = true
             },
             onSelectMode: { nextMode in
@@ -540,7 +501,13 @@ public struct DiscoverHomeView: View {
                     // 严格对齐 Android v1.6.0：刷新「猜你喜欢」仅刷新候选列表，绝不意外自动起播
                     let loaded = await viewModel.refreshPersonalFm(force: true)
                     if !loaded.isEmpty {
-                        viewModel.showToast("已按「\(viewModel.fmMode.label)」模式焕新 \(loaded.count) 首推荐")
+                        viewModel.showToast(
+                            breezeText(
+                                "已按「\(viewModel.fmMode.label)」模式焕新 \(loaded.count) 首推荐",
+                                "Refreshed \(loaded.count) tracks",
+                                isEnglish: isEnglish
+                            )
+                        )
                     }
                 }
             },
@@ -591,219 +558,16 @@ public struct DiscoverHomeView: View {
                 if wasPlaying, let nextSong = res.nextSong {
                     onPlayPersonalFm(nextSong, res.remaining)
                 }
+            },
+            isModeMenuExpanded: showFmModeMenu,
+            onToggleModeMenu: {
+                BreezeHaptics.selection()
+                showFmModeMenu.toggle()
             }
         )
     }
 
-    // MARK: - 5. Inspiration Playlists Pure-Cover Gallery (Playlists / Scenes)
-
-    private var inspirationPreviewGallerySection: some View {
-        let activeTab = viewModel.homePreviewCurationTab
-        let accent = activeTab == .playlists ? palette.cyanAccent : palette.coralAccent
-
-        return VStack(alignment: .leading, spacing: 12) {
-            HStack(alignment: .center, spacing: 10) {
-                Text("灵感歌单")
-                    .breezeFont(.titleLarge)
-                    .foregroundStyle(palette.textPrimary)
-
-                HStack(spacing: 4) {
-                    ForEach(DiscoverCurationTab.allCases, id: \.self) { tab in
-                        let selected = tab == activeTab
-                        let tabAccent = tab == .playlists ? palette.cyanAccent : palette.coralAccent
-                        Button {
-                            BreezeHaptics.selection()
-                            withAnimation(BreezeMotion.resolved(BreezeMotion.categoryContent, reducedMotion: reduceMotion)) {
-                                viewModel.homePreviewCurationTab = tab
-                            }
-                        } label: {
-                            Text(tab.label)
-                                .font(.system(size: 12, weight: selected ? .bold : .medium))
-                                .foregroundStyle(selected ? tabAccent : palette.textSecondary)
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 5)
-                                .background(
-                                    selected ? tabAccent.opacity(palette.isDark ? 0.18 : 0.12) : Color.clear,
-                                    in: Capsule()
-                                )
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-
-                Spacer()
-
-                Button {
-                    BreezeHaptics.lightImpact()
-                    Task { await viewModel.triggerHomeCurationPreviewRefresh(batchSize: 8) }
-                } label: {
-                    Image(systemName: "arrow.triangle.2.circlepath")
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(palette.textSecondary)
-                        .frame(width: 32, height: 32)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("换一批灵感歌单")
-
-                Button {
-                    BreezeHaptics.selection()
-                    onOpenInspirationPlaylists(InspirationCurationTab(discoverTab: activeTab), "")
-                } label: {
-                    HStack(spacing: 2) {
-                        Text("更多")
-                            .font(.system(size: 12.5, weight: .semibold))
-                        Image(systemName: "chevron.right")
-                            .font(.system(size: 11, weight: .bold))
-                    }
-                    .foregroundStyle(palette.textSecondary)
-                }
-                .buttonStyle(.plain)
-            }
-
-            if activeTab == .playlists {
-                let previewItems = viewModel.previewSpecialPlaylists(batchSize: 8)
-                if previewItems.isEmpty && viewModel.curationPlaylistsLoading {
-                    ProgressView()
-                        .tint(accent)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 36)
-                } else if previewItems.isEmpty {
-                    Text("轻点右上角「更多」探索海量精选歌单")
-                        .breezeFont(.bodySmall)
-                        .foregroundStyle(palette.textSecondary)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 28)
-                } else {
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        LazyHStack(spacing: 14) {
-                            ForEach(previewItems) { item in
-                                pureCoverPlaylistGalleryCard(item: item)
-                            }
-                        }
-                        .scrollTargetLayout()
-                    }
-                    .scrollTargetBehavior(.viewAligned)
-                }
-            } else {
-                let previewScenes = viewModel.previewSceneCategories(batchSize: 8)
-                if previewScenes.isEmpty {
-                    Text("轻点右上角「更多」探索全天候场景氛围")
-                        .breezeFont(.bodySmall)
-                        .foregroundStyle(palette.textSecondary)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 28)
-                } else {
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        LazyHStack(spacing: 14) {
-                            ForEach(previewScenes) { scene in
-                                pureCoverSceneGalleryCard(scene: scene)
-                            }
-                        }
-                        .scrollTargetLayout()
-                    }
-                    .scrollTargetBehavior(.viewAligned)
-                }
-            }
-        }
-    }
-
-    private func pureCoverPlaylistGalleryCard(item: PlaylistItem) -> some View {
-        let cardWidth: CGFloat = adaptiveLayout.isLargeScreenDevice ? 156 : 138
-        return Button {
-            BreezeHaptics.selection()
-            onOpenPlaylist(item.id)
-        } label: {
-            ZStack(alignment: .bottomLeading) {
-                DiscoverArtworkView(
-                    urlString: item.coverUrl,
-                    size: cardWidth,
-                    cornerRadius: 20,
-                    fallbackIcon: "music.note.list",
-                    fallbackTint: palette.cyanAccent
-                )
-
-                LinearGradient(
-                    stops: [
-                        .init(color: .clear, location: 0.0),
-                        .init(color: Color.black.opacity(0.18), location: 0.45),
-                        .init(color: Color.black.opacity(0.78), location: 1.0)
-                    ],
-                    startPoint: .top,
-                    endPoint: .bottom
-                )
-                .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
-
-                VStack(alignment: .leading, spacing: 4) {
-                    if item.playCount > 0 {
-                        HStack(spacing: 3) {
-                            Image(systemName: "headphones")
-                                .font(.system(size: 9.5, weight: .bold))
-                            Text(DiscoverFormatters.formatPlayCount(item.playCount))
-                                .font(.system(size: 10, weight: .bold).monospacedDigit())
-                        }
-                        .foregroundStyle(.white.opacity(0.86))
-                    }
-                    Text(item.name)
-                        .font(.system(size: 13, weight: .bold))
-                        .foregroundStyle(.white)
-                        .lineLimit(2)
-                        .multilineTextAlignment(.leading)
-                }
-                .padding(10)
-            }
-            .frame(width: cardWidth, height: cardWidth)
-        }
-        .buttonStyle(.plain)
-    }
-
-    private func pureCoverSceneGalleryCard(scene: SceneCategoryItem) -> some View {
-        let cardWidth: CGFloat = adaptiveLayout.isLargeScreenDevice ? 168 : 150
-        let cardHeight: CGFloat = adaptiveLayout.isLargeScreenDevice ? 132 : 118
-        return Button {
-            BreezeHaptics.selection()
-            onOpenInspirationPlaylists(.scenes, scene.id)
-        } label: {
-            ZStack(alignment: .bottomLeading) {
-                DiscoverArtworkView(
-                    urlString: scene.coverUrl,
-                    width: cardWidth,
-                    height: cardHeight,
-                    cornerRadius: 20,
-                    fallbackIcon: "sparkles",
-                    fallbackTint: palette.coralAccent
-                )
-
-                LinearGradient(
-                    stops: [
-                        .init(color: .clear, location: 0.0),
-                        .init(color: Color.black.opacity(0.22), location: 0.45),
-                        .init(color: Color.black.opacity(0.80), location: 1.0)
-                    ],
-                    startPoint: .top,
-                    endPoint: .bottom
-                )
-                .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
-
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(scene.name)
-                        .font(.system(size: 14, weight: .heavy))
-                        .foregroundStyle(.white)
-                        .lineLimit(1)
-                    if !scene.subtitle.isEmpty {
-                        Text(scene.subtitle)
-                            .font(.system(size: 11, weight: .medium))
-                            .foregroundStyle(.white.opacity(0.82))
-                            .lineLimit(1)
-                    }
-                }
-                .padding(11)
-            }
-            .frame(width: cardWidth, height: cardHeight)
-        }
-        .buttonStyle(.plain)
-    }
-
-    // MARK: - 6. New Song Express Preview Gallery
+    // MARK: - 4. New Song Express Preview Section (4 Languages + BreezeSlidingCategoryTabs)
 
     private var newSongExpressPreviewSection: some View {
         let violet = palette.isDark ? Color(rgbHex: 0x9688FF) : palette.violetAccent
@@ -811,95 +575,135 @@ public struct DiscoverHomeView: View {
         let columns: [[Song]] = stride(from: 0, to: previewSongs.count, by: 3).map {
             Array(previewSongs[$0 ..< min($0 + 3, previewSongs.count)])
         }
+        let langTabs: [BreezeSlidingCategoryTabItem<NewSongLanguage>] = NewSongLanguage.allCases.map { lang in
+            BreezeSlidingCategoryTabItem(
+                key: lang,
+                label: lang.localizedLabel(isEnglish: isEnglish),
+                accentColor: violet
+            )
+        }
 
-        return VStack(alignment: .leading, spacing: 12) {
-            HStack(alignment: .center) {
+        return VStack(alignment: .leading, spacing: 0) {
+            // 1. 开放式标题栏（无胶囊包裹）
+            HStack(alignment: .center, spacing: 8) {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Text("新歌速递")
-                        .breezeFont(.titleLarge)
+                    Text(breezeText("新歌速递", "New Releases", isEnglish: isEnglish))
+                        .font(.system(size: 18, weight: .heavy))
                         .foregroundStyle(palette.textPrimary)
-                    Text("/ \(DiscoverFormatters.recentSevenDayRangeText())")
-                        .font(.system(size: 11.5, weight: .bold).monospacedDigit())
-                        .foregroundStyle(violet)
+                        .lineLimit(1)
+
+                    if !isEnglish {
+                        Text("/ \(DiscoverFormatters.recentSevenDayRangeText())")
+                            .font(.system(size: 12, weight: .bold).monospacedDigit())
+                            .foregroundStyle(violet)
+                            .lineLimit(1)
+                    }
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
 
-                Spacer()
-
-                if !viewModel.currentNewSongs.isEmpty {
+                HStack(spacing: 6) {
                     Button {
-                        BreezeHaptics.mediumImpact()
-                        if let first = viewModel.currentNewSongs.first {
-                            onPlaySongs(first, viewModel.currentNewSongs, "new_songs:\(viewModel.selectedNewSongLanguage.rawValue)")
+                        BreezeHaptics.lightImpact()
+                        newSongsRefreshSpin += 1
+                        Task {
+                            await viewModel.selectNewSongLanguage(
+                                viewModel.selectedNewSongLanguage,
+                                forceRefresh: true
+                            )
                         }
                     } label: {
-                        HStack(spacing: 3) {
-                            Image(systemName: "play.fill")
-                                .font(.system(size: 10, weight: .bold))
-                            Text("全播")
-                                .font(.system(size: 12, weight: .bold))
-                        }
-                        .foregroundStyle(violet)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 5)
-                        .background(violet.opacity(palette.isDark ? 0.16 : 0.10), in: Capsule())
+                        BreezeFluidRefreshIcon(
+                            tint: palette.textSecondary,
+                            isRefreshing: viewModel.newSongsLoading,
+                            spinTrigger: newSongsRefreshSpin,
+                            size: 16
+                        )
+                        .frame(width: 34, height: 34)
                     }
                     .buttonStyle(.plain)
-                }
+                    .disabled(viewModel.newSongsLoading)
+                    .accessibilityLabel(breezeText("刷新新歌速递", "Refresh New Releases", isEnglish: isEnglish))
 
-                Button {
-                    BreezeHaptics.selection()
-                    onOpenNewSongExpress()
-                } label: {
-                    HStack(spacing: 2) {
-                        Text("全部")
-                            .font(.system(size: 12.5, weight: .semibold))
-                        Image(systemName: "chevron.right")
-                            .font(.system(size: 11, weight: .bold))
-                    }
-                    .foregroundStyle(palette.textSecondary)
-                }
-                .buttonStyle(.plain)
-            }
-
-            // 4 精准语种切换
-            HStack(spacing: 18) {
-                ForEach(NewSongLanguage.allCases, id: \.self) { lang in
-                    let isSelected = viewModel.selectedNewSongLanguage == lang
                     Button {
                         BreezeHaptics.selection()
-                        Task { await viewModel.selectNewSongLanguage(lang, forceRefresh: false) }
+                        onOpenNewSongExpress()
                     } label: {
-                        VStack(spacing: 5) {
-                            Text(lang.label)
-                                .font(.system(size: 13.5, weight: isSelected ? .heavy : .medium))
-                                .foregroundStyle(isSelected ? palette.textPrimary : palette.textSecondary)
-                            Capsule()
-                                .fill(isSelected ? violet : Color.clear)
-                                .frame(width: 18, height: 3)
+                        HStack(spacing: 2) {
+                            Text(breezeText("全部", "More", isEnglish: isEnglish))
+                                .font(.system(size: 12.5, weight: .semibold))
+                            Image(systemName: "chevron.right")
+                                .font(.system(size: 11, weight: .bold))
                         }
+                        .foregroundStyle(palette.textSecondary)
+                        .padding(.vertical, 4)
                     }
                     .buttonStyle(.plain)
                 }
-                Spacer()
             }
+            .padding(.bottom, 6)
 
+            // 2. 4 语种开放式滑条（华语 / 欧美 / 日韩 / 粤语）+ 右侧无框轻盈「全播」
+            BreezeSlidingCategoryTabs(
+                tabs: langTabs,
+                selectedKey: viewModel.selectedNewSongLanguage,
+                itemSpacing: isEnglish ? 16 : 22,
+                fontSize: 13.5,
+                indicatorWidth: 18,
+                scrollable: isEnglish,
+                onSelectTab: { lang in
+                    BreezeHaptics.selection()
+                    Task { await viewModel.selectNewSongLanguage(lang, forceRefresh: false) }
+                },
+                trailingContent: {
+                    if !viewModel.currentNewSongs.isEmpty {
+                        Button {
+                            BreezeHaptics.mediumImpact()
+                            if let first = viewModel.currentNewSongs.first {
+                                onPlaySongs(
+                                    first,
+                                    viewModel.currentNewSongs,
+                                    "new_songs:\(viewModel.selectedNewSongLanguage.rawValue)"
+                                )
+                            }
+                        } label: {
+                            HStack(spacing: 3) {
+                                Image(systemName: "play.fill")
+                                    .font(.system(size: 11, weight: .bold))
+                                Text(breezeText("全播", "Play All", isEnglish: isEnglish))
+                                    .font(.system(size: 12.5, weight: .bold))
+                            }
+                            .foregroundStyle(violet)
+                            .padding(.horizontal, 4)
+                            .padding(.bottom, 4)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            )
+
+            Rectangle()
+                .fill(palette.textPrimary.opacity(0.06))
+                .frame(height: 0.5)
+                .padding(.bottom, 14)
+
+            // 3. 开放式 3 行横向滚动歌曲流
             if viewModel.newSongsLoading && columns.isEmpty {
                 ProgressView()
                     .tint(violet)
                     .frame(maxWidth: .infinity)
-                    .padding(.vertical, 36)
+                    .padding(.vertical, 32)
             } else if columns.isEmpty {
-                Text("正在同步近期发行新歌...")
+                Text(breezeText("正在同步近期发行新歌...", "Loading new releases...", isEnglish: isEnglish))
                     .breezeFont(.bodySmall)
                     .foregroundStyle(palette.textSecondary)
                     .frame(maxWidth: .infinity)
-                    .padding(.vertical, 28)
+                    .padding(.vertical, 24)
             } else {
                 ScrollView(.horizontal, showsIndicators: false) {
-                    LazyHStack(alignment: .top, spacing: 18) {
+                    LazyHStack(alignment: .top, spacing: 20) {
                         ForEach(Array(columns.enumerated()), id: \.offset) { _, group in
-                            VStack(spacing: 6) {
-                                ForEach(group) { song in
+                            VStack(spacing: 4) {
+                                ForEach(Array(group.enumerated()), id: \.element.id) { rowIdx, song in
                                     let isPlayingTrack = DiscoverFormatters.isSameSong(currentSong, song)
                                     newSongPreviewRow(
                                         song: song,
@@ -914,9 +718,16 @@ public struct DiscoverHomeView: View {
                                         },
                                         onMore: { onSongMoreClick(song) }
                                     )
+
+                                    if rowIdx < group.count - 1 {
+                                        Rectangle()
+                                            .fill(palette.textPrimary.opacity(0.05))
+                                            .frame(height: 0.5)
+                                            .padding(.leading, 66)
+                                    }
                                 }
                             }
-                            .frame(width: 286)
+                            .frame(width: 290)
                         }
                     }
                     .scrollTargetLayout()
@@ -933,19 +744,19 @@ public struct DiscoverHomeView: View {
         onTap: @escaping () -> Void,
         onMore: @escaping () -> Void
     ) -> some View {
-        HStack(spacing: 11) {
+        HStack(spacing: 12) {
             ZStack(alignment: .bottomLeading) {
                 DiscoverArtworkView(
                     urlString: song.coverUrl,
                     size: 52,
-                    cornerRadius: 12,
+                    cornerRadius: 13,
                     fallbackIcon: "music.note",
                     fallbackTint: accent
                 )
 
                 if isPlaying {
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .fill(Color.black.opacity(0.38))
+                    RoundedRectangle(cornerRadius: 13, style: .continuous)
+                        .fill(Color.black.opacity(0.36))
                         .frame(width: 52, height: 52)
                         .overlay(
                             Image(systemName: "waveform")
@@ -958,19 +769,22 @@ public struct DiscoverHomeView: View {
                         .foregroundStyle(.white)
                         .padding(.horizontal, 4)
                         .padding(.vertical, 1.5)
-                        .background(Color.black.opacity(0.62), in: UnevenRoundedRectangle(topTrailingRadius: 6))
+                        .background(
+                            Color.black.opacity(0.62),
+                            in: UnevenRoundedRectangle(topTrailingRadius: 7)
+                        )
                 }
             }
 
             VStack(alignment: .leading, spacing: 3) {
                 Text(song.title)
-                    .font(.system(size: 14, weight: .bold))
+                    .font(.system(size: 14.5, weight: .bold))
                     .foregroundStyle(isPlaying ? accent : palette.textPrimary)
                     .lineLimit(1)
 
                 HStack(spacing: 4) {
                     DiscoverQualityBadge(song: song)
-                    Text(song.artist.isEmpty ? "未知歌手" : song.artist)
+                    Text(song.artist.isEmpty ? breezeText("未知歌手", "Unknown Artist", isEnglish: isEnglish) : song.artist)
                         .font(.system(size: 12))
                         .foregroundStyle(palette.textSecondary)
                         .lineLimit(1)
@@ -983,17 +797,17 @@ public struct DiscoverHomeView: View {
                 onMore()
             } label: {
                 Image(systemName: "ellipsis")
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(isPlaying ? accent : palette.textTertiary)
-                    .frame(width: 34, height: 34)
+                    .font(.system(size: 14.5, weight: .semibold))
+                    .foregroundStyle(isPlaying ? accent : palette.textSecondary.opacity(0.65))
+                    .frame(width: 36, height: 36)
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("更多操作")
+            .accessibilityLabel(breezeText("更多操作", "More actions", isEnglish: isEnglish))
         }
-        .padding(.horizontal, 6)
-        .padding(.vertical, 5)
+        .padding(.horizontal, 4)
+        .padding(.vertical, 6)
         .background(
-            isPlaying ? accent.opacity(0.11) : Color.clear,
+            isPlaying ? accent.opacity(0.10) : Color.clear,
             in: RoundedRectangle(cornerRadius: 14, style: .continuous)
         )
         .contentShape(Rectangle())
@@ -1003,63 +817,76 @@ public struct DiscoverHomeView: View {
         }
     }
 
-    // MARK: - 7. Official Top Ranks Preview Gallery
+    // MARK: - 5. Official Top Ranks Preview Section (BreezeSlidingCategoryTabs)
 
     private var topRanksPreviewSection: some View {
         let filteredRanks: [RankItem] = viewModel.selectedHomeRankCategory == "全部"
             ? viewModel.ranks
             : viewModel.ranks.filter { ($0.category.isEmpty ? "特色分类" : $0.category) == viewModel.selectedHomeRankCategory }
+        let rankTabs: [BreezeSlidingCategoryTabItem<String>] = viewModel.rankCategories.map { cat in
+            BreezeSlidingCategoryTabItem(
+                key: cat,
+                label: localizedRankCategory(cat),
+                accentColor: DiscoverFormatters.rankCategoryAccentColor(cat, palette: palette)
+            )
+        }
 
-        return VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                Text("巅峰排行榜")
-                    .breezeFont(.titleLarge)
+        return VStack(alignment: .leading, spacing: 0) {
+            HStack(alignment: .center) {
+                Text(breezeText("巅峰排行榜", "Charts", isEnglish: isEnglish))
+                    .font(.system(size: 18, weight: .heavy))
                     .foregroundStyle(palette.textPrimary)
+
                 Spacer()
+
                 Button {
                     BreezeHaptics.selection()
                     onOpenRankSquare(nil)
                 } label: {
-                    HStack(spacing: 3) {
-                        Text("全部 \(viewModel.ranks.count) 席")
-                            .font(.system(size: 12.5, weight: .semibold).monospacedDigit())
+                    HStack(spacing: 2) {
+                        Text(
+                            breezeText(
+                                "全部 \(viewModel.ranks.count) 席",
+                                "All \(viewModel.ranks.count)",
+                                isEnglish: isEnglish
+                            )
+                        )
+                        .font(.system(size: 12.5, weight: .semibold).monospacedDigit())
                         Image(systemName: "chevron.right")
                             .font(.system(size: 11, weight: .bold))
                     }
                     .foregroundStyle(palette.textSecondary)
+                    .padding(.vertical, 4)
                 }
                 .buttonStyle(.plain)
             }
+            .padding(.bottom, 10)
 
             if viewModel.rankCategories.count > 2 {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 16) {
-                        ForEach(viewModel.rankCategories, id: \.self) { category in
-                            let selected = viewModel.selectedHomeRankCategory == category
-                            let catAccent = DiscoverFormatters.rankCategoryAccentColor(category, palette: palette)
-                            Button {
-                                BreezeHaptics.selection()
-                                withAnimation(BreezeMotion.resolved(BreezeMotion.categoryContent, reducedMotion: reduceMotion)) {
-                                    viewModel.selectedHomeRankCategory = category
-                                }
-                            } label: {
-                                VStack(spacing: 5) {
-                                    Text(category)
-                                        .font(.system(size: 13, weight: selected ? .heavy : .medium))
-                                        .foregroundStyle(selected ? palette.textPrimary : palette.textSecondary)
-                                    Capsule()
-                                        .fill(selected ? catAccent : Color.clear)
-                                        .frame(width: 18, height: 3)
-                                }
-                            }
-                            .buttonStyle(.plain)
+                BreezeSlidingCategoryTabs(
+                    tabs: rankTabs,
+                    selectedKey: viewModel.selectedHomeRankCategory,
+                    itemSpacing: 20,
+                    fontSize: 13.5,
+                    indicatorWidth: 18,
+                    scrollable: true,
+                    onSelectTab: { category in
+                        BreezeHaptics.selection()
+                        withAnimation(BreezeMotion.resolved(BreezeMotion.categoryContent, reducedMotion: reduceMotion)) {
+                            viewModel.selectedHomeRankCategory = category
                         }
                     }
-                }
+                )
+                .padding(.bottom, 2)
+
+                Rectangle()
+                    .fill(palette.textPrimary.opacity(0.06))
+                    .frame(height: 0.5)
+                    .padding(.bottom, 15)
             }
 
             ScrollView(.horizontal, showsIndicators: false) {
-                LazyHStack(spacing: 14) {
+                LazyHStack(spacing: 16) {
                     ForEach(Array(filteredRanks.prefix(16))) { rank in
                         DiscoverRankCardView(
                             rank: rank,
@@ -1078,12 +905,12 @@ public struct DiscoverHomeView: View {
                                     if let first = songs.first {
                                         onPlaySongs(first, songs, "rank:\(rank.rankId)")
                                     } else {
-                                        viewModel.showToast("榜单歌曲加载失败")
+                                        viewModel.showToast(breezeText("榜单歌曲加载失败", "Failed to load chart tracks", isEnglish: isEnglish))
                                     }
                                 }
                             }
                         )
-                        .frame(width: 266)
+                        .frame(width: 268)
                     }
                 }
                 .scrollTargetLayout()
@@ -1092,36 +919,54 @@ public struct DiscoverHomeView: View {
         }
     }
 
-    // MARK: - 8. Curated Scene Radio Preview Gallery
+    private func localizedRankCategory(_ category: String) -> String {
+        guard isEnglish else { return category }
+        switch category {
+        case "全部": return "All"
+        case "官方热榜": return "Official"
+        case "曲风流派", "曲风语种": return "Genres"
+        case "特色分类", "特色热榜": return "Featured"
+        case "全球权威": return "Global"
+        case "城市热歌", "地区语种": return "Regional"
+        default: return category
+        }
+    }
+
+    // MARK: - 6. Curated Scene Radio Preview Gallery (Borderless Gallery Cards)
 
     private var radioPreviewGallerySection: some View {
         let previewStations = Array(viewModel.fmChannels.prefix(16))
+        let pool = fallbackCoverPool
 
-        return VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                Text("精选场景电台")
-                    .breezeFont(.titleLarge)
+        return VStack(alignment: .leading, spacing: 14) {
+            HStack(alignment: .center) {
+                Text(breezeText("精选场景电台", "Radio", isEnglish: isEnglish))
+                    .font(.system(size: 18, weight: .heavy))
                     .foregroundStyle(palette.textPrimary)
+
                 Spacer()
+
                 Button {
                     BreezeHaptics.selection()
                     onOpenRadioSquare(nil)
                 } label: {
-                    HStack(spacing: 3) {
-                        Text("电台广场 · \(viewModel.fmChannels.count)席")
-                            .font(.system(size: 12.5, weight: .semibold).monospacedDigit())
+                    HStack(spacing: 2) {
+                        Text(breezeText("电台广场", "More", isEnglish: isEnglish))
+                            .font(.system(size: 12.5, weight: .semibold))
                         Image(systemName: "chevron.right")
                             .font(.system(size: 11, weight: .bold))
                     }
                     .foregroundStyle(palette.textSecondary)
+                    .padding(.vertical, 4)
                 }
                 .buttonStyle(.plain)
             }
 
             ScrollView(.horizontal, showsIndicators: false) {
-                LazyHStack(spacing: 14) {
-                    ForEach(previewStations) { channel in
-                        radioPreviewCard(channel)
+                LazyHStack(spacing: 16) {
+                    ForEach(Array(previewStations.enumerated()), id: \.element.id) { idx, channel in
+                        let fallbackCover = pool.isEmpty ? "" : pool[(idx + 2) % pool.count]
+                        radioPreviewCard(channel, fallbackCover: fallbackCover)
                     }
                 }
                 .scrollTargetLayout()
@@ -1130,27 +975,32 @@ public struct DiscoverHomeView: View {
         }
     }
 
-    private func radioPreviewCard(_ channel: FmChannel) -> some View {
-        let coverSize: CGFloat = adaptiveLayout.isLargeScreenDevice ? 156 : 140
+    private func radioPreviewCard(_ channel: FmChannel, fallbackCover: String) -> some View {
+        let coverSize: CGFloat = adaptiveLayout.isLargeScreenDevice ? 164 : 148
+        let cornerRadius: CGFloat = adaptiveLayout.isLargeScreenDevice ? 24 : 22
         let accent = DiscoverFormatters.radioCategoryAccentColor(channel.category, palette: palette)
         let isStationLoading = viewModel.loadingRadioStationId == channel.id
+        let effectiveCover = (!channel.coverUrl.isEmpty && !channel.coverUrl.contains("20210519"))
+            ? channel.coverUrl
+            : fallbackCover
 
         return VStack(alignment: .leading, spacing: 8) {
             ZStack {
                 DiscoverArtworkView(
-                    urlString: channel.coverUrl,
+                    urlString: effectiveCover,
                     size: coverSize,
-                    cornerRadius: 20,
+                    cornerRadius: cornerRadius,
                     fallbackIcon: "radio.fill",
                     fallbackTint: accent
                 )
 
                 LinearGradient(
-                    colors: [Color.black.opacity(0.28), .clear, Color.black.opacity(0.55)],
+                    colors: [Color.black.opacity(0.28), .clear, Color.black.opacity(0.52)],
                     startPoint: .top,
                     endPoint: .bottom
                 )
-                .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+                .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+                .allowsHitTesting(false)
 
                 VStack {
                     HStack(spacing: 5) {
@@ -1175,7 +1025,7 @@ public struct DiscoverHomeView: View {
                                 if let first = songs.first {
                                     onPlaySongs(first, songs, "radio:\(channel.id)")
                                 } else {
-                                    viewModel.showToast("电台暂未拉取到曲目")
+                                    viewModel.showToast(breezeText("电台暂未拉取到曲目", "No tracks loaded for this station", isEnglish: isEnglish))
                                 }
                             }
                         } label: {
@@ -1194,28 +1044,35 @@ public struct DiscoverHomeView: View {
                                         .foregroundStyle(.white)
                                 }
                             }
+                            .frame(width: 42, height: 42)
                         }
                         .buttonStyle(.plain)
-                        .padding(10)
-                        .accessibilityLabel("播放 \(channel.name)")
+                        .padding(6)
+                        .accessibilityLabel(breezeText("播放 \(channel.name)", "Play \(channel.name)", isEnglish: isEnglish))
                     }
                 }
             }
             .frame(width: coverSize, height: coverSize)
+            .contentShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
             .onTapGesture {
                 BreezeHaptics.selection()
                 openQuickRadioSheet(channel)
             }
 
-            Text(channel.name)
-                .font(.system(size: 13.5, weight: .bold))
-                .foregroundStyle(palette.textPrimary)
-                .lineLimit(1)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(channel.name)
+                    .font(.system(size: 14, weight: .bold))
+                    .foregroundStyle(palette.textPrimary)
+                    .lineLimit(1)
 
-            Text(channel.desc.isEmpty ? "随心漫游精选旋律" : channel.desc)
-                .font(.system(size: 11.5))
-                .foregroundStyle(palette.textSecondary)
-                .lineLimit(1)
+                if !isEnglish || !channel.desc.isEmpty {
+                    Text(channel.desc.isEmpty ? "随心漫游精选旋律" : channel.desc)
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(palette.textSecondary)
+                        .lineLimit(1)
+                }
+            }
+            .padding(.horizontal, 2)
         }
         .frame(width: coverSize)
     }
@@ -1244,6 +1101,256 @@ public struct DiscoverHomeView: View {
         }
     }
 
+    // MARK: - 7. Inspiration Playlists Gallery (Bottom of Discover — 1:1 Android Order)
+
+    private var inspirationPreviewGallerySection: some View {
+        let activeTab = viewModel.homePreviewCurationTab
+        let playlistAccent = palette.cyanAccent
+        let sceneAccent = palette.isDark ? palette.coralAccent : Color(rgbHex: 0xD94B3D)
+        let activeAccent = activeTab == .playlists ? playlistAccent : sceneAccent
+        let isLoading = activeTab == .playlists ? viewModel.curationPlaylistsLoading : viewModel.curationScenesLoading
+        let previewBatchSize = adaptiveLayout.isLargeScreenDevice ? 8 : 6
+
+        let curationTabs: [BreezeSlidingCategoryTabItem<DiscoverCurationTab>] = [
+            BreezeSlidingCategoryTabItem(
+                key: .playlists,
+                label: breezeText("精选", "Featured", isEnglish: isEnglish),
+                accentColor: playlistAccent
+            ),
+            BreezeSlidingCategoryTabItem(
+                key: .scenes,
+                label: breezeText("场景", "Moods", isEnglish: isEnglish),
+                accentColor: sceneAccent
+            )
+        ]
+
+        return VStack(alignment: .leading, spacing: 0) {
+            // L0：开放式模块标题 + 右侧无框刷新与「更多 >」
+            HStack(alignment: .center, spacing: 8) {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Text(breezeText("灵感歌单", "Curated", isEnglish: isEnglish))
+                        .font(.system(size: 18, weight: .heavy))
+                        .foregroundStyle(palette.textPrimary)
+
+                    if !isEnglish {
+                        Text("/ \(activeTab.subtitle)")
+                            .font(.system(size: 12, weight: .bold))
+                            .foregroundStyle(activeAccent)
+                            .lineLimit(1)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+                HStack(spacing: 6) {
+                    Button {
+                        BreezeHaptics.lightImpact()
+                        curationRefreshSpin += 1
+                        Task { await viewModel.triggerHomeCurationPreviewRefresh(batchSize: previewBatchSize) }
+                    } label: {
+                        BreezeFluidRefreshIcon(
+                            tint: palette.textSecondary,
+                            isRefreshing: isLoading,
+                            spinTrigger: curationRefreshSpin,
+                            size: 16
+                        )
+                        .frame(width: 34, height: 34)
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(isLoading)
+                    .accessibilityLabel(breezeText("换一批灵感歌单", "Refresh Curated", isEnglish: isEnglish))
+
+                    Button {
+                        BreezeHaptics.selection()
+                        onOpenInspirationPlaylists(InspirationCurationTab(discoverTab: activeTab), "")
+                    } label: {
+                        HStack(spacing: 2) {
+                            Text(breezeText("更多", "More", isEnglish: isEnglish))
+                                .font(.system(size: 12.5, weight: .semibold))
+                            Image(systemName: "chevron.right")
+                                .font(.system(size: 11, weight: .bold))
+                        }
+                        .foregroundStyle(palette.textSecondary)
+                        .padding(.vertical, 4)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.bottom, 6)
+
+            // L1：开放式下划线切换（精选 / 场景）
+            BreezeSlidingCategoryTabs(
+                tabs: curationTabs,
+                selectedKey: activeTab,
+                itemSpacing: 24,
+                fontSize: 14,
+                indicatorWidth: 20,
+                scrollable: false,
+                onSelectTab: { tab in
+                    BreezeHaptics.selection()
+                    withAnimation(BreezeMotion.resolved(BreezeMotion.categoryContent, reducedMotion: reduceMotion)) {
+                        viewModel.homePreviewCurationTab = tab
+                    }
+                }
+            )
+            .padding(.bottom, 2)
+
+            Rectangle()
+                .fill(palette.textPrimary.opacity(0.06))
+                .frame(height: 0.5)
+                .padding(.bottom, 14)
+
+            // L2：纯封面画廊（精选 3×2 / 平板 4×2 纯封面网格，场景自适应满格纯封面网格）
+            if activeTab == .playlists {
+                let previewItems = viewModel.previewSpecialPlaylists(batchSize: previewBatchSize)
+                if previewItems.isEmpty && viewModel.curationPlaylistsLoading {
+                    ProgressView()
+                        .tint(activeAccent)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 32)
+                } else if previewItems.isEmpty {
+                    Text(breezeText("轻点右上角「更多」探索海量精选歌单", "Tap More to explore curated playlists", isEnglish: isEnglish))
+                        .breezeFont(.bodySmall)
+                        .foregroundStyle(palette.textSecondary)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 24)
+                } else {
+                    let columnCount = adaptiveLayout.isLargeScreenDevice ? 4 : 3
+                    let gridColumns = Array(repeating: GridItem(.flexible(), spacing: 10), count: columnCount)
+                    LazyVGrid(columns: gridColumns, spacing: 10) {
+                        ForEach(previewItems) { item in
+                            pureCoverPlaylistGalleryCard(item: item)
+                        }
+                    }
+                }
+            } else {
+                let previewScenes = viewModel.previewSceneCategories(batchSize: previewBatchSize)
+                if previewScenes.isEmpty && viewModel.curationScenesLoading {
+                    ProgressView()
+                        .tint(activeAccent)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 32)
+                } else if previewScenes.isEmpty {
+                    Text(breezeText("轻点右上角「更多」探索全天候场景氛围", "Tap More to explore moods & scenes", isEnglish: isEnglish))
+                        .breezeFont(.bodySmall)
+                        .foregroundStyle(palette.textSecondary)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 24)
+                } else {
+                    let sceneColumnsCount = adaptiveLayout.isLargeScreenDevice
+                        ? min(4, max(2, previewScenes.count))
+                        : (previewScenes.count <= 4 ? 2 : 3)
+                    let gridColumns = Array(repeating: GridItem(.flexible(), spacing: 10), count: sceneColumnsCount)
+                    LazyVGrid(columns: gridColumns, spacing: 10) {
+                        ForEach(previewScenes) { scene in
+                            pureCoverSceneGalleryCard(
+                                scene: scene,
+                                aspectRatio: sceneColumnsCount == 2 ? 1.32 : 1.0
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func pureCoverPlaylistGalleryCard(item: PlaylistItem) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
+        return Button {
+            BreezeHaptics.selection()
+            onOpenPlaylist(item.id)
+        } label: {
+            ZStack(alignment: .bottomLeading) {
+                DiscoverArtworkView(
+                    urlString: item.coverUrl,
+                    cornerRadius: 16,
+                    fallbackIcon: "music.note.list",
+                    fallbackTint: palette.cyanAccent
+                )
+
+                LinearGradient(
+                    stops: [
+                        .init(color: .clear, location: 0.0),
+                        .init(color: Color.black.opacity(0.16), location: 0.42),
+                        .init(color: Color.black.opacity(0.78), location: 1.0)
+                    ],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+                .clipShape(shape)
+                .allowsHitTesting(false)
+
+                VStack(alignment: .leading, spacing: 3) {
+                    if item.playCount > 0 {
+                        HStack(spacing: 3) {
+                            Image(systemName: "headphones")
+                                .font(.system(size: 9, weight: .bold))
+                            Text(DiscoverFormatters.formatPlayCount(item.playCount))
+                                .font(.system(size: 9.5, weight: .bold).monospacedDigit())
+                        }
+                        .foregroundStyle(.white.opacity(0.88))
+                    }
+                    Text(item.name)
+                        .font(.system(size: 11.5, weight: .bold))
+                        .foregroundStyle(.white)
+                        .lineLimit(2)
+                        .multilineTextAlignment(.leading)
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 7)
+            }
+            .aspectRatio(1, contentMode: .fit)
+            .clipShape(shape)
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func pureCoverSceneGalleryCard(scene: SceneCategoryItem, aspectRatio: CGFloat = 1.0) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
+        return Button {
+            BreezeHaptics.selection()
+            onOpenInspirationPlaylists(.scenes, scene.id)
+        } label: {
+            ZStack(alignment: .bottomLeading) {
+                DiscoverArtworkView(
+                    urlString: scene.coverUrl,
+                    cornerRadius: 16,
+                    fallbackIcon: "sparkles",
+                    fallbackTint: palette.coralAccent
+                )
+
+                LinearGradient(
+                    stops: [
+                        .init(color: .clear, location: 0.0),
+                        .init(color: Color.black.opacity(0.20), location: 0.42),
+                        .init(color: Color.black.opacity(0.80), location: 1.0)
+                    ],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+                .clipShape(shape)
+                .allowsHitTesting(false)
+
+                VStack(alignment: .leading, spacing: 2.5) {
+                    Text(scene.name)
+                        .font(.system(size: 13.5, weight: .heavy))
+                        .foregroundStyle(.white)
+                        .lineLimit(1)
+                    if !scene.subtitle.isEmpty {
+                        Text(scene.subtitle)
+                            .font(.system(size: 10.5, weight: .medium))
+                            .foregroundStyle(.white.opacity(0.84))
+                            .lineLimit(1)
+                    }
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 8)
+            }
+            .aspectRatio(aspectRatio, contentMode: .fit)
+            .clipShape(shape)
+        }
+        .buttonStyle(.plain)
+    }
+
     // MARK: - Dislike Undo & Toast Banners
 
     private func dislikeUndoBanner(token: DiscoverFmDislikeUndoToken) -> some View {
@@ -1267,7 +1374,7 @@ public struct DiscoverHomeView: View {
                     }
                 }
             } label: {
-                Text("撤销")
+                Text(breezeText("撤销", "Undo", isEnglish: isEnglish))
                     .font(.system(size: 13, weight: .heavy))
                     .foregroundStyle(palette.cyanAccent)
                     .padding(.horizontal, 10)
@@ -1293,14 +1400,71 @@ public struct DiscoverHomeView: View {
     }
 }
 
-// MARK: - PersonalFmStageCardView (Flagship Guess-You-Like Inline Stage Card)
+// MARK: - Shared Personal FM Mode Helpers & Anchored Popover Menu
 
-/// 「猜你喜欢」旗舰内联舞台卡：
-/// - 顶部内联三模式弹性胶囊（平衡 / 熟悉 / 尝鲜）+ 默认开启的「自动续杯」开关 + 无框焕新按钮（零意外起播）；
-/// - 中段黑胶封套画境舞台（方形封套 + 半露旋转黑胶）+ 无边框可解释推荐理由胶囊（如「常听歌手」「偏爱粤语」）；
-/// - 底部极简操控键（喜欢 / 不喜欢 / 播放暂停 / 下一首）与原地零抖动负反馈条（不听这首歌 / 少推歌手）。
+private func personalFmModeAccentColor(_ mode: RecommendationMode, isDark: Bool, palette: BreezeColorPalette) -> Color {
+    switch mode {
+    case .balanced:
+        return isDark ? Color(rgbHex: 0x26DEBF) : palette.mintAccent
+    case .familiar:
+        return isDark ? Color(rgbHex: 0xF5B041) : Color(rgbHex: 0xC97A00)
+    case .discovery:
+        return isDark ? Color(rgbHex: 0x9B7BFF) : Color(rgbHex: 0x6848E8)
+    }
+}
+
+private func personalFmModeLocalizedLabel(_ mode: RecommendationMode, isEnglish: Bool) -> String {
+    guard isEnglish else { return mode.label }
+    switch mode {
+    case .balanced: return "Balanced"
+    case .familiar: return "Familiar"
+    case .discovery: return "Fresh"
+    }
+}
+
+private func personalFmModePopupSubtitle(_ mode: RecommendationMode) -> String {
+    switch mode {
+    case .balanced: return "更多新歌推荐，少量收藏点缀"
+    case .familiar: return "贴近常听歌手与风格，穿插少量收藏"
+    case .discovery: return "探索不常听的语种与曲风"
+    }
+}
+
+private struct PersonalFmModePopupMenuList: View {
+    var selectedMode: RecommendationMode
+    var isDark: Bool
+    var isEnglish: Bool
+    var palette: BreezeColorPalette
+    var onSelect: (RecommendationMode) -> Void
+
+    var body: some View {
+        VStack(spacing: 4) {
+            ForEach(RecommendationMode.allCases, id: \.self) { option in
+                let optionAccent = personalFmModeAccentColor(option, isDark: isDark, palette: palette)
+                BreezePopupMenuItemRow(
+                    title: personalFmModeLocalizedLabel(option, isEnglish: isEnglish),
+                    subtitle: isEnglish ? nil : personalFmModePopupSubtitle(option),
+                    dotColor: optionAccent,
+                    accentColor: optionAccent,
+                    isSelected: option == selectedMode,
+                    action: {
+                        onSelect(option)
+                    }
+                )
+            }
+        }
+    }
+}
+
+// MARK: - PersonalFmStageCardView (1:1 Android Compact 162dp Vinyl Stage Card)
+
+/// 「猜你喜欢」黄金精简黑胶封套画境卡片（1:1 复刻 Android `PersonalFmPlayerCard`）：
+/// - 顶栏：左侧纯净「猜你喜欢」标题 + 播态 6pt 模式色点；右侧样式 C 极简模式微胶囊下拉菜单 + 无圆底 `BreezeFluidRefreshIcon`；
+/// - 主舞台：左侧 `120 × 82pt` 方形封套 + 半露旋转黑胶，右侧纯净单行歌名/歌手 + 底部齐平极简 3 键（心碎不喜欢 / 40pt 模式主色播停钮 / 下一首）；
+/// - 原地零高度抖动负反馈条（不听这首歌 / 少推歌手）。
 public struct PersonalFmStageCardView: View {
     @Environment(\.breezeThemePalette) private var palette
+    @Environment(\.breezeIsEnglishUI) private var isEnglish
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     public var activeCard: RecommendedSongCard?
@@ -1321,9 +1485,12 @@ public struct PersonalFmStageCardView: View {
     public var onDislikeSong: () -> Void
     public var onDislikeArtist: () -> Void
 
-    @Namespace private var modeSegmentNamespace
+    public var isModeMenuExpanded: Bool
+    public var onToggleModeMenu: (() -> Void)?
+
     @State private var showDislikeChoices = false
-    @State private var showReasonDetail = false
+    @State private var refreshSpinTrigger = 0
+    @State private var localShowModeMenu = false
 
     public init(
         activeCard: RecommendedSongCard?,
@@ -1341,7 +1508,9 @@ public struct PersonalFmStageCardView: View {
         onSkipNext: @escaping () -> Void = {},
         onToggleLike: @escaping () -> Void = {},
         onDislikeSong: @escaping () -> Void = {},
-        onDislikeArtist: @escaping () -> Void = {}
+        onDislikeArtist: @escaping () -> Void = {},
+        isModeMenuExpanded: Bool = false,
+        onToggleModeMenu: (() -> Void)? = nil
     ) {
         self.activeCard = activeCard
         self.mode = mode
@@ -1359,28 +1528,32 @@ public struct PersonalFmStageCardView: View {
         self.onToggleLike = onToggleLike
         self.onDislikeSong = onDislikeSong
         self.onDislikeArtist = onDislikeArtist
+        self.isModeMenuExpanded = isModeMenuExpanded
+        self.onToggleModeMenu = onToggleModeMenu
+    }
+
+    private var effectiveModeMenuExpanded: Bool {
+        onToggleModeMenu != nil ? isModeMenuExpanded : localShowModeMenu
     }
 
     private var modeStyle: (accent: Color, onAccent: Color, gradient: [Color]) {
         let isDark = palette.isDark
+        let accent = personalFmModeAccentColor(mode, isDark: isDark, palette: palette)
         switch mode {
         case .familiar:
-            let accent = isDark ? Color(rgbHex: 0xF5B041) : Color(rgbHex: 0xC97A00)
-            let onAccent = isDark ? Color(rgbHex: 0x261704) : .white
+            let onAccent = isDark ? Color(rgbHex: 0x261704) : Color.white
             let grad = isDark
                 ? [Color(rgbHex: 0x2B1F12), Color(rgbHex: 0x211B24), Color(rgbHex: 0x141826)]
                 : [Color(rgbHex: 0xFFF2DE), Color(rgbHex: 0xFFF7EC), Color(rgbHex: 0xF7F2FF)]
             return (accent, onAccent, grad)
         case .discovery:
-            let accent = isDark ? Color(rgbHex: 0x9B7BFF) : Color(rgbHex: 0x6848E8)
-            let onAccent = isDark ? Color(rgbHex: 0x120A2A) : .white
+            let onAccent = isDark ? Color(rgbHex: 0x120A2A) : Color.white
             let grad = isDark
                 ? [Color(rgbHex: 0x1E1838), Color(rgbHex: 0x161E38), Color(rgbHex: 0x141828)]
                 : [Color(rgbHex: 0xEFE9FF), Color(rgbHex: 0xEAF2FF), Color(rgbHex: 0xF4F8FF)]
             return (accent, onAccent, grad)
         case .balanced:
-            let accent = isDark ? Color(rgbHex: 0x26DEBF) : palette.mintAccent
-            let onAccent = isDark ? Color(rgbHex: 0x06201D) : .white
+            let onAccent = isDark ? Color(rgbHex: 0x06201D) : Color.white
             let grad = isDark
                 ? [Color(rgbHex: 0x102A2C), Color(rgbHex: 0x122234), Color(rgbHex: 0x141B2B)]
                 : [Color(rgbHex: 0xE0FBF4), Color(rgbHex: 0xECF6FF), Color(rgbHex: 0xF5F4FF)]
@@ -1393,176 +1566,172 @@ public struct PersonalFmStageCardView: View {
         return PersonalTasteProfileRepository.splitNormalizedArtists(raw).first ?? raw
     }
 
+    private var displayTitle: String {
+        if let title = activeCard?.song.title, !title.isEmpty {
+            return title
+        }
+        return isRefreshing
+            ? breezeText("正在调频专属曲库...", "Tuning...", isEnglish: isEnglish)
+            : breezeText("轻触开启私人漫游", "Tap to start FM", isEnglish: isEnglish)
+    }
+
+    private var artistOrFallback: String {
+        if let artist = activeCard?.song.artist, !artist.isEmpty {
+            return artist
+        }
+        return isEnglish ? "" : "按长期听感实时调校"
+    }
+
     public var body: some View {
+        Group {
+            if onToggleModeMenu == nil {
+                cardContent
+                    .breezeAnchoredPopupOverlay(
+                        isPresented: $localShowModeMenu,
+                        width: 236,
+                        cornerRadius: 18,
+                        anchor: .topTrailing,
+                        alignment: .topTrailing,
+                        edgeInsets: EdgeInsets(top: 52, leading: 12, bottom: 12, trailing: 52)
+                    ) { dismiss in
+                        PersonalFmModePopupMenuList(
+                            selectedMode: mode,
+                            isDark: palette.isDark,
+                            isEnglish: isEnglish,
+                            palette: palette,
+                            onSelect: { targetMode in
+                                dismiss()
+                                guard targetMode != mode else { return }
+                                BreezeHaptics.selection()
+                                onSelectMode(targetMode)
+                            }
+                        )
+                    }
+            } else {
+                cardContent
+            }
+        }
+    }
+
+    private var cardContent: some View {
         let style = modeStyle
         let activeSong = activeCard?.song
-        let isLiked = activeCard?.isCollected ?? activeSong?.isFavorite ?? false
+        let cardShape = RoundedRectangle(cornerRadius: 26, style: .continuous)
 
-        ZStack(alignment: .bottom) {
+        return ZStack(alignment: .bottom) {
             VStack(alignment: .leading, spacing: 14) {
-                // 1. 顶栏：标题 + 自动续杯微开关 + 换一批按钮
-                HStack(spacing: 8) {
-                    Button {
-                        BreezeHaptics.selection()
-                        onOpenQueueSheet()
-                    } label: {
-                        HStack(spacing: 6) {
-                            Text("猜你喜欢")
-                                .font(.system(size: 17.5, weight: .heavy))
-                                .foregroundStyle(palette.textPrimary)
+                // 1. 顶栏：左侧纯净标题 + 播态色点；右侧样式 C 极简模式微胶囊 + 无圆底流体刷新图标
+                HStack(alignment: .center, spacing: 8) {
+                    HStack(spacing: 7) {
+                        Text(breezeText("猜你喜欢", "Personal FM", isEnglish: isEnglish))
+                            .font(.system(size: 17.5, weight: .heavy))
+                            .tracking(0.3)
+                            .foregroundStyle(palette.textPrimary)
+                            .lineLimit(1)
 
-                            if isPlaying {
+                        if isPlaying {
+                            Circle()
+                                .fill(style.accent)
+                                .frame(width: 6, height: 6)
+                        }
+                    }
+
+                    Spacer(minLength: 6)
+
+                    HStack(spacing: 4) {
+                        Button {
+                            if let onToggleModeMenu {
+                                onToggleModeMenu()
+                            } else {
+                                BreezeHaptics.selection()
+                                localShowModeMenu.toggle()
+                            }
+                        } label: {
+                            HStack(spacing: 4.5) {
                                 Circle()
                                     .fill(style.accent)
-                                    .frame(width: 6.5, height: 6.5)
-                            }
+                                    .frame(width: 6, height: 6)
 
-                            if totalCount > 0 {
-                                Text("\(totalCount)首")
-                                    .font(.system(size: 11, weight: .semibold).monospacedDigit())
-                                    .foregroundStyle(palette.textSecondary)
-                            }
-
-                            Image(systemName: "chevron.right")
-                                .font(.system(size: 11, weight: .bold))
-                                .foregroundStyle(palette.textTertiary)
-                        }
-                    }
-                    .buttonStyle(.plain)
-
-                    Spacer(minLength: 4)
-
-                    // 换一批按钮（严格仅刷新候选列表，绝不自动起播）
-                    Button {
-                        BreezeHaptics.lightImpact()
-                        onRefreshBatch()
-                    } label: {
-                        ZStack {
-                            if isRefreshing {
-                                ProgressView()
-                                    .tint(style.accent)
-                                    .scaleEffect(0.75)
-                            } else {
-                                Image(systemName: "arrow.triangle.2.circlepath")
-                                    .font(.system(size: 14.5, weight: .bold))
+                                Text(personalFmModeLocalizedLabel(mode, isEnglish: isEnglish))
+                                    .font(.system(size: 11.8, weight: .bold))
                                     .foregroundStyle(style.accent)
-                            }
-                        }
-                        .frame(width: 34, height: 34)
-                        .background(style.accent.opacity(palette.isDark ? 0.16 : 0.11), in: Circle())
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(isRefreshing)
-                    .accessibilityLabel("换一批猜你喜欢")
-                }
+                                    .lineLimit(1)
+                                    .fixedSize(horizontal: true, vertical: true)
 
-                // 2. 内联三模式弹性胶囊滑块（平衡 / 熟悉 / 尝鲜）
-                HStack(spacing: 4) {
-                    ForEach(RecommendationMode.allCases, id: \.self) { option in
-                        let selected = option == mode
-                        let optionAccent = accentColor(for: option)
-                        Button {
-                            guard !selected else { return }
-                            BreezeHaptics.selection()
-                            onSelectMode(option)
-                        } label: {
-                            HStack(spacing: 5) {
-                                Circle()
-                                    .fill(optionAccent.opacity(selected ? 1.0 : 0.55))
-                                    .frame(width: 5.5, height: 5.5)
-                                Text(option.label)
-                                    .font(.system(size: 12.5, weight: selected ? .heavy : .semibold))
-                                    .foregroundStyle(selected ? optionAccent : palette.textSecondary)
+                                Image(systemName: "chevron.down")
+                                    .font(.system(size: 10, weight: .bold))
+                                    .foregroundStyle(style.accent)
+                                    .rotationEffect(.degrees(effectiveModeMenuExpanded ? 180 : 0))
+                                    .animation(
+                                        BreezeMotion.resolved(.easeInOut(duration: 0.2), reducedMotion: reduceMotion),
+                                        value: effectiveModeMenuExpanded
+                                    )
                             }
-                            .frame(maxWidth: .infinity)
-                            .frame(height: 32)
-                            .background {
-                                if selected {
-                                    RoundedRectangle(cornerRadius: 11, style: .continuous)
-                                        .fill(optionAccent.opacity(palette.isDark ? 0.22 : 0.15))
-                                        .matchedGeometryEffect(id: "fmInlineModePill", in: modeSegmentNamespace)
-                                }
-                            }
+                            .padding(.leading, 10)
+                            .padding(.trailing, 8)
+                            .padding(.vertical, 5.5)
+                            .background(
+                                style.accent.opacity(palette.isDark ? 0.16 : 0.11),
+                                in: Capsule()
+                            )
                         }
                         .buttonStyle(.plain)
+                        .background(
+                            GeometryReader { geo in
+                                Color.clear.preference(
+                                    key: PersonalFmModeAnchorPreferenceKey.self,
+                                    value: geo.frame(in: .named(discoverRootCoordinateSpaceName))
+                                )
+                            }
+                        )
+                        .accessibilityLabel(breezeText("选择推荐模式", "Select recommendation mode", isEnglish: isEnglish))
+
+                        Button {
+                            BreezeHaptics.lightImpact()
+                            refreshSpinTrigger += 1
+                            onRefreshBatch()
+                        } label: {
+                            BreezeFluidRefreshIcon(
+                                tint: style.accent,
+                                isRefreshing: isRefreshing,
+                                spinTrigger: refreshSpinTrigger,
+                                size: 16.5
+                            )
+                            .frame(width: 34, height: 34)
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(isRefreshing)
+                        .accessibilityLabel(breezeText("换一批猜你喜欢", "Refresh Personal FM", isEnglish: isEnglish))
                     }
                 }
-                .padding(3)
-                .background(
-                    palette.textPrimary.opacity(palette.isDark ? 0.08 : 0.055),
-                    in: RoundedRectangle(cornerRadius: 14, style: .continuous)
-                )
-                .animation(BreezeMotion.resolved(BreezeMotion.expressiveMicro, reducedMotion: reduceMotion), value: mode)
 
-                // 3. 主舞台：左黑胶封套舞台 + 右歌曲信息、无边框推荐理由胶囊与贴底播控
-                HStack(alignment: .center, spacing: 14) {
+                // 2. 主舞台：左 120×82pt 封套半露黑胶 + 右纯净双行曲目信息与贴底 3 键操控
+                HStack(alignment: .center, spacing: 16) {
                     DiscoverFmSleeveVinylStage(
                         coverUrl: activeSong?.coverUrl ?? "",
                         accent: style.accent,
                         isPlaying: isPlaying && sceneIsActive && !reduceMotion
                     )
-                    .onTapGesture {
-                        BreezeHaptics.selection()
-                        onOpenQueueSheet()
-                    }
 
-                    VStack(alignment: .leading, spacing: 6) {
-                        // 无边框可解释推荐理由胶囊（如「常听歌手」「偏爱粤语」）
-                        if let reason = activeCard?.reason, !reason.isEmpty {
-                            Button {
-                                BreezeHaptics.selection()
-                                withAnimation(.easeOut(duration: 0.18)) {
-                                    showReasonDetail.toggle()
-                                }
-                            } label: {
-                                HStack(spacing: 4) {
-                                    Image(systemName: "sparkle")
-                                        .font(.system(size: 9.5, weight: .bold))
-                                    Text(reason.label)
-                                        .font(.system(size: 11, weight: .bold))
-                                        .lineLimit(1)
-                                }
-                                .foregroundStyle(style.accent)
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 3.5)
-                                .background(style.accent.opacity(palette.isDark ? 0.16 : 0.11), in: Capsule())
+                    VStack(alignment: .leading, spacing: 0) {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(displayTitle)
+                                .font(.system(size: 16, weight: .heavy))
+                                .foregroundStyle(palette.textPrimary)
+                                .lineLimit(1)
+
+                            if !artistOrFallback.isEmpty {
+                                Text(artistOrFallback)
+                                    .font(.system(size: 12.5, weight: .medium))
+                                    .foregroundStyle(palette.textSecondary)
+                                    .lineLimit(1)
                             }
-                            .buttonStyle(.plain)
                         }
 
-                        Text(activeSong?.title ?? (isRefreshing ? "正在调频专属曲库..." : "轻触开启私人漫游"))
-                            .font(.system(size: 16, weight: .heavy))
-                            .foregroundStyle(palette.textPrimary)
-                            .lineLimit(1)
+                        Spacer(minLength: 8)
 
-                        Text(
-                            showReasonDetail && !(activeCard?.reason.detail.isEmpty ?? true)
-                                ? (activeCard?.reason.detail ?? "")
-                                : (activeSong?.artist.isEmpty == false ? activeSong!.artist : mode.shortDesc)
-                        )
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(palette.textSecondary)
-                        .lineLimit(1)
-
-                        // 右下极简操控键（喜欢 / 不喜欢 / 播放暂停 / 下一首）
-                        HStack(spacing: 8) {
-                            Button {
-                                onToggleLike()
-                            } label: {
-                                Image(systemName: isLiked ? "heart.fill" : "heart")
-                                    .font(.system(size: 14.5, weight: .bold))
-                                    .foregroundStyle(isLiked ? palette.roseAccent : palette.textSecondary)
-                                    .frame(width: 34, height: 34)
-                                    .background(
-                                        (isLiked ? palette.roseAccent : palette.textPrimary)
-                                            .opacity(palette.isDark ? 0.12 : 0.07),
-                                        in: Circle()
-                                    )
-                            }
-                            .buttonStyle(.plain)
-                            .disabled(activeSong == nil)
-                            .accessibilityLabel(isLiked ? "取消喜欢" : "喜欢这首歌")
-
+                        // 右下极简 3 键操控区（心碎不喜欢 / 40pt 模式主题色实心播停钮 / 下一首）
+                        HStack(alignment: .center) {
                             Button {
                                 BreezeHaptics.selection()
                                 withAnimation(BreezeMotion.resolved(BreezeMotion.floatingPopupEnter, reducedMotion: reduceMotion)) {
@@ -1570,57 +1739,77 @@ public struct PersonalFmStageCardView: View {
                                 }
                             } label: {
                                 Image(systemName: "heart.slash")
-                                    .font(.system(size: 14, weight: .bold))
+                                    .font(.system(size: 15, weight: .semibold))
                                     .foregroundStyle(palette.textSecondary)
                                     .frame(width: 34, height: 34)
                                     .background(
-                                        palette.textPrimary.opacity(palette.isDark ? 0.10 : 0.06),
+                                        palette.textPrimary.opacity(palette.isDark ? 0.09 : 0.055),
                                         in: Circle()
                                     )
                             }
                             .buttonStyle(.plain)
                             .disabled(activeSong == nil)
-                            .accessibilityLabel("不喜欢当前推荐")
+                            .accessibilityLabel(breezeText("不喜欢当前推荐", "Dislike track", isEnglish: isEnglish))
 
-                            Spacer(minLength: 4)
+                            Spacer(minLength: 8)
 
-                            Button {
-                                BreezeHaptics.mediumImpact()
-                                onTogglePlayPause()
-                            } label: {
-                                Image(systemName: isPlaying ? "pause.fill" : "play.fill")
-                                    .font(.system(size: 17, weight: .bold))
-                                    .foregroundStyle(style.onAccent)
-                                    .frame(width: 40, height: 40)
-                                    .background(style.accent, in: Circle())
-                                    .shadow(color: style.accent.opacity(0.38), radius: 8, x: 0, y: 4)
+                            HStack(spacing: 8) {
+                                Button {
+                                    BreezeHaptics.mediumImpact()
+                                    onTogglePlayPause()
+                                } label: {
+                                    Image(systemName: isPlaying ? "pause.fill" : "play.fill")
+                                        .font(.system(size: 18, weight: .bold))
+                                        .foregroundStyle(style.onAccent)
+                                        .frame(width: 40, height: 40)
+                                        .background(style.accent, in: Circle())
+                                        .shadow(color: style.accent.opacity(0.36), radius: 8, x: 0, y: 4)
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityLabel(
+                                    isPlaying
+                                        ? breezeText("暂停猜你喜欢", "Pause Personal FM", isEnglish: isEnglish)
+                                        : breezeText("播放猜你喜欢", "Play Personal FM", isEnglish: isEnglish)
+                                )
+
+                                Button {
+                                    BreezeHaptics.lightImpact()
+                                    onSkipNext()
+                                } label: {
+                                    Image(systemName: "forward.end.fill")
+                                        .font(.system(size: 15.5, weight: .bold))
+                                        .foregroundStyle(style.accent)
+                                        .frame(width: 34, height: 34)
+                                        .background(
+                                            style.accent.opacity(palette.isDark ? 0.14 : 0.10),
+                                            in: Circle()
+                                        )
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityLabel(breezeText("下一首", "Next track", isEnglish: isEnglish))
                             }
-                            .buttonStyle(.plain)
-                            .accessibilityLabel(isPlaying ? "暂停猜你喜欢" : "播放猜你喜欢")
-
-                            Button {
-                                BreezeHaptics.lightImpact()
-                                onSkipNext()
-                            } label: {
-                                Image(systemName: "forward.end.fill")
-                                    .font(.system(size: 15, weight: .bold))
-                                    .foregroundStyle(style.accent)
-                                    .frame(width: 34, height: 34)
-                                    .background(style.accent.opacity(palette.isDark ? 0.16 : 0.11), in: Circle())
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityLabel("下一首")
                         }
-                        .padding(.top, 2)
                     }
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .frame(maxWidth: .infinity, minHeight: 82, alignment: .leading)
                 }
             }
-            .padding(16)
+            .padding(.horizontal, 18)
+            .padding(.vertical, 16)
             .background(
                 LinearGradient(colors: style.gradient, startPoint: .topLeading, endPoint: .bottomTrailing),
-                in: RoundedRectangle(cornerRadius: 26, style: .continuous)
+                in: cardShape
             )
+            .shadow(
+                color: palette.isDark ? .clear : Color(rgbHex: 0x0F172A, alpha: 0.07),
+                radius: 14,
+                x: 0,
+                y: 5
+            )
+            .contentShape(cardShape)
+            .onTapGesture {
+                BreezeHaptics.selection()
+                onOpenQueueSheet()
+            }
 
             // 原地零高度抖动负反馈选择条（不听这首歌 / 少推歌手）
             if showDislikeChoices && activeSong != nil {
@@ -1630,12 +1819,18 @@ public struct PersonalFmStageCardView: View {
                         showDislikeChoices = false
                         onDislikeSong()
                     } label: {
-                        Label("不听这首歌", systemImage: "heart.slash.fill")
-                            .font(.system(size: 12, weight: .heavy))
-                            .foregroundStyle(palette.coralAccent)
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 9)
-                            .background(palette.coralAccent.opacity(0.15), in: RoundedRectangle(cornerRadius: 13, style: .continuous))
+                        Label(
+                            breezeText("不听这首歌", "Skip Track", isEnglish: isEnglish),
+                            systemImage: "heart.slash.fill"
+                        )
+                        .font(.system(size: 12, weight: .heavy))
+                        .foregroundStyle(palette.coralAccent)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 9)
+                        .background(
+                            palette.coralAccent.opacity(0.15),
+                            in: RoundedRectangle(cornerRadius: 13, style: .continuous)
+                        )
                     }
                     .buttonStyle(.plain)
 
@@ -1645,13 +1840,19 @@ public struct PersonalFmStageCardView: View {
                             showDislikeChoices = false
                             onDislikeArtist()
                         } label: {
-                            Label("少推：\(primaryArtistName)", systemImage: "person.slash.fill")
-                                .font(.system(size: 12, weight: .bold))
-                                .foregroundStyle(palette.textPrimary)
-                                .lineLimit(1)
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 9)
-                                .background(palette.textPrimary.opacity(palette.isDark ? 0.12 : 0.08), in: RoundedRectangle(cornerRadius: 13, style: .continuous))
+                            Label(
+                                breezeText("少推：\(primaryArtistName)", "Less: \(primaryArtistName)", isEnglish: isEnglish),
+                                systemImage: "person.slash.fill"
+                            )
+                            .font(.system(size: 12, weight: .bold))
+                            .foregroundStyle(palette.textPrimary)
+                            .lineLimit(1)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 9)
+                            .background(
+                                palette.textPrimary.opacity(palette.isDark ? 0.12 : 0.08),
+                                in: RoundedRectangle(cornerRadius: 13, style: .continuous)
+                            )
                         }
                         .buttonStyle(.plain)
                     }
@@ -1678,15 +1879,6 @@ public struct PersonalFmStageCardView: View {
         }
         .onChange(of: activeSong?.id) { _, _ in
             showDislikeChoices = false
-            showReasonDetail = false
-        }
-    }
-
-    private func accentColor(for targetMode: RecommendationMode) -> Color {
-        switch targetMode {
-        case .balanced: return palette.isDark ? Color(rgbHex: 0x26DEBF) : palette.mintAccent
-        case .familiar: return palette.isDark ? Color(rgbHex: 0xF5B041) : Color(rgbHex: 0xC97A00)
-        case .discovery: return palette.isDark ? Color(rgbHex: 0x9B7BFF) : Color(rgbHex: 0x6848E8)
         }
     }
 }
@@ -1694,6 +1886,7 @@ public struct PersonalFmStageCardView: View {
 /// 「自动续杯」无边框微开关胶囊。
 internal struct PersonalFmAutoRefillTogglePill: View {
     @Environment(\.breezeThemePalette) private var palette
+    @Environment(\.breezeIsEnglishUI) private var isEnglish
     var enabled: Bool
     var accent: Color
     var onToggle: () -> Void
@@ -1704,7 +1897,7 @@ internal struct PersonalFmAutoRefillTogglePill: View {
                 Image(systemName: "infinity")
                     .font(.system(size: 11, weight: .bold))
                     .foregroundStyle(enabled ? accent : palette.textSecondary)
-                Text("自动续杯")
+                Text(breezeText("自动续杯", "Autoplay", isEnglish: isEnglish))
                     .font(.system(size: 11, weight: enabled ? .bold : .medium))
                     .foregroundStyle(enabled ? accent : palette.textSecondary)
                 ZStack(alignment: enabled ? .trailing : .leading) {
@@ -1728,12 +1921,12 @@ internal struct PersonalFmAutoRefillTogglePill: View {
             )
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("自动续杯")
-        .accessibilityValue(enabled ? "已开启" : "已关闭")
+        .accessibilityLabel(breezeText("自动续杯", "Autoplay", isEnglish: isEnglish))
+        .accessibilityValue(enabled ? breezeText("已开启", "On", isEnglish: isEnglish) : breezeText("已关闭", "Off", isEnglish: isEnglish))
     }
 }
 
-/// 方形封套 + 右侧半露旋转黑胶舞台（Canvas 纯矢量压纹沟槽 + TimelineView 低功耗旋转）。
+/// 方形封套 + 右侧半露旋转黑胶舞台（总尺寸 120 × 82pt，前景 82pt 圆角封套 + 后景向右半露 76pt 旋转黑胶）。
 internal struct DiscoverFmSleeveVinylStage: View {
     var coverUrl: String
     var accent: Color
@@ -1786,12 +1979,12 @@ internal struct DiscoverFmSleeveVinylStage: View {
                 .frame(width: 76, height: 76)
                 .rotationEffect(.degrees(angle))
             }
-            .offset(x: 40)
+            .offset(x: 42)
 
-            // 前景：圆角方形唱片封套
+            // 前景：82pt 圆角方形唱片封套
             DiscoverArtworkView(
                 urlString: coverUrl,
-                size: 84,
+                size: 82,
                 cornerRadius: 15,
                 fallbackIcon: "radio.fill",
                 fallbackTint: accent
@@ -1807,7 +2000,7 @@ internal struct DiscoverFmSleeveVinylStage: View {
             )
             .shadow(color: Color.black.opacity(0.28), radius: 8, x: 0, y: 4)
         }
-        .frame(width: 118, height: 86, alignment: .leading)
+        .frame(width: 120, height: 82, alignment: .leading)
     }
 }
 
@@ -1815,6 +2008,7 @@ internal struct DiscoverFmSleeveVinylStage: View {
 
 private struct PersonalFmQueueDrawerSheet: View {
     @Environment(\.breezeThemePalette) private var palette
+    @Environment(\.breezeIsEnglishUI) private var isEnglish
     @Environment(\.dismiss) private var dismiss
 
     @Bindable var viewModel: DiscoverViewModel
@@ -1824,13 +2018,7 @@ private struct PersonalFmQueueDrawerSheet: View {
     var onOpenPreference: () -> Void
 
     var body: some View {
-        let accent: Color = {
-            switch viewModel.fmMode {
-            case .balanced: return palette.isDark ? Color(rgbHex: 0x26DEBF) : palette.mintAccent
-            case .familiar: return palette.isDark ? Color(rgbHex: 0xF5B041) : Color(rgbHex: 0xC97A00)
-            case .discovery: return palette.isDark ? Color(rgbHex: 0x9B7BFF) : Color(rgbHex: 0x6848E8)
-            }
-        }()
+        let accent = personalFmModeAccentColor(viewModel.fmMode, isDark: palette.isDark, palette: palette)
 
         NavigationStack {
             VStack(spacing: 12) {
@@ -1846,12 +2034,18 @@ private struct PersonalFmQueueDrawerSheet: View {
 
                         VStack(alignment: .leading, spacing: 4) {
                             HStack(spacing: 6) {
-                                Text("猜你喜欢")
+                                Text(breezeText("猜你喜欢", "Personal FM", isEnglish: isEnglish))
                                     .breezeFont(.titleLarge)
                                     .foregroundStyle(palette.textPrimary)
-                                Text("\(viewModel.personalFmCards.count) 首")
-                                    .font(.caption.bold().monospacedDigit())
-                                    .foregroundStyle(palette.textSecondary)
+                                Text(
+                                    breezeText(
+                                        "\(viewModel.personalFmCards.count) 首",
+                                        "\(viewModel.personalFmCards.count) tracks",
+                                        isEnglish: isEnglish
+                                    )
+                                )
+                                .font(.caption.bold().monospacedDigit())
+                                .foregroundStyle(palette.textSecondary)
                             }
                             PersonalFmAutoRefillTogglePill(
                                 enabled: viewModel.autoRefillEnabled,
@@ -1868,7 +2062,7 @@ private struct PersonalFmQueueDrawerSheet: View {
                             BreezeHaptics.selection()
                             onOpenPreference()
                         } label: {
-                            Label("偏好", systemImage: "slider.horizontal.3")
+                            Label(breezeText("偏好", "Taste", isEnglish: isEnglish), systemImage: "slider.horizontal.3")
                                 .font(.caption.bold())
                                 .foregroundStyle(accent)
                                 .padding(.horizontal, 10)
@@ -1878,7 +2072,7 @@ private struct PersonalFmQueueDrawerSheet: View {
                         .buttonStyle(.plain)
                     }
 
-                    // 三模式内联切换
+                    // 抽屉内三模式切换
                     HStack(spacing: 6) {
                         ForEach(RecommendationMode.allCases, id: \.self) { option in
                             let selected = option == viewModel.fmMode
@@ -1887,7 +2081,7 @@ private struct PersonalFmQueueDrawerSheet: View {
                                 BreezeHaptics.selection()
                                 Task { _ = await viewModel.switchPersonalFmMode(option) }
                             } label: {
-                                Text(option.label)
+                                Text(personalFmModeLocalizedLabel(option, isEnglish: isEnglish))
                                     .font(.system(size: 12.5, weight: selected ? .heavy : .semibold))
                                     .foregroundStyle(selected ? accent : palette.textSecondary)
                                     .frame(maxWidth: .infinity)
@@ -1903,9 +2097,11 @@ private struct PersonalFmQueueDrawerSheet: View {
                     .padding(3)
                     .background(palette.textPrimary.opacity(0.06), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
 
-                    Text(viewModel.fmMode.shortDesc)
-                        .breezeFont(.labelSmall)
-                        .foregroundStyle(palette.textSecondary)
+                    if !isEnglish {
+                        Text(viewModel.fmMode.shortDesc)
+                            .breezeFont(.labelSmall)
+                            .foregroundStyle(palette.textSecondary)
+                    }
 
                     HStack(spacing: 10) {
                         Button {
@@ -1914,7 +2110,7 @@ private struct PersonalFmQueueDrawerSheet: View {
                                 onPlaySong(first, viewModel.personalFmSongs)
                             }
                         } label: {
-                            Label("全部播放", systemImage: "play.fill")
+                            Label(breezeText("全部播放", "Play All", isEnglish: isEnglish), systemImage: "play.fill")
                                 .font(.subheadline.bold())
                                 .foregroundStyle(.white)
                                 .frame(maxWidth: .infinity)
@@ -1928,7 +2124,7 @@ private struct PersonalFmQueueDrawerSheet: View {
                             BreezeHaptics.lightImpact()
                             Task { _ = await viewModel.refreshPersonalFm(force: true) }
                         } label: {
-                            Label("换一批", systemImage: "arrow.triangle.2.circlepath")
+                            Label(breezeText("换一批", "Refresh", isEnglish: isEnglish), systemImage: "arrow.triangle.2.circlepath")
                                 .font(.subheadline.bold())
                                 .foregroundStyle(accent)
                                 .padding(.horizontal, 16)
@@ -1973,7 +2169,7 @@ private struct PersonalFmQueueDrawerSheet: View {
             .background(palette.sheetSurface.ignoresSafeArea())
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button("完成") { dismiss() }
+                    Button(breezeText("完成", "Done", isEnglish: isEnglish)) { dismiss() }
                 }
             }
         }
@@ -1984,6 +2180,7 @@ private struct PersonalFmQueueDrawerSheet: View {
 
 private struct QuickRadioPreviewSheet: View {
     @Environment(\.breezeThemePalette) private var palette
+    @Environment(\.breezeIsEnglishUI) private var isEnglish
     @Environment(\.dismiss) private var dismiss
 
     var channel: FmChannel
@@ -2024,7 +2221,7 @@ private struct QuickRadioPreviewSheet: View {
                             .lineLimit(1)
                     }
                     Spacer()
-                    Button("电台广场") {
+                    Button(breezeText("电台广场", "Radio Hub", isEnglish: isEnglish)) {
                         onOpenFullRadio()
                     }
                     .font(.caption.bold())
@@ -2038,7 +2235,7 @@ private struct QuickRadioPreviewSheet: View {
                             onPlaySong(first, songs)
                         }
                     } label: {
-                        Label("播放全部", systemImage: "play.fill")
+                        Label(breezeText("播放全部", "Play All", isEnglish: isEnglish), systemImage: "play.fill")
                             .font(.subheadline.bold())
                             .foregroundStyle(.white)
                             .frame(maxWidth: .infinity)
@@ -2049,7 +2246,7 @@ private struct QuickRadioPreviewSheet: View {
                     .disabled(songs.isEmpty || isLoading)
 
                     Button(action: onRefreshBatch) {
-                        Label("换一批", systemImage: "arrow.triangle.2.circlepath")
+                        Label(breezeText("换一批", "Refresh", isEnglish: isEnglish), systemImage: "arrow.triangle.2.circlepath")
                             .font(.caption.bold())
                             .foregroundStyle(accent)
                             .padding(.horizontal, 12)
@@ -2060,12 +2257,17 @@ private struct QuickRadioPreviewSheet: View {
                     .disabled(isLoading)
 
                     Button(action: onAppendBatch) {
-                        Label(isAppending ? "加载中" : "+20首", systemImage: "plus")
-                            .font(.caption.bold())
-                            .foregroundStyle(palette.brandPrimary)
-                            .padding(.horizontal, 12)
-                            .frame(height: 38)
-                            .background(palette.brandPrimary.opacity(0.14), in: Capsule())
+                        Label(
+                            isAppending
+                                ? breezeText("加载中", "Loading", isEnglish: isEnglish)
+                                : breezeText("+20首", "+20", isEnglish: isEnglish),
+                            systemImage: "plus"
+                        )
+                        .font(.caption.bold())
+                        .foregroundStyle(palette.brandPrimary)
+                        .padding(.horizontal, 12)
+                        .frame(height: 38)
+                        .background(palette.brandPrimary.opacity(0.14), in: Capsule())
                     }
                     .buttonStyle(.plain)
                     .disabled(isLoading || isAppending)
@@ -2099,20 +2301,46 @@ private struct QuickRadioPreviewSheet: View {
             .background(palette.sheetSurface.ignoresSafeArea())
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button("关闭") { dismiss() }
+                    Button(breezeText("关闭", "Close", isEnglish: isEnglish)) { dismiss() }
                 }
             }
         }
     }
 }
 
+// MARK: - Local Artwork Synchronous Cache (0ms First-Frame Local file:// Rendering)
+
+#if canImport(UIKit)
+private final class DiscoverLocalArtworkCache: @unchecked Sendable {
+    static let shared = DiscoverLocalArtworkCache()
+
+    private let cache: NSCache<NSString, UIImage>
+
+    private init() {
+        let store = NSCache<NSString, UIImage>()
+        store.countLimit = 96
+        self.cache = store
+    }
+
+    func image(forPath path: String) -> UIImage? {
+        let key = path as NSString
+        if let cached = cache.object(forKey: key) {
+            return cached
+        }
+        guard let loaded = UIImage(contentsOfFile: path) else { return nil }
+        cache.setObject(loaded, forKey: key)
+        return loaded
+    }
+}
+#endif
+
 // MARK: - Internal Shared Discover UI Components
 
 internal struct DiscoverArtworkView: View {
     @Environment(\.breezeThemePalette) private var palette
     var urlString: String
-    var width: CGFloat
-    var height: CGFloat
+    var fixedWidth: CGFloat?
+    var fixedHeight: CGFloat?
     var cornerRadius: CGFloat
     var fallbackIcon: String
     var fallbackTint: Color
@@ -2125,8 +2353,8 @@ internal struct DiscoverArtworkView: View {
         fallbackTint: Color = Color(rgbHex: 0x2B8CFF)
     ) {
         self.urlString = urlString
-        self.width = size
-        self.height = size
+        self.fixedWidth = size
+        self.fixedHeight = size
         self.cornerRadius = cornerRadius
         self.fallbackIcon = fallbackIcon
         self.fallbackTint = fallbackTint
@@ -2141,40 +2369,100 @@ internal struct DiscoverArtworkView: View {
         fallbackTint: Color = Color(rgbHex: 0x2B8CFF)
     ) {
         self.urlString = urlString
-        self.width = width
-        self.height = height
+        self.fixedWidth = width
+        self.fixedHeight = height
         self.cornerRadius = cornerRadius
         self.fallbackIcon = fallbackIcon
         self.fallbackTint = fallbackTint
     }
 
+    init(
+        urlString: String,
+        cornerRadius: CGFloat = 16,
+        fallbackIcon: String = "music.note",
+        fallbackTint: Color = Color(rgbHex: 0x2B8CFF)
+    ) {
+        self.urlString = urlString
+        self.fixedWidth = nil
+        self.fixedHeight = nil
+        self.cornerRadius = cornerRadius
+        self.fallbackIcon = fallbackIcon
+        self.fallbackTint = fallbackTint
+    }
+
+    private static func resolveLocalFilePath(_ raw: String) -> String? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        if trimmed.hasPrefix("file://"), let url = URL(string: trimmed), url.isFileURL {
+            return url.path
+        }
+        if trimmed.hasPrefix("/") {
+            return trimmed
+        }
+        return nil
+    }
+
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-        let targetPx = max(Int(max(width, height) * 2), 150)
+        let refDim = max(fixedWidth ?? 140, fixedHeight ?? 140)
+        let targetPx = max(Int(refDim * 2), 150)
         let cdnSize = targetPx <= 180 ? 150 : (targetPx <= 320 ? 240 : 400)
-        let resolvedURL = DiscoverFormatters.normalizedArtworkURL(urlString, size: cdnSize)
+        let localPath = Self.resolveLocalFilePath(urlString)
+        let resolvedURL = localPath == nil ? DiscoverFormatters.normalizedArtworkURL(urlString, size: cdnSize) : nil
+        let iconDimension = min(fixedWidth ?? 96, fixedHeight ?? 96) * 0.34
+        #if canImport(UIKit)
+        let localImage: UIImage? = localPath.flatMap { DiscoverLocalArtworkCache.shared.image(forPath: $0) }
+        #endif
 
-        ZStack {
+        return ZStack {
             LinearGradient(
                 colors: [fallbackTint.opacity(0.85), palette.brandPrimaryDark],
                 startPoint: .topLeading,
                 endPoint: .bottomTrailing
             )
             Image(systemName: fallbackIcon)
-                .font(.system(size: min(width, height) * 0.34, weight: .semibold))
+                .font(.system(size: iconDimension, weight: .semibold))
                 .foregroundStyle(.white.opacity(0.62))
 
-            if let resolvedURL {
-                AsyncImage(url: resolvedURL) { phase in
-                    if case .success(let image) = phase {
-                        image
+            #if canImport(UIKit)
+            if let localImage {
+                Color.clear
+                    .overlay {
+                        Image(uiImage: localImage)
                             .resizable()
                             .scaledToFill()
                     }
-                }
+                    .clipped()
+            } else if let resolvedURL {
+                Color.clear
+                    .overlay {
+                        AsyncImage(url: resolvedURL) { phase in
+                            if case .success(let image) = phase {
+                                image
+                                    .resizable()
+                                    .scaledToFill()
+                            }
+                        }
+                    }
+                    .clipped()
             }
+            #else
+            if let resolvedURL {
+                Color.clear
+                    .overlay {
+                        AsyncImage(url: resolvedURL) { phase in
+                            if case .success(let image) = phase {
+                                image
+                                    .resizable()
+                                    .scaledToFill()
+                            }
+                        }
+                    }
+                    .clipped()
+            }
+            #endif
         }
-        .frame(width: width, height: height)
+        .frame(width: fixedWidth, height: fixedHeight)
         .clipShape(shape)
     }
 }
@@ -2235,23 +2523,26 @@ internal struct DiscoverQualityBadge: View {
     var body: some View {
         HStack(spacing: 3) {
             if song.isHiRes {
-                badge("Hi-Res", color: palette.vipGold)
+                BreezeMicroQualityBadge(
+                    text: "Hi-Res",
+                    color: palette.vipGold,
+                    isDark: palette.isDark
+                )
             } else if song.isLossless {
-                badge("SQ", color: palette.brandPrimary)
+                BreezeMicroQualityBadge(
+                    text: "SQ",
+                    color: palette.brandPrimary,
+                    isDark: palette.isDark
+                )
             }
             if song.isVip {
-                badge("VIP", color: palette.vipGold)
+                BreezeMicroQualityBadge(
+                    text: "VIP",
+                    color: palette.vipGold,
+                    isDark: palette.isDark
+                )
             }
         }
-    }
-
-    private func badge(_ text: String, color: Color) -> some View {
-        Text(text)
-            .font(.system(size: 9, weight: .heavy))
-            .foregroundStyle(color)
-            .padding(.horizontal, 4.5)
-            .padding(.vertical, 1.5)
-            .background(color.opacity(palette.isDark ? 0.16 : 0.12), in: RoundedRectangle(cornerRadius: 4, style: .continuous))
     }
 }
 
@@ -2382,6 +2673,7 @@ internal struct DiscoverSongRow: View {
 
 internal struct DiscoverRankCardView: View {
     @Environment(\.breezeThemePalette) private var palette
+    @Environment(\.breezeIsEnglishUI) private var isEnglish
     var rank: RankItem
     var isLoadingPlay: Bool = false
     var onTapCard: () -> Void
@@ -2390,28 +2682,31 @@ internal struct DiscoverRankCardView: View {
     var body: some View {
         let accent = DiscoverFormatters.rankAccentColor(for: rank, palette: palette)
         let bgColors: [Color] = palette.isDark
-            ? [accent.opacity(0.18), palette.cardSurface, palette.cardSurface]
-            : [accent.opacity(0.11), palette.cardSurface, palette.cardSurface]
+            ? [accent.opacity(0.16), palette.cardSurface, palette.cardSurface]
+            : [accent.opacity(0.10), palette.cardSurface, palette.cardSurface]
+        let cardShape = RoundedRectangle(cornerRadius: 24, style: .continuous)
 
         VStack(alignment: .leading, spacing: 11) {
-            HStack(spacing: 11) {
+            HStack(spacing: 12) {
                 DiscoverArtworkView(
                     urlString: rank.coverUrl,
-                    size: 52,
-                    cornerRadius: 14,
+                    size: 54,
+                    cornerRadius: 16,
                     fallbackIcon: "chart.bar.fill",
                     fallbackTint: accent
                 )
 
                 VStack(alignment: .leading, spacing: 3) {
                     Text(rank.rankName)
-                        .font(.system(size: 15, weight: .heavy))
+                        .font(.system(size: 15.5, weight: .heavy))
                         .foregroundStyle(palette.textPrimary)
                         .lineLimit(1)
-                    Text("\(rank.category.isEmpty ? "热榜" : rank.category) · \(rank.updateFrequency)")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(accent)
-                        .lineLimit(1)
+                    if !isEnglish {
+                        Text("\(rank.category.isEmpty ? "热榜" : rank.category) · \(rank.updateFrequency.isEmpty ? "每日更新" : rank.updateFrequency)")
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .foregroundStyle(accent)
+                            .lineLimit(1)
+                    }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
 
@@ -2435,18 +2730,20 @@ internal struct DiscoverRankCardView: View {
                     }
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("播放 \(rank.rankName)")
+                .accessibilityLabel(breezeText("播放 \(rank.rankName)", "Play \(rank.rankName)", isEnglish: isEnglish))
             }
 
             if !rank.topSongsPreview.isEmpty {
-                Divider().overlay(palette.divider)
-                VStack(alignment: .leading, spacing: 5) {
+                Rectangle()
+                    .fill(palette.textPrimary.opacity(0.07))
+                    .frame(height: 0.5)
+                VStack(alignment: .leading, spacing: 6) {
                     ForEach(Array(rank.topSongsPreview.prefix(3).enumerated()), id: \.offset) { idx, line in
-                        HStack(spacing: 7) {
+                        HStack(spacing: 6) {
                             Text("\(idx + 1)")
                                 .font(.system(size: 12, weight: .black).monospacedDigit())
                                 .foregroundStyle(idx == 0 ? palette.vipGold : accent)
-                                .frame(width: 14, alignment: .leading)
+                                .frame(width: 16, alignment: .leading)
                             Text(stripLeadingNumberPrefix(line))
                                 .font(.system(size: 12))
                                 .foregroundStyle(palette.textPrimary.opacity(0.88))
@@ -2456,12 +2753,12 @@ internal struct DiscoverRankCardView: View {
                 }
             }
         }
-        .padding(14)
+        .padding(16)
         .background(
             LinearGradient(colors: bgColors, startPoint: .topLeading, endPoint: .bottomTrailing),
-            in: RoundedRectangle(cornerRadius: 22, style: .continuous)
+            in: cardShape
         )
-        .contentShape(Rectangle())
+        .contentShape(cardShape)
         .onTapGesture {
             BreezeHaptics.selection()
             onTapCard()

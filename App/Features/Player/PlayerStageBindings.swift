@@ -811,10 +811,30 @@ public struct PlayerArtworkImage: View {
         self.sizeToken = sizeToken
         self.accentColor = accentColor
         self.placeholderSymbolSize = placeholderSymbolSize
-        let resolved = PlayerFormatting.upgradeCoverURL(urlString, sizeToken: sizeToken)
-        if !resolved.isEmpty, let cached = PlayerArtworkImageCache.shared.image(for: resolved) {
-            _loadedImage = State(initialValue: cached)
-            _loadedKey = State(initialValue: resolved)
+        let trimmed = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolved: String
+        if trimmed.hasPrefix("file://") || trimmed.hasPrefix("/") {
+            resolved = trimmed
+        } else {
+            resolved = PlayerFormatting.upgradeCoverURL(trimmed, sizeToken: sizeToken)
+        }
+        if !resolved.isEmpty {
+            if let cached = PlayerArtworkImageCache.shared.image(for: resolved) {
+                _loadedImage = State(initialValue: cached)
+                _loadedKey = State(initialValue: resolved)
+            } else if resolved.hasPrefix("/") {
+                if let img = UIImage(contentsOfFile: resolved) {
+                    PlayerArtworkImageCache.shared.store(img, for: resolved)
+                    _loadedImage = State(initialValue: img)
+                    _loadedKey = State(initialValue: resolved)
+                }
+            } else if resolved.hasPrefix("file://"), let fileURL = URL(string: resolved) {
+                if let img = UIImage(contentsOfFile: fileURL.path) {
+                    PlayerArtworkImageCache.shared.store(img, for: resolved)
+                    _loadedImage = State(initialValue: img)
+                    _loadedKey = State(initialValue: resolved)
+                }
+            }
         }
     }
 

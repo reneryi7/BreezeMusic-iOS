@@ -159,10 +159,6 @@ public struct BreezeAudioMatchEntryButton: View {
             ZStack {
                 Circle()
                     .fill(palette.cardSurface)
-                    .overlay(
-                        Circle()
-                            .strokeBorder(palette.brandPrimary.opacity(0.18), lineWidth: 0.75)
-                    )
                 BreezeAudioMatchIcon()
                     .frame(width: iconSize, height: iconSize)
             }

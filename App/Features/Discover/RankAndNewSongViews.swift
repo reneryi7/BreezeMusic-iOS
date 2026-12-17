@@ -1698,8 +1698,8 @@ public struct NewSongExpressView: View {
         switch language {
         case .chinese: return "华语"
         case .western: return "欧美"
-        case .japanese: return "日语"
-        case .korean: return "韩语"
+        case .jpkr: return "日韩"
+        case .cantonese: return "粤语"
         }
     }
 }

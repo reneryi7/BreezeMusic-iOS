@@ -2494,13 +2494,18 @@ public final class PlaybackStore: PlayerStageViewModelProtocol {
 
     /// Seeds deterministic in-memory track, queue, and synced KRC preview lyrics for automated
     /// `XCUITest` visual inspection without touching disk persistence, audio hardware, or network.
-    public func seedUITestPreviewState() {
+    public func seedUITestPreviewState(coverURLs: [String] = []) {
+        let cover0 = coverURLs.indices.contains(0) ? coverURLs[0] : ""
+        let cover1 = coverURLs.indices.contains(1) ? coverURLs[1] : cover0
+        let cover2 = coverURLs.indices.contains(2) ? coverURLs[2] : cover0
+
         let primarySong = Song(
             id: "uitest_preview_001",
             hash: "UITESTPREVIEW0000000000000000001",
             title: "微风序曲 · Breeze Overture",
             artist: "微风概念测试乐团",
             album: "Pure Native iOS 17+",
+            coverUrl: cover0,
             durationMs: 228_000,
             isLossless: true,
             quality: "Hi-Res",
@@ -2518,6 +2523,7 @@ public final class PlaybackStore: PlayerStageViewModelProtocol {
             title: "幽邃微蓝之夜",
             artist: "深海光影工作室",
             album: "Fluid Aurora",
+            coverUrl: cover1,
             durationMs: 245_000,
             isLossless: true,
             quality: "SQ",
@@ -2531,6 +2537,7 @@ public final class PlaybackStore: PlayerStageViewModelProtocol {
             title: "水彩浸润晨光",
             artist: "微风电台计划",
             album: "Watercolor Morning",
+            coverUrl: cover2,
             durationMs: 201_000,
             quality: "320",
             availableQualities: [.standard, .high],

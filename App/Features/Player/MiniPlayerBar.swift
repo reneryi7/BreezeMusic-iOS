@@ -6,13 +6,11 @@ import SwiftUI
 
 // MARK: - MiniPlayerBar (Floating Frosted Capsule + Comet Progress Ring + C1 Vinyl)
 
-/// 悬浮毛玻璃胶囊迷你播放条（适配 iPhone 满宽与 iPad 限宽居中）。
-///
-/// 核心体验对标 Android v1.6.1 并全面升级为 iOS 17+ 原生材质与物理交互：
-/// - 原生 `BreezeFrostedSurface(capsuleVariant: .floatingCapsule)` 硬件实时毛玻璃 + 封面低饱和染晕；
-/// - 缩略黑胶圆盘采用 C1 二次曲线平滑启转（480ms 加速至 22.5°/s，380ms 惯性滑行停稳，静止/后台 0 FPS）；
-/// - 播停按钮集成真实进度弧 + 160ms 防抖平滑淡入淡出彗星扫光缓冲环 + 矢量变形播停图元；
-/// - 支持左右手势 `tanh` 阻尼轻扫切歌、点击展开全屏播放页、队列快捷入口与 AirPlay / 蓝牙路由提示。
+/// 悬浮毛玻璃胶囊迷你播放条（1:1 复刻 Android `MiniPlayerBar.kt`，适配 iPhone 满宽与 iPad 限宽居中）：
+/// - 原生 `BreezeFrostedSurface(capsuleVariant: .floatingCapsule)` 硬件实时毛玻璃 + 封面低饱和染晕（高 58pt / 圆角 29pt）；
+/// - 左侧 42pt 黑胶圆盘（3pt 黑胶细边 + 36pt 圆形专辑封面 + 6pt 中心轴孔），采用 C1 二次曲线平滑启转（480ms 加速至 22.5°/s，380ms 惯性滑行停稳，静止/后台 0 FPS）；
+/// - 中间 14pt 重字重歌名 + `BreezeMicroQualityBadge` 音质微标 + 11.5pt 歌手/双语轻扫切歌提示；
+/// - 右侧双控制钮：44pt 触控热区（40pt 蓝青进度/缓冲彗星环 + 32pt 蓝青实心圆 + 15pt 白色形变播停图标）与 44pt 播放队列圆钮（36pt 浅底托 + 18pt 音符队列图标）。
 public struct MiniPlayerBar: View {
     public let bindings: PlayerStageBindings
     public let onExpandPlayer: () -> Void
@@ -21,16 +19,17 @@ public struct MiniPlayerBar: View {
     @Environment(\.breezeIsDarkTheme) private var isDark
     @Environment(\.breezeThemePalette) private var themePalette
     @Environment(\.breezeAdaptiveLayout) private var adaptiveLayout
+    @Environment(\.breezeIsEnglishUI) private var isEnglish
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
 
-    @State private var routeMonitor = PlayerAudioRouteMonitor()
     @State private var cachedPalette: CoverMeshColors = .defaultStatic
     @State private var swipeOffsetX: CGFloat = 0
-    @State private var swipeThresholdReached: Bool = false
-    @State private var isPressed: Bool = false
+    @State private var swipeStage: Int = 0
 
+    private let swipePreviewThreshold: CGFloat = 20
     private let swipeTriggerThreshold: CGFloat = 64
+    private let maxDragOffset: CGFloat = 112
 
     public init(
         bindings: PlayerStageBindings,
@@ -60,79 +59,70 @@ public struct MiniPlayerBar: View {
             let coverSeedSRGB = state.dynamicCoverAccentEnabled
                 ? cachedPalette.dominantAccentSRGB
                 : themePalette.brandPrimarySRGB
-            let roles = CoverColorRolesEngine.resolveRoles(
-                seed: coverSeedSRGB,
-                isDark: isDark
-            )
             let progressFraction = resolvedProgress(state: state)
             let canSkip = state.queue.count > 1
+            let titleInk = isDark ? themePalette.textPrimary : Color(rgbHex: 0x0F1D33)
+            let qualityBadge = resolvedQualityBadge(song: song, state: state)
+            let innerOpacity = max(0.35, 1.0 - abs(Double(swipeOffsetX)) / 340.0)
 
             HStack(spacing: 0) {
                 BreezeFrostedSurface(
                     capsuleVariant: .floatingCapsule,
                     coverTint: state.dynamicCoverAccentEnabled ? coverSeedSRGB : nil,
-                    enableMetalEdgeSheen: true
+                    enableMetalEdgeSheen: false
                 ) {
-                    HStack(spacing: 10) {
-                        // 1. 左侧缩略黑胶圆盘（C1 平滑启停旋转）
-                        MiniVinylDiscView(
-                            coverUrl: song.coverUrl,
-                            accentColor: roles.primary,
-                            isSpinning: state.isPlaying && !state.isBuffering && scenePhase == .active
-                        )
+                    HStack(spacing: 0) {
+                        // 1. 左侧可随横滑位移的曲目区：42pt 黑胶盘 + 歌名/徽标/副标题
+                        HStack(spacing: 11) {
+                            MiniVinylDiscView(
+                                coverUrl: song.coverUrl,
+                                accentColor: themePalette.brandPrimary,
+                                isDark: isDark,
+                                isSpinning: state.isPlaying && !state.isBuffering && scenePhase == .active
+                            )
 
-                        // 2. 中间歌名 + 歌手 / 实时滑动提示 / 外部路由微标
-                        VStack(alignment: .leading, spacing: 2) {
-                            HStack(spacing: 6) {
-                                Text(song.title.isEmpty ? "未知曲目" : song.title)
-                                    .font(.system(size: 14.5, weight: .semibold, design: .rounded))
-                                    .foregroundStyle(isDark ? Color.white.opacity(0.95) : Color(rgbHex: 0x0F172A))
+                            VStack(alignment: .leading, spacing: 2) {
+                                HStack(spacing: 6) {
+                                    Text(
+                                        song.title.isEmpty
+                                            ? breezeText("未知曲目", "Unknown Track", isEnglish: isEnglish)
+                                            : song.title
+                                    )
+                                    .font(.system(size: 14, weight: .heavy))
+                                    .foregroundStyle(titleInk)
                                     .lineLimit(1)
                                     .truncationMode(.tail)
                                     .accessibilityIdentifier("breeze.miniplayer.title")
 
-                                if !state.currentQualityLabel.isEmpty {
-                                    Text(state.currentQualityLabel)
-                                        .font(.system(size: 9, weight: .bold, design: .rounded))
-                                        .foregroundStyle(roles.controlAccent)
-                                        .padding(.horizontal, 5)
-                                        .padding(.vertical, 1.5)
-                                        .background(
-                                            Capsule(style: .continuous)
-                                                .fill(roles.controlAccent.opacity(isDark ? 0.18 : 0.13))
+                                    if let badge = qualityBadge {
+                                        BreezeMicroQualityBadge(
+                                            text: badge.text,
+                                            color: badge.color,
+                                            isDark: isDark
                                         )
+                                    }
                                 }
-                            }
 
-                            subtitleRow(song: song, state: state, roles: roles)
+                                subtitleRow(song: song, state: state)
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .offset(x: swipeOffsetX * 0.45)
+                        .offset(x: swipeOffsetX * 0.42)
+                        .opacity(innerOpacity)
 
-                        // 3. 右侧控制区：AirPlay 路由微钮 + 进度/彗星播停钮 + 播放队列钮
-                        HStack(spacing: 6) {
-                            if routeMonitor.isExternalBluetoothOrAirPlay {
-                                ZStack {
-                                    Circle()
-                                        .fill(roles.controlAccent.opacity(isDark ? 0.18 : 0.12))
-                                        .frame(width: 28, height: 28)
-                                    BreezeAirPlayRoutePickerView(
-                                        tintColor: roles.controlAccent,
-                                        activeTintColor: roles.primary
-                                    )
-                                    .frame(width: 24, height: 24)
-                                }
-                                .accessibilityLabel("切换音频输出路由，当前 \(routeMonitor.routeLabel)")
-                            }
+                        Spacer(minLength: 8)
 
+                        // 2. 右侧双控制钮：44pt 进度/彗星播停圆钮 + 44pt 播放队列圆钮
+                        HStack(spacing: 2) {
                             MiniPlayerPlayProgressButton(
                                 isPlaying: state.isPlaying,
                                 isBuffering: state.isBuffering,
                                 progress: progressFraction,
-                                accentColor: roles.controlAccent,
-                                trackColor: (isDark ? Color.white : Color(rgbHex: 0x0F172A)).opacity(isDark ? 0.14 : 0.11),
-                                glyphColor: isDark ? Color.white : Color(rgbHex: 0x0F172A),
-                                isDark: isDark
+                                primaryColor: themePalette.brandPrimary,
+                                cyanColor: themePalette.cyanAccent,
+                                isDark: isDark,
+                                isEnglish: isEnglish
                             ) {
                                 BreezeHaptics.lightImpact()
                                 bindings.actions.onTogglePlayPause()
@@ -142,27 +132,34 @@ public struct MiniPlayerBar: View {
                                 BreezeHaptics.selection()
                                 onOpenQueue()
                             } label: {
-                                Image(systemName: "list.bullet")
-                                    .font(.system(size: 16.5, weight: .semibold))
-                                    .foregroundStyle(isDark ? Color.white.opacity(0.86) : Color(rgbHex: 0x1E293B))
-                                    .frame(width: 34, height: 34)
-                                    .contentShape(Circle())
+                                ZStack {
+                                    Circle()
+                                        .fill(isDark ? Color.white.opacity(0.10) : Color.white.opacity(0.72))
+                                        .frame(width: 36, height: 36)
+
+                                    BreezeMiniQueueNoteIcon(
+                                        isDark: isDark,
+                                        primaryColor: themePalette.brandPrimary,
+                                        cyanColor: themePalette.cyanAccent
+                                    )
+                                    .frame(width: 18, height: 18)
+                                }
+                                .frame(width: 44, height: 44)
+                                .contentShape(Circle())
                             }
-                            .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.88))
-                            .accessibilityLabel("打开播放队列")
+                            .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.88, pressedOpacity: 0.80))
+                            .accessibilityLabel(breezeText("打开播放队列", "Open Play Queue", isEnglish: isEnglish))
                         }
                     }
-                    .padding(.leading, 8)
-                    .padding(.trailing, 10)
-                    .padding(.vertical, 7)
+                    .padding(.leading, 9)
+                    .padding(.trailing, 11)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
                 .frame(maxWidth: adaptiveLayout.miniPlayerMaxWidth ?? .infinity)
                 .frame(height: 58)
-                .offset(x: swipeOffsetX)
-                .scaleEffect(isPressed ? 0.985 : 1.0)
-                .animation(isPressed ? BreezeMotion.softPress : BreezeMotion.softRelease, value: isPressed)
                 .contentShape(Capsule(style: .continuous))
                 .onTapGesture {
+                    guard abs(swipeOffsetX) < 4 else { return }
                     BreezeHaptics.lightImpact(intensity: 0.65)
                     onExpandPlayer()
                 }
@@ -173,24 +170,39 @@ public struct MiniPlayerBar: View {
                             let dx = value.translation.width
                             let dy = value.translation.height
                             guard abs(dx) > abs(dy) * 1.15 else { return }
-                            let damped = CGFloat(tanh(Double(dx) / 96.0)) * 28.0
+
+                            let damped = CGFloat(tanh(Double(dx) / Double(maxDragOffset))) * maxDragOffset
                             swipeOffsetX = damped
-                            let crossed = abs(dx) >= swipeTriggerThreshold
-                            if crossed != swipeThresholdReached {
-                                swipeThresholdReached = crossed
-                                if crossed {
+
+                            let nextStage: Int
+                            if damped <= -swipeTriggerThreshold {
+                                nextStage = -2
+                            } else if damped < -swipePreviewThreshold {
+                                nextStage = -1
+                            } else if damped >= swipeTriggerThreshold {
+                                nextStage = 2
+                            } else if damped > swipePreviewThreshold {
+                                nextStage = 1
+                            } else {
+                                nextStage = 0
+                            }
+
+                            if nextStage != swipeStage {
+                                let crossedNow = abs(nextStage) == 2 && abs(swipeStage) != 2
+                                swipeStage = nextStage
+                                if crossedNow {
                                     BreezeHaptics.selection()
                                 }
                             }
                         }
-                        .onEnded { value in
-                            let dx = value.translation.width
-                            let shouldTriggerPrev = canSkip && dx >= swipeTriggerThreshold
-                            let shouldTriggerNext = canSkip && dx <= -swipeTriggerThreshold
+                        .onEnded { _ in
+                            let finalOffset = swipeOffsetX
+                            let shouldTriggerPrev = canSkip && finalOffset >= swipeTriggerThreshold
+                            let shouldTriggerNext = canSkip && finalOffset <= -swipeTriggerThreshold
                             withAnimation(BreezeMotion.resolved(BreezeMotion.gentleBounce, reducedMotion: reduceMotion)) {
                                 swipeOffsetX = 0
                             }
-                            swipeThresholdReached = false
+                            swipeStage = 0
                             if shouldTriggerPrev {
                                 BreezeHaptics.lightImpact(intensity: 0.72)
                                 bindings.actions.onPrevious()
@@ -202,7 +214,15 @@ public struct MiniPlayerBar: View {
                 )
             }
             .frame(maxWidth: .infinity, alignment: .center)
-            .padding(.horizontal, adaptiveLayout.miniPlayerMaxWidth == nil ? 12 : 16)
+            .padding(.horizontal, 0)
+            .onChange(of: song.id) { _, _ in
+                if abs(swipeOffsetX) > 0.1 || swipeStage != 0 {
+                    withAnimation(BreezeMotion.resolved(BreezeMotion.gentleBounce, reducedMotion: reduceMotion)) {
+                        swipeOffsetX = 0
+                    }
+                    swipeStage = 0
+                }
+            }
             .task(id: song.coverUrl) {
                 await resolvePalette(for: song.coverUrl, enabled: state.dynamicCoverAccentEnabled)
             }
@@ -216,64 +236,67 @@ public struct MiniPlayerBar: View {
                 }
             }
             .accessibilityElement(children: .contain)
-            .accessibilityLabel("正在播放 \(song.title)，\(song.artist)")
+            .accessibilityLabel(
+                breezeText(
+                    "正在播放 \(song.title)，\(song.artist)",
+                    "Now playing \(song.title), \(song.artist)",
+                    isEnglish: isEnglish
+                )
+            )
         }
+    }
+
+    private func resolvedQualityBadge(song: Song, state: PlayerStageState) -> (text: String, color: Color)? {
+        let goldColor = isDark ? themePalette.vipGold : Color(rgbHex: 0xC47F00)
+        let label = state.currentQualityLabel.trimmingCharacters(in: .whitespacesAndNewlines)
+        let upper = label.uppercased()
+
+        if song.isHiRes || upper == "HI-RES" || upper == "HR" || upper == "HIRES" {
+            return ("Hi-Res", goldColor)
+        }
+        if upper == "ATMOS" || label == "全景声" {
+            return (isEnglish ? "Atmos" : "全景声", goldColor)
+        }
+        if song.isLossless || upper == "SQ" || upper == "FLAC" || upper == "LOSSLESS" {
+            return ("SQ", themePalette.brandPrimary)
+        }
+        if song.quality == "320" || upper == "HQ" || upper == "320K" {
+            return ("HQ", themePalette.brandPrimary)
+        }
+        return nil
     }
 
     @ViewBuilder
-    private func subtitleRow(song: Song, state: PlayerStageState, roles: CoverColorRoles) -> some View {
-        let secondaryInk = isDark ? Color.white.opacity(0.64) : Color(rgbHex: 0x475569)
-        if swipeOffsetX > 10 {
-            HStack(spacing: 4) {
-                Image(systemName: "backward.end.fill")
-                    .font(.system(size: 10, weight: .semibold))
-                Text(swipeThresholdReached ? "松开切上一首" : "继续右滑切上一首")
-                    .font(.system(size: 11.5, weight: .medium))
-            }
-            .foregroundStyle(roles.controlAccent)
-            .lineLimit(1)
-        } else if swipeOffsetX < -10 {
-            HStack(spacing: 4) {
-                Image(systemName: "forward.end.fill")
-                    .font(.system(size: 10, weight: .semibold))
-                Text(swipeThresholdReached ? "松开切下一首" : "继续左滑切下一首")
-                    .font(.system(size: 11.5, weight: .medium))
-            }
-            .foregroundStyle(roles.controlAccent)
-            .lineLimit(1)
-        } else if state.isBuffering {
-            HStack(spacing: 4) {
-                Image(systemName: "waveform")
-                    .font(.system(size: 10, weight: .semibold))
-                Text("高解析缓冲中…")
-                    .font(.system(size: 11.5, weight: .medium))
-            }
-            .foregroundStyle(roles.controlAccent)
-            .lineLimit(1)
-        } else {
-            HStack(spacing: 5) {
-                if routeMonitor.isExternalBluetoothOrAirPlay {
-                    Image(systemName: routeMonitor.routeSymbolName)
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(roles.controlAccent)
-                }
-                Text(subtitleText(song: song, state: state))
-                    .font(.system(size: 11.5, weight: .regular))
-                    .foregroundStyle(secondaryInk)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-            }
-        }
-    }
+    private func subtitleRow(song: Song, state: PlayerStageState) -> some View {
+        let subTextColor = isDark ? themePalette.textSecondary : Color(rgbHex: 0x0F1D33).opacity(0.70)
+        let willTriggerSwitch = abs(swipeStage) == 2
+        let artistName = song.artist.isEmpty
+            ? breezeText("未知歌手", "Unknown Artist", isEnglish: isEnglish)
+            : song.artist
 
-    private func subtitleText(song: Song, state: PlayerStageState) -> String {
-        if state.climaxModeEnabled && !state.climaxUnlockedForCurrentSong {
-            return "副歌速刷 · \(song.artist.isEmpty ? "未知歌手" : song.artist)"
-        }
-        if routeMonitor.isExternalBluetoothOrAirPlay {
-            return "\(routeMonitor.routeLabel) · \(song.artist.isEmpty ? "未知歌手" : song.artist)"
-        }
-        return song.artist.isEmpty ? "未知歌手" : song.artist
+        let subtitleText: String = {
+            switch swipeStage {
+            case -2:
+                return breezeText("松手切下一首 ▶", "Release for Next ▶", isEnglish: isEnglish)
+            case -1:
+                return breezeText("左滑切下一首", "Swipe left for Next", isEnglish: isEnglish)
+            case 2:
+                return breezeText("◀ 松手切上一首", "◀ Release for Previous", isEnglish: isEnglish)
+            case 1:
+                return breezeText("右滑切上一首", "Swipe right for Previous", isEnglish: isEnglish)
+            default:
+                if state.climaxModeEnabled && !state.climaxUnlockedForCurrentSong {
+                    return breezeText("副歌速刷 · \(artistName)", "Chorus Preview · \(artistName)", isEnglish: isEnglish)
+                }
+                return artistName
+            }
+        }()
+
+        Text(subtitleText)
+            .font(.system(size: 11.5, weight: willTriggerSwitch ? .bold : .medium))
+            .foregroundStyle(willTriggerSwitch ? themePalette.brandPrimary : subTextColor)
+            .lineLimit(1)
+            .truncationMode(.tail)
     }
 
     private func resolvedProgress(state: PlayerStageState) -> Double {
@@ -299,17 +322,20 @@ public struct MiniPlayerBar: View {
     }
 }
 
-// MARK: - MiniVinylDiscView (C1 Quadratic Spin-Up / Coast-Down, 0 FPS at Rest)
+// MARK: - MiniVinylDiscView (42pt Rim / 36pt Cover / 6pt Spindle, C1 Spin-Up & Coast-Down, 0 FPS at Rest)
 
-/// 迷你播放条左侧 44pt 缩略黑胶圆盘：采用 C1 连续二次曲线启转与惯性滑行停转，静止时彻底 0 FPS。
+/// 迷你播放条左侧 42pt 缩略黑胶圆盘（3pt 黑胶细边 + 36pt 圆形专辑封面 + 6pt 中心轴孔）：
+/// 采用 C1 连续二次曲线启转与惯性滑行停转，静止或后台时彻底 0 FPS。
 private struct MiniVinylDiscView: View {
     let coverUrl: String
     let accentColor: Color
+    let isDark: Bool
     let isSpinning: Bool
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var driver = MiniVinylRotationDriver()
     @State private var isLoopActive: Bool = false
+    @State private var coastDownTask: Task<Void, Never>?
 
     var body: some View {
         let shouldTick = !reduceMotion && (isSpinning || isLoopActive)
@@ -317,73 +343,44 @@ private struct MiniVinylDiscView: View {
         TimelineView(.animation(paused: !shouldTick)) { timeline in
             let angle = driver.currentAngle(at: timeline.date, targetSpinning: isSpinning && !reduceMotion)
             ZStack {
-                // 黑胶外盘底面 + 微弱音轨高光
+                // 42pt 黑胶细边底盘（外径 42pt，细边 3pt，无外描边）
                 Circle()
                     .fill(
                         RadialGradient(
                             colors: [
-                                Color(rgbHex: 0x222630),
-                                Color(rgbHex: 0x111319),
-                                Color(rgbHex: 0x0A0B0F)
+                                Color(rgbHex: 0x2B3242),
+                                Color(rgbHex: 0x121620)
                             ],
                             center: .center,
-                            startRadius: 8,
-                            endRadius: 22
+                            startRadius: 6,
+                            endRadius: 21
                         )
                     )
-                    .overlay(
-                        Circle()
-                            .strokeBorder(
-                                AngularGradient(
-                                    colors: [
-                                        Color.white.opacity(0.06),
-                                        Color.white.opacity(0.22),
-                                        Color.white.opacity(0.04),
-                                        Color.white.opacity(0.18),
-                                        Color.white.opacity(0.06)
-                                    ],
-                                    center: .center
-                                ),
-                                lineWidth: 1.0
-                            )
-                    )
-                    .overlay(
-                        Circle()
-                            .inset(by: 4)
-                            .stroke(Color.white.opacity(0.08), lineWidth: 0.6)
-                    )
 
-                // 中心专辑封面
+                // 36pt 中心圆形专辑封面（支持在线 URL 与 file:// 本地封面）
                 PlayerArtworkImage(
                     urlString: coverUrl,
                     sizeToken: "150",
                     accentColor: accentColor,
-                    placeholderSymbolSize: 13
+                    placeholderSymbolSize: 16
                 )
-                .frame(width: 28, height: 28)
+                .frame(width: 36, height: 36)
                 .clipShape(Circle())
-                .overlay(
-                    Circle()
-                        .strokeBorder(Color.white.opacity(0.25), lineWidth: 0.6)
-                )
+                .rotationEffect(.degrees(angle))
 
-                // 中心主轴针眼
+                // 6pt 中心主轴针孔
                 Circle()
-                    .fill(Color(rgbHex: 0x0B0E14))
-                    .frame(width: 5.5, height: 5.5)
-                    .overlay(
-                        Circle()
-                            .strokeBorder(Color.white.opacity(0.35), lineWidth: 0.6)
-                    )
+                    .fill(isDark ? Color(rgbHex: 0x141C2E) : Color.white)
+                    .frame(width: 6, height: 6)
             }
-            .frame(width: 44, height: 44)
-            .rotationEffect(.degrees(angle))
-            .shadow(color: Color.black.opacity(0.28), radius: 5, x: 0, y: 2)
+            .frame(width: 42, height: 42)
         }
         .onAppear {
             isLoopActive = isSpinning && !reduceMotion
         }
         .onChange(of: isSpinning) { _, nowSpinning in
+            coastDownTask?.cancel()
+            coastDownTask = nil
             guard !reduceMotion else {
                 isLoopActive = false
                 return
@@ -393,13 +390,18 @@ private struct MiniVinylDiscView: View {
                 isLoopActive = true
             } else {
                 // 允许 420ms 顺滑滑行至静止后再切断帧循环至 0 FPS
-                Task {
+                coastDownTask = Task { @MainActor in
                     try? await Task.sleep(nanoseconds: 440_000_000)
+                    guard !Task.isCancelled else { return }
                     if !isSpinning {
                         isLoopActive = false
                     }
                 }
             }
+        }
+        .onDisappear {
+            coastDownTask?.cancel()
+            coastDownTask = nil
         }
     }
 }
@@ -451,26 +453,28 @@ private final class MiniVinylRotationDriver {
     }
 }
 
-// MARK: - MiniPlayerPlayProgressButton (Quantized Progress Arc + 160ms Debounced Comet Buffering Ring)
+// MARK: - MiniPlayerPlayProgressButton (44pt Hit Area / 40pt Ring / 32pt Blue-Cyan Core + 15pt Morph Icon)
 
-/// 双层进度/缓冲播停按钮：底层真实进度弧 + 上层 160ms 防抖彗星扫光缓冲环 + 矢量变形播放/暂停图元。
+/// 双层进度/缓冲播停圆钮（1:1 复刻 Android `MiniPlayerPlayProgressButton`）：
+/// - 44pt 舒适触控热区；
+/// - 40pt 进度环（2.2pt 底轨 + 2° 量化蓝青渐变进度弧 + 160ms 防抖彗星流光缓冲弧）；
+/// - 32pt 蓝青渐变实心圆内核 + 15pt 白色 `BreezePlayPauseMorphIcon` 矢量形变图元。
 private struct MiniPlayerPlayProgressButton: View {
     let isPlaying: Bool
     let isBuffering: Bool
     let progress: Double
-    let accentColor: Color
-    let trackColor: Color
-    let glyphColor: Color
+    let primaryColor: Color
+    let cyanColor: Color
     let isDark: Bool
+    let isEnglish: Bool
     let action: () -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
 
-    @State private var showCometOverlay: Bool = false
     @State private var cometOpacity: Double = 0.0
 
-    /// 将进度量化至每 2° (1/180 圈)，避免常规播放下高频无意义 Canvas 重绘。
+    /// 将进度量化至每 2° (1/180 圈)，避免常规播放下高频无意义重绘。
     private var quantizedProgress: Double {
         let clamped = min(max(progress, 0), 1)
         return (clamped * 180.0).rounded() / 180.0
@@ -478,72 +482,105 @@ private struct MiniPlayerPlayProgressButton: View {
 
     var body: some View {
         let shouldAnimateComet = !reduceMotion && scenePhase == .active && cometOpacity > 0.01
+        let trackColor = primaryColor.opacity(isDark ? 0.22 : 0.16)
 
         Button(action: action) {
             ZStack {
-                // 底层静态底轨 + 真实进度弧
-                Circle()
-                    .stroke(trackColor, lineWidth: 2.3)
+                ZStack {
+                    // 1. 40pt 底层静态底轨
+                    Circle()
+                        .stroke(trackColor, lineWidth: 2.2)
+                        .padding(1.1)
 
-                Circle()
-                    .trim(from: 0, to: quantizedProgress)
-                    .stroke(
-                        accentColor,
-                        style: StrokeStyle(lineWidth: 2.4, lineCap: .round)
-                    )
-                    .rotationEffect(.degrees(-90))
-                    .opacity(1.0 - cometOpacity * 0.45)
-
-                // 上层 160ms 防抖彗星扫光缓冲环
-                if cometOpacity > 0.005 {
-                    TimelineView(.animation(paused: !shouldAnimateComet)) { timeline in
-                        let elapsed = timeline.date.timeIntervalSinceReferenceDate
-                        let headAngle = (elapsed * 320.0).truncatingRemainder(dividingBy: 360.0)
+                    // 2. 40pt 蓝青渐变真实进度弧（圆头，缓冲期柔和降亮但常驻不消失）
+                    if quantizedProgress > 0.005 {
                         Circle()
-                            .trim(from: 0.0, to: 0.34)
+                            .trim(from: 0, to: CGFloat(quantizedProgress))
                             .stroke(
                                 AngularGradient(
-                                    gradient: Gradient(stops: [
-                                        .init(color: accentColor.opacity(0.0), location: 0.0),
-                                        .init(color: accentColor.opacity(0.45), location: 0.16),
-                                        .init(color: accentColor, location: 0.34)
-                                    ]),
+                                    colors: [primaryColor, cyanColor, primaryColor],
                                     center: .center
                                 ),
-                                style: StrokeStyle(lineWidth: 2.6, lineCap: .round)
+                                style: StrokeStyle(lineWidth: 2.2, lineCap: .round)
                             )
-                            .rotationEffect(.degrees(headAngle - 90))
-                            .opacity(cometOpacity)
+                            .rotationEffect(.degrees(-90))
+                            .padding(1.1)
+                            .opacity(max(0.40, 1.0 - 0.56 * cometOpacity))
                     }
-                }
 
-                // 中心矢量变形播停图元
-                PlayerPlayPauseMorphGlyph(
-                    isPlaying: isPlaying,
-                    color: glyphColor,
-                    size: 14.5
-                )
+                    // 3. 上层 160ms 防抖彗星流光缓冲弧（1020ms / 圈，静止态 0 FPS）
+                    if cometOpacity > 0.005 {
+                        TimelineView(.animation(paused: !shouldAnimateComet)) { timeline in
+                            let elapsed = timeline.date.timeIntervalSinceReferenceDate
+                            let headAngle = (elapsed * (360.0 / 1.02)).truncatingRemainder(dividingBy: 360.0)
+                            Circle()
+                                .trim(from: 0.0, to: 0.54)
+                                .stroke(
+                                    AngularGradient(
+                                        gradient: Gradient(stops: [
+                                            .init(color: .clear, location: 0.00),
+                                            .init(color: primaryColor.opacity(0.08), location: 0.08),
+                                            .init(color: primaryColor.opacity(0.48), location: 0.28),
+                                            .init(color: cyanColor.opacity(0.94), location: 0.46),
+                                            .init(color: Color(rgbHex: 0xE0FCFF), location: 0.54),
+                                            .init(color: .clear, location: 0.58)
+                                        ]),
+                                        center: .center
+                                    ),
+                                    style: StrokeStyle(lineWidth: 2.45, lineCap: .round)
+                                )
+                                .rotationEffect(.degrees(headAngle - 90))
+                                .padding(1.225)
+                                .opacity(cometOpacity)
+                        }
+                    }
+
+                    // 4. 中心 32pt 蓝青渐变实心圆 + 15pt 白色形变播停图标
+                    Circle()
+                        .fill(
+                            LinearGradient(
+                                colors: [primaryColor, cyanColor.opacity(0.90)],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            )
+                        )
+                        .frame(width: 32, height: 32)
+                        .overlay {
+                            BreezePlayPauseMorphIcon(
+                                progress: isPlaying ? 1.0 : 0.0,
+                                color: .white
+                            )
+                            .frame(width: 15, height: 15)
+                            .animation(
+                                BreezeMotion.resolved(BreezeMotion.expressiveMicro, reducedMotion: reduceMotion),
+                                value: isPlaying
+                            )
+                        }
+                }
+                .frame(width: 40, height: 40)
             }
-            .frame(width: 36, height: 36)
+            .frame(width: 44, height: 44)
             .contentShape(Circle())
         }
-        .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.88))
+        .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.88, pressedOpacity: 0.85))
         .task(id: isBuffering) {
             if isBuffering {
-                // 160ms 防抖：切歌瞬间短缓冲不闪现彗星环
+                // 160ms 防抖：本地/缓存极速起播零闪烁，网络缓冲 220ms 柔和淡入
                 try? await Task.sleep(nanoseconds: 160_000_000)
-                guard !Task.isCancelled, isBuffering else { return }
-                showCometOverlay = true
-                withAnimation(.easeInOut(duration: 0.20)) {
+                guard !Task.isCancelled, isBuffering, !reduceMotion else { return }
+                withAnimation(.easeInOut(duration: 0.22)) {
                     cometOpacity = 1.0
                 }
             } else {
-                showCometOverlay = false
-                withAnimation(.easeOut(duration: 0.24)) {
+                withAnimation(.easeOut(duration: 0.26)) {
                     cometOpacity = 0.0
                 }
             }
         }
-        .accessibilityLabel(isPlaying ? "暂停播放" : "开始播放")
+        .accessibilityLabel(
+            isPlaying
+                ? breezeText("暂停播放", "Pause", isEnglish: isEnglish)
+                : breezeText("开始播放", "Play", isEnglish: isEnglish)
+        )
     }
 }

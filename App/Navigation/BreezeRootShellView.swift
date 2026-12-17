@@ -46,6 +46,7 @@ private struct BreezeRootShellContentView: View {
     @Environment(\.breezeThemePalette) private var palette
     @Environment(\.breezeIsDarkTheme) private var isDark
     @Environment(\.breezeAdaptiveLayout) private var adaptiveLayout
+    @Environment(\.breezeIsEnglishUI) private var isEnglish
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -98,6 +99,26 @@ private struct BreezeRootShellContentView: View {
             && isAtRootOfCurrentNavigation
             && !container.isNowPlayingPresented
             && !container.isCarDrivingModePresented
+    }
+
+    private var shouldShowPhoneDockedBottomBar: Bool {
+        shouldShowBottomTabBar && !adaptiveLayout.isLargeScreenDevice
+    }
+
+    private var shouldShowTabletVerticalNavCapsule: Bool {
+        shouldShowBottomTabBar && adaptiveLayout.isLargeScreenDevice
+    }
+
+    private var activeTabIndex: Double {
+        container.selectedTab == .library ? 1.0 : 0.0
+    }
+
+    private var activeCoverTintSRGB: SRGBColor? {
+        guard container.themeManager.dynamicCoverColorEnabled,
+              let cached = CoverPaletteExtractor.shared.resolveCachedSync(for: container.playbackStore.currentSong?.coverUrl) else {
+            return nil
+        }
+        return cached.dominantAccentSRGB
     }
 
     private var activeCoverRoles: CoverColorRoles {
@@ -161,43 +182,66 @@ private struct BreezeRootShellContentView: View {
                 }
             }
 
-            // Bottom floating chrome: MiniPlayerBar (+ glass bottom tab bar in compact/portrait mode)
-            if shouldShowFloatingMiniPlayer || shouldShowBottomTabBar {
-                VStack(spacing: 10) {
-                    Spacer(minLength: 0)
-
-                    if shouldShowFloatingMiniPlayer {
-                        MiniPlayerBar(
-                            viewModel: container.playbackStore,
-                            onExpandPlayer: {
-                                container.openNowPlaying()
-                            },
-                            onOpenQueue: {
-                                container.activeModal = .playQueue
-                            }
+            // Tablet portrait / Split View left-edge vertically centered floating nav capsule
+            ZStack(alignment: .leading) {
+                if shouldShowTabletVerticalNavCapsule {
+                    tabletLeftVerticalNavCapsule
+                        .padding(.leading, 12)
+                        .transition(
+                            reduceMotion
+                                ? .opacity
+                                : .move(edge: .leading).combined(with: .opacity)
                         )
-                        .padding(.horizontal, isDualPaneMode ? 24 : 14)
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+            .animation(
+                BreezeMotion.resolved(BreezeMotion.spatialSheetEnter, reducedMotion: reduceMotion),
+                value: shouldShowTabletVerticalNavCapsule
+            )
+            .zIndex(20)
+
+            // Bottom chrome: floating MiniPlayerBar (+ full-width edge-docked frosted bottom bar on iPhone)
+            VStack(spacing: 10) {
+                Spacer(minLength: 0)
+
+                if shouldShowFloatingMiniPlayer {
+                    MiniPlayerBar(
+                        viewModel: container.playbackStore,
+                        onExpandPlayer: {
+                            container.openNowPlaying()
+                        },
+                        onOpenQueue: {
+                            container.activeModal = .playQueue
+                        }
+                    )
+                    .padding(.horizontal, isDualPaneMode ? 24 : 14)
+                    .transition(
+                        reduceMotion
+                            ? .opacity
+                            : .move(edge: .bottom).combined(with: .opacity)
+                    )
+                }
+
+                if shouldShowPhoneDockedBottomBar {
+                    phoneDockedBottomTabBar
                         .transition(
                             reduceMotion
                                 ? .opacity
                                 : .move(edge: .bottom).combined(with: .opacity)
                         )
-                    }
-
-                    if shouldShowBottomTabBar {
-                        floatingGlassTabBar
-                            .padding(.horizontal, adaptiveLayout.idiom == .pad ? 48 : 16)
-                            .transition(
-                                reduceMotion
-                                    ? .opacity
-                                    : .move(edge: .bottom).combined(with: .opacity)
-                            )
-                    }
                 }
-                .padding(.bottom, shouldShowBottomTabBar ? 8 : 12)
-                .animation(.spring(response: 0.34, dampingFraction: 0.86), value: shouldShowFloatingMiniPlayer)
-                .animation(.spring(response: 0.32, dampingFraction: 0.88), value: shouldShowBottomTabBar)
             }
+            .padding(.bottom, shouldShowPhoneDockedBottomBar ? 0 : 12)
+            .animation(
+                BreezeMotion.resolved(BreezeMotion.spatialSheetEnter, reducedMotion: reduceMotion),
+                value: shouldShowFloatingMiniPlayer
+            )
+            .animation(
+                BreezeMotion.resolved(BreezeMotion.spatialSheetEnter, reducedMotion: reduceMotion),
+                value: shouldShowPhoneDockedBottomBar
+            )
+            .zIndex(21)
 
             // Full-screen NowPlaying immersive stage (strict non-empty currentSong guard)
             if container.isNowPlayingPresented && container.playbackStore.currentSong != nil {
@@ -307,28 +351,43 @@ private struct BreezeRootShellContentView: View {
     // MARK: - Bottom-Bar Dual Persistent NavigationStacks (iPhone & iPad Portrait / Split View)
 
     private var bottomBarNavigationHost: some View {
-        ZStack {
-            NavigationStack(path: $container.discoverPath) {
-                discoverHomeRoot(showSettingsButton: true)
-                    .navigationDestination(for: BreezeRoute.self) { route in
-                        destinationView(for: route)
-                            .toolbar(route.hidesSystemNavigationBar ? .hidden : .visible, for: .navigationBar)
-                    }
-            }
-            .opacity(container.selectedTab == .discover ? 1 : 0)
-            .allowsHitTesting(container.selectedTab == .discover)
-            .accessibilityHidden(container.selectedTab != .discover)
+        let isDiscoverSelected = container.selectedTab == .discover
+        let isLibrarySelected = container.selectedTab == .library
+        let tabAnimation = BreezeMotion.resolved(BreezeMotion.coplanarTab, reducedMotion: reduceMotion)
 
-            NavigationStack(path: $container.libraryPath) {
-                libraryHomeRoot(showSearchAndSettings: true)
-                    .navigationDestination(for: BreezeRoute.self) { route in
-                        destinationView(for: route)
-                            .toolbar(route.hidesSystemNavigationBar ? .hidden : .visible, for: .navigationBar)
-                    }
+        return GeometryReader { proxy in
+            let w = max(proxy.size.width, 1)
+            ZStack {
+                NavigationStack(path: $container.discoverPath) {
+                    discoverHomeRoot(showSettingsButton: false)
+                        .navigationDestination(for: BreezeRoute.self) { route in
+                            destinationView(for: route)
+                                .toolbar(route.hidesSystemNavigationBar ? .hidden : .visible, for: .navigationBar)
+                        }
+                }
+                .offset(x: (reduceMotion || isDiscoverSelected) ? 0 : -w)
+                .scaleEffect((reduceMotion || isDiscoverSelected) ? 1.0 : 0.965)
+                .opacity(isDiscoverSelected ? 1.0 : 0.0)
+                .zIndex(isDiscoverSelected ? 1 : 0)
+                .allowsHitTesting(isDiscoverSelected)
+                .accessibilityHidden(!isDiscoverSelected)
+
+                NavigationStack(path: $container.libraryPath) {
+                    libraryHomeRoot(showSearchAndSettings: true)
+                        .navigationDestination(for: BreezeRoute.self) { route in
+                            destinationView(for: route)
+                                .toolbar(route.hidesSystemNavigationBar ? .hidden : .visible, for: .navigationBar)
+                        }
+                }
+                .offset(x: (reduceMotion || isLibrarySelected) ? 0 : w)
+                .scaleEffect((reduceMotion || isLibrarySelected) ? 1.0 : 0.965)
+                .opacity(isLibrarySelected ? 1.0 : 0.0)
+                .zIndex(isLibrarySelected ? 1 : 0)
+                .allowsHitTesting(isLibrarySelected)
+                .accessibilityHidden(!isLibrarySelected)
             }
-            .opacity(container.selectedTab == .library ? 1 : 0)
-            .allowsHitTesting(container.selectedTab == .library)
-            .accessibilityHidden(container.selectedTab != .library)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .animation(tabAnimation, value: container.selectedTab)
         }
     }
 
@@ -435,6 +494,7 @@ private struct BreezeRootShellContentView: View {
         LibraryHomeView(
             viewModel: container.libraryHomeViewModel,
             isMusicDownloadEnabled: container.permissionCenter.isEnabled(.musicDownloadAndLyricSave),
+            focusPodState: container.playbackStore.focusPodState,
             onOpenLogin: {
                 container.activeModal = .login(initialTab: .kugouQr)
             },
@@ -468,67 +528,167 @@ private struct BreezeRootShellContentView: View {
             onOpenDownloadQueue: container.permissionCenter.isEnabled(.musicDownloadAndLyricSave) ? {
                 container.libraryHomeViewModel.markDownloadQueueViewed()
                 container.navigate(to: .settings(initialCategory: .download))
-            } : nil
+            } : nil,
+            onOpenFocusPod: {
+                container.activeModal = .focusPod
+            },
+            onOpenArtist: { id, name in
+                container.openArtist(id: id, name: name)
+            },
+            onOpenAlbum: { id, name in
+                container.navigate(to: .albumDetail(id: id, name: name))
+            },
+            onPlaySongs: { song, queue in
+                let list = queue.isEmpty ? [song] : queue
+                let idx = list.firstIndex(where: { $0.id == song.id }) ?? 0
+                container.playbackStore.playQueue(songs: list, startIndex: idx, sourceKey: "library_purchased")
+            }
         )
         .toolbar(.hidden, for: .navigationBar)
     }
 
-    // MARK: - Floating Frosted Glass Bottom Tab Bar
+    // MARK: - Full-Width Docked Frosted Bottom Tab Bar (iPhone, 1:1 Android BottomNavBar)
 
-    private var floatingGlassTabBar: some View {
-        let coverTint: SRGBColor? = {
-            guard container.themeManager.dynamicCoverColorEnabled,
-                  let cached = CoverPaletteExtractor.shared.resolveCachedSync(for: container.playbackStore.currentSong?.coverUrl) else {
-                return nil
-            }
-            return cached.dominantAccentSRGB
-        }()
-
-        return BreezeFrostedSurface(
-            variant: .dockedBottomBar,
-            shape: RoundedRectangle(cornerRadius: 26, style: .continuous),
-            coverTint: coverTint,
-            cornerRadiusForShader: 26,
-            enableMetalEdgeSheen: true
+    private var phoneDockedBottomTabBar: some View {
+        BreezeFrostedSurface(
+            dockedBottomBarWithCoverTint: activeCoverTintSRGB,
+            enableMetalEdgeSheen: false
         ) {
-            HStack(spacing: 8) {
-                ForEach(BreezeMainTab.allCases) { tab in
-                    let isSelected = container.selectedTab == tab
-                    Button {
-                        BreezeHaptics.selection()
-                        if container.selectedTab == tab {
-                            container.popToRootOfActiveTab()
-                        } else {
-                            container.selectedTab = tab
-                        }
-                    } label: {
-                        HStack(spacing: 7) {
-                            Image(systemName: isSelected ? tab.selectedSymbolName : tab.symbolName)
-                                .font(.system(size: 16, weight: isSelected ? .bold : .medium))
-                            Text(tab.title)
-                                .font(.system(size: 14, weight: isSelected ? .semibold : .medium, design: .rounded))
-                        }
-                        .foregroundStyle(isSelected ? palette.brandPrimary : palette.textSecondary)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 11)
-                        .background {
-                            if isSelected {
-                                Capsule()
-                                    .fill(palette.brandPrimary.opacity(isDark ? 0.18 : 0.12))
+            ZStack {
+                BreezeHorizontalNavPillSlider(
+                    slideProgress: activeTabIndex,
+                    pillBaseWidth: isEnglish ? 126 : 108,
+                    isDark: isDark,
+                    primaryColor: palette.brandPrimary,
+                    cyanColor: palette.cyanAccent,
+                    reduceMotion: reduceMotion
+                )
+
+                HStack(spacing: 0) {
+                    ForEach(BreezeMainTab.allCases) { tab in
+                        let isSelected = container.selectedTab == tab
+                        let morphProgress: Double = isSelected ? 1.0 : 0.0
+                        let titleText = tab.localizedTitle(isEnglish: isEnglish)
+                        let labelColor: Color = isSelected
+                            ? palette.brandPrimary
+                            : (isDark ? palette.textSecondary.opacity(0.68) : Color(rgbHex: 0x24364E).opacity(0.82))
+
+                        Button {
+                            if container.selectedTab == tab {
+                                container.popToRootOfActiveTab()
+                            } else {
+                                container.selectedTab = tab
                             }
+                        } label: {
+                            HStack(spacing: isEnglish ? 5 : 7) {
+                                if tab == .discover {
+                                    BreezeDiscoverDualStateIcon(progress: morphProgress, isDark: isDark)
+                                        .frame(width: 26, height: 26)
+                                } else {
+                                    BreezeLibraryDualStateIcon(progress: morphProgress, isDark: isDark)
+                                        .frame(width: 26, height: 26)
+                                }
+
+                                Text(titleText)
+                                    .font(.system(size: isEnglish ? 12.5 : 13, weight: isSelected ? .heavy : .semibold))
+                                    .foregroundStyle(labelColor)
+                                    .lineLimit(1)
+                                    .fixedSize(horizontal: true, vertical: false)
+                            }
+                            .scaleEffect((isSelected && !reduceMotion) ? 1.10 : 1.0)
+                            .offset(y: (isSelected && !reduceMotion) ? -2 : 0)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            .contentShape(Rectangle())
                         }
-                        .contentShape(Rectangle())
+                        .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.92, pressedOpacity: 0.80))
+                        .accessibilityLabel(titleText)
+                        .accessibilityIdentifier("breeze.tab.\(tab.rawValue)")
+                        .accessibilityAddTraits(isSelected ? .isSelected : [])
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(tab.title)
-                    .accessibilityIdentifier("breeze.tab.\(tab.rawValue)")
-                    .accessibilityAddTraits(isSelected ? .isSelected : [])
                 }
             }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 6)
+            .frame(maxWidth: .infinity)
+            .frame(height: 58)
+            .padding(.horizontal, 28)
+            .animation(
+                BreezeMotion.resolved(BreezeMotion.expressiveMicro, reducedMotion: reduceMotion),
+                value: container.selectedTab
+            )
         }
-        .frame(maxWidth: adaptiveLayout.idiom == .pad ? 420 : .infinity)
+    }
+
+    // MARK: - Tablet Portrait / Split View Left Floating Vertical Capsule (1:1 Android BottomNavBar L79-134)
+
+    private var tabletLeftVerticalNavCapsule: some View {
+        BreezeFrostedSurface(
+            variant: .floatingCapsule,
+            cornerRadius: 32,
+            coverTint: activeCoverTintSRGB,
+            enableMetalEdgeSheen: false
+        ) {
+            ZStack {
+                BreezeVerticalNavPillSlider(
+                    slideProgress: activeTabIndex,
+                    pillBaseHeight: 62,
+                    isDark: isDark,
+                    primaryColor: palette.brandPrimary,
+                    cyanColor: palette.cyanAccent,
+                    reduceMotion: reduceMotion
+                )
+
+                VStack(spacing: 0) {
+                    ForEach(BreezeMainTab.allCases) { tab in
+                        let isSelected = container.selectedTab == tab
+                        let morphProgress: Double = isSelected ? 1.0 : 0.0
+                        let titleText = tab.localizedTitle(isEnglish: isEnglish)
+                        let labelColor: Color = isSelected
+                            ? palette.brandPrimary
+                            : (isDark ? palette.textSecondary.opacity(0.68) : Color(rgbHex: 0x24364E).opacity(0.82))
+
+                        Button {
+                            if container.selectedTab == tab {
+                                container.popToRootOfActiveTab()
+                            } else {
+                                container.selectedTab = tab
+                            }
+                        } label: {
+                            VStack(spacing: 3) {
+                                if tab == .discover {
+                                    BreezeDiscoverDualStateIcon(progress: morphProgress, isDark: isDark)
+                                        .frame(width: 24, height: 24)
+                                } else {
+                                    BreezeLibraryDualStateIcon(progress: morphProgress, isDark: isDark)
+                                        .frame(width: 24, height: 24)
+                                }
+
+                                Text(titleText)
+                                    .font(.system(
+                                        size: isEnglish ? 11.0 : (isSelected ? 12.0 : 11.5),
+                                        weight: isSelected ? .heavy : .semibold
+                                    ))
+                                    .foregroundStyle(labelColor)
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(isEnglish ? 0.85 : 1.0)
+                            }
+                            .scaleEffect((isSelected && !reduceMotion) ? 1.08 : 1.0)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.92, pressedOpacity: 0.80))
+                        .accessibilityLabel(titleText)
+                        .accessibilityIdentifier("breeze.tab.\(tab.rawValue)")
+                        .accessibilityAddTraits(isSelected ? .isSelected : [])
+                    }
+                }
+            }
+            .padding(.vertical, 8)
+            .padding(.horizontal, 6)
+            .frame(width: isEnglish ? 76 : 64, height: 152)
+            .animation(
+                BreezeMotion.resolved(BreezeMotion.expressiveMicro, reducedMotion: reduceMotion),
+                value: container.selectedTab
+            )
+        }
     }
 
     // MARK: - Complete 16-Route Navigation Destination Mapping
@@ -969,6 +1129,97 @@ private struct BreezeRootShellContentView: View {
         let shouldDisableIdle = isActiveForeground && (playerKeepAwake || container.isCarDrivingModePresented)
         UIApplication.shared.isIdleTimerDisabled = shouldDisableIdle
         #endif
+    }
+}
+
+// MARK: - Animatable Droplet-Stretch Nav Pill Sliders (1:1 Android BottomNavBar.kt)
+
+/// Borderless horizontal droplet-stretch active indicator for iPhone docked bottom navigation bar.
+private struct BreezeHorizontalNavPillSlider: View, Animatable {
+    var slideProgress: Double
+    let pillBaseWidth: CGFloat
+    let isDark: Bool
+    let primaryColor: Color
+    let cyanColor: Color
+    let reduceMotion: Bool
+
+    var animatableData: Double {
+        get { slideProgress }
+        set { slideProgress = newValue }
+    }
+
+    var body: some View {
+        Canvas { context, size in
+            guard size.width > 1, size.height > 1 else { return }
+            let tabSlotWidth = size.width / 2.0
+            let clamped = min(max(slideProgress, 0.0), 1.0)
+            let midStretch: CGFloat = reduceMotion ? 0.0 : CGFloat(Foundation.sin(clamped * .pi))
+            let pillW = min(pillBaseWidth + 18.0 * midStretch, size.width)
+            let pillH: CGFloat = min(40.0, size.height)
+            let currentSlotCenterX = tabSlotWidth * (CGFloat(slideProgress) + 0.5)
+            let leftX = min(max(currentSlotCenterX - pillW / 2.0, 0), max(size.width - pillW, 0))
+            let topY = (size.height - pillH) / 2.0
+            let rect = CGRect(x: leftX, y: topY, width: pillW, height: pillH)
+
+            let gradientColors: [Color] = isDark
+                ? [primaryColor.opacity(0.28), cyanColor.opacity(0.19)]
+                : [Color.white.opacity(0.88), Color(rgbHex: 0xEAF3FF).opacity(0.74)]
+
+            context.fill(
+                Path(roundedRect: rect, cornerRadius: pillH / 2.0),
+                with: .linearGradient(
+                    Gradient(colors: gradientColors),
+                    startPoint: CGPoint(x: rect.minX, y: rect.midY),
+                    endPoint: CGPoint(x: rect.maxX, y: rect.midY)
+                )
+            )
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+}
+
+/// Borderless vertical droplet-stretch active indicator for iPad portrait / Split View left floating capsule.
+private struct BreezeVerticalNavPillSlider: View, Animatable {
+    var slideProgress: Double
+    let pillBaseHeight: CGFloat
+    let isDark: Bool
+    let primaryColor: Color
+    let cyanColor: Color
+    let reduceMotion: Bool
+
+    var animatableData: Double {
+        get { slideProgress }
+        set { slideProgress = newValue }
+    }
+
+    var body: some View {
+        Canvas { context, size in
+            guard size.width > 1, size.height > 1 else { return }
+            let tabSlotHeight = size.height / 2.0
+            let clamped = min(max(slideProgress, 0.0), 1.0)
+            let midStretch: CGFloat = reduceMotion ? 0.0 : CGFloat(Foundation.sin(clamped * .pi))
+            let pillW = size.width
+            let pillH = min(pillBaseHeight + 10.0 * midStretch, size.height)
+            let currentSlotCenterY = tabSlotHeight * (CGFloat(slideProgress) + 0.5)
+            let topY = min(max(currentSlotCenterY - pillH / 2.0, 0), max(size.height - pillH, 0))
+            let rect = CGRect(x: 0, y: topY, width: pillW, height: pillH)
+
+            let gradientColors: [Color] = isDark
+                ? [primaryColor.opacity(0.28), cyanColor.opacity(0.19)]
+                : [Color.white.opacity(0.88), Color(rgbHex: 0xEAF3FF).opacity(0.74)]
+
+            context.fill(
+                Path(roundedRect: rect, cornerRadius: pillW / 2.0),
+                with: .linearGradient(
+                    Gradient(colors: gradientColors),
+                    startPoint: CGPoint(x: rect.midX, y: rect.minY),
+                    endPoint: CGPoint(x: rect.midX, y: rect.maxY)
+                )
+            )
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
     }
 }
 

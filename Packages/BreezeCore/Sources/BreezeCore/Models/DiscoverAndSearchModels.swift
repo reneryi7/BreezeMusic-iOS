@@ -560,15 +560,25 @@ public struct RadioCategorySection: Codable, Hashable, Identifiable, Sendable {
 public enum NewSongLanguage: Int, Codable, Hashable, CaseIterable, Sendable {
     case chinese = 1
     case western = 2
-    case japanese = 3
-    case korean = 4
+    case jpkr = 3
+    case cantonese = 4
 
     public var label: String {
         switch self {
         case .chinese: return "华语"
         case .western: return "欧美"
-        case .japanese: return "日本"
-        case .korean: return "韩国"
+        case .jpkr: return "日韩"
+        case .cantonese: return "粤语"
+        }
+    }
+
+    public func localizedLabel(isEnglish: Bool) -> String {
+        guard isEnglish else { return label }
+        switch self {
+        case .chinese: return "Chinese"
+        case .western: return "Western"
+        case .jpkr: return "JP/KR"
+        case .cantonese: return "Canto"
         }
     }
 }

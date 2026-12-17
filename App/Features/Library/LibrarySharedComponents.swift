@@ -608,6 +608,7 @@ public struct BreezeLibraryArtworkView: View {
     public let targetPixelSize: Int
 
     @State private var loadedImage: UIImage?
+    @State private var loadedURL: String
 
     public init(
         urlString: String,
@@ -621,12 +622,49 @@ public struct BreezeLibraryArtworkView: View {
         self.cornerRadius = cornerRadius
         self.fallbackSymbol = fallbackSymbol
         self.targetPixelSize = targetPixelSize
+
+        let resolved = Self.resolveEffectiveURL(urlString, targetSize: targetPixelSize)
+        if !resolved.isEmpty {
+            let cacheKey = "\(resolved)#\(targetPixelSize)"
+            if let cached = BreezeLibraryImageMemoryCache.shared.image(forKey: cacheKey) {
+                _loadedImage = State(initialValue: cached)
+                _loadedURL = State(initialValue: resolved)
+            } else if let url = URL(string: resolved), url.isFileURL,
+                      let localImg = Self.decodeLocalFileImage(url: url, maxPx: max(96, targetPixelSize)) {
+                BreezeLibraryImageMemoryCache.shared.setImage(localImg, forKey: cacheKey)
+                _loadedImage = State(initialValue: localImg)
+                _loadedURL = State(initialValue: resolved)
+            } else {
+                _loadedImage = State(initialValue: nil)
+                _loadedURL = State(initialValue: "")
+            }
+        } else {
+            _loadedImage = State(initialValue: nil)
+            _loadedURL = State(initialValue: "")
+        }
     }
 
     public var body: some View {
         let resolvedURL = Self.resolveEffectiveURL(urlString, targetSize: targetPixelSize)
+        let cacheKey = "\(resolvedURL)#\(targetPixelSize)"
+        let displayImage: UIImage? = {
+            guard !resolvedURL.isEmpty else { return nil }
+            if let cached = BreezeLibraryImageMemoryCache.shared.image(forKey: cacheKey) {
+                return cached
+            }
+            if loadedURL == resolvedURL, let existing = loadedImage {
+                return existing
+            }
+            if let url = URL(string: resolvedURL), url.isFileURL,
+               let localImg = Self.decodeLocalFileImage(url: url, maxPx: max(96, targetPixelSize)) {
+                BreezeLibraryImageMemoryCache.shared.setImage(localImg, forKey: cacheKey)
+                return localImg
+            }
+            return nil
+        }()
+
         Group {
-            if let image = loadedImage {
+            if let image = displayImage {
                 Image(uiImage: image)
                     .resizable()
                     .scaledToFill()
@@ -644,55 +682,63 @@ public struct BreezeLibraryArtworkView: View {
         .task(id: resolvedURL) {
             guard !resolvedURL.isEmpty else {
                 loadedImage = nil
+                loadedURL = ""
                 return
             }
-            let cacheKey = "\(resolvedURL)#\(targetPixelSize)"
-            if let cached = BreezeLibraryImageMemoryCache.shared.image(forKey: cacheKey) {
+            let key = "\(resolvedURL)#\(targetPixelSize)"
+            if let cached = BreezeLibraryImageMemoryCache.shared.image(forKey: key) {
                 loadedImage = cached
+                loadedURL = resolvedURL
                 return
             }
             let maxPx = max(96, targetPixelSize)
             let fetched = await Task.detached(priority: .utility) { () -> UIImage? in
                 guard let url = URL(string: resolvedURL) else { return nil }
-                let data: Data
                 if url.isFileURL {
-                    guard let d = try? Data(contentsOf: url, options: .mappedIfSafe) else { return nil }
-                    data = d
-                } else {
-                    guard SecurityGuards.isSafeExternalMediaUrl(resolvedURL) else { return nil }
-                    var req = URLRequest(url: url)
-                    req.cachePolicy = .returnCacheDataElseLoad
-                    req.timeoutInterval = 12
-                    guard let (d, resp) = try? await URLSession.shared.data(for: req),
-                          (resp as? HTTPURLResponse).map({ (200 ..< 300).contains($0.statusCode) }) ?? true else {
-                        return nil
-                    }
-                    data = d
+                    return Self.decodeLocalFileImage(url: url, maxPx: maxPx)
                 }
-                guard SecurityGuards.isSafeImagePayload(data, maxBytes: SecurityGuards.maxCoverImageBytes) else {
+                guard SecurityGuards.isSafeExternalMediaUrl(resolvedURL) else { return nil }
+                var req = URLRequest(url: url)
+                req.cachePolicy = .returnCacheDataElseLoad
+                req.timeoutInterval = 12
+                guard let (data, resp) = try? await URLSession.shared.data(for: req),
+                      (resp as? HTTPURLResponse).map({ (200 ..< 300).contains($0.statusCode) }) ?? true else {
                     return nil
                 }
-                guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
-                let opts: [CFString: Any] = [
-                    kCGImageSourceCreateThumbnailFromImageAlways: true,
-                    kCGImageSourceShouldCacheImmediately: true,
-                    kCGImageSourceCreateThumbnailWithTransform: true,
-                    kCGImageSourceThumbnailMaxPixelSize: maxPx
-                ]
-                guard let cg = CGImageSourceCreateThumbnailAtIndex(source, 0, opts as CFDictionary) else {
-                    return nil
-                }
-                return UIImage(cgImage: cg)
+                return Self.decodeThumbnailImage(from: data, maxPx: maxPx)
             }.value
 
             if !Task.isCancelled, let fetched {
-                BreezeLibraryImageMemoryCache.shared.setImage(fetched, forKey: cacheKey)
+                BreezeLibraryImageMemoryCache.shared.setImage(fetched, forKey: key)
                 loadedImage = fetched
+                loadedURL = resolvedURL
             }
         }
     }
 
-    private static func resolveEffectiveURL(_ raw: String, targetSize: Int) -> String {
+    private nonisolated static func decodeLocalFileImage(url: URL, maxPx: Int) -> UIImage? {
+        guard let data = try? Data(contentsOf: url, options: .mappedIfSafe) else { return nil }
+        return decodeThumbnailImage(from: data, maxPx: maxPx)
+    }
+
+    private nonisolated static func decodeThumbnailImage(from data: Data, maxPx: Int) -> UIImage? {
+        guard SecurityGuards.isSafeImagePayload(data, maxBytes: SecurityGuards.maxCoverImageBytes) else {
+            return nil
+        }
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
+        let opts: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceShouldCacheImmediately: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: maxPx
+        ]
+        guard let cg = CGImageSourceCreateThumbnailAtIndex(source, 0, opts as CFDictionary) else {
+            return nil
+        }
+        return UIImage(cgImage: cg)
+    }
+
+    private nonisolated static func resolveEffectiveURL(_ raw: String, targetSize: Int) -> String {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return "" }
         if trimmed.hasPrefix("file://") { return trimmed }
@@ -704,6 +750,8 @@ public struct BreezeLibraryArtworkView: View {
 // MARK: - Quality Badge & Playing Wave Indicator
 
 public struct BreezeQualityBadge: View {
+    @Environment(\.breezeIsDarkTheme) private var isDark
+
     public let text: String
     public let color: Color
 
@@ -714,14 +762,15 @@ public struct BreezeQualityBadge: View {
 
     public var body: some View {
         Text(text)
-            .font(.system(size: 9.5, weight: .heavy, design: .rounded))
+            .font(.system(size: 9.5, weight: .heavy, design: .rounded).monospacedDigit())
             .foregroundStyle(color)
+            .lineLimit(1)
+            .fixedSize(horizontal: true, vertical: true)
             .padding(.horizontal, 5)
             .padding(.vertical, 1.5)
-            .background(color.opacity(0.14), in: RoundedRectangle(cornerRadius: 4.5, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 4.5, style: .continuous)
-                    .strokeBorder(color.opacity(0.28), lineWidth: 0.6)
+            .background(
+                color.opacity(isDark ? 0.17 : 0.13),
+                in: RoundedRectangle(cornerRadius: 4.5, style: .continuous)
             )
     }
 }
@@ -1014,6 +1063,7 @@ public struct BreezePlaylistGridCard: View {
 
 public struct BreezePlaylistListRow: View {
     @Environment(\.breezeThemePalette) private var palette
+    @Environment(\.breezeIsEnglishUI) private var isEnglish
 
     public let playlist: Playlist
     public let onTap: () -> Void
@@ -1032,53 +1082,143 @@ public struct BreezePlaylistListRow: View {
         self.onDelete = onDelete
     }
 
+    private var accentColor: Color {
+        if playlist.isLiked { return palette.coralAccent }
+        if playlist.isPureLocalPlaylist { return palette.cyanAccent }
+        let stableHash = playlist.title.unicodeScalars.reduce(0) { ($0 &* 31) &+ Int($1.value) }
+        switch (stableHash & 0x7FFF_FFFF) % 3 {
+        case 0: return palette.brandPrimary
+        case 1: return palette.violetAccent
+        default: return palette.mintAccent
+        }
+    }
+
+    private var subtitleText: String {
+        let countPart: String
+        if isEnglish {
+            if playlist.trackCount > 0 {
+                countPart = "\(playlist.trackCount) tracks"
+            } else if playlist.isPureLocalPlaylist {
+                countPart = "0 tracks"
+            } else {
+                countPart = "Playlist"
+            }
+        } else {
+            if playlist.trackCount > 0 {
+                countPart = "\(playlist.trackCount) 首歌曲"
+            } else if playlist.isPureLocalPlaylist {
+                countPart = "0 首歌曲"
+            } else {
+                countPart = "精选歌单"
+            }
+        }
+
+        let creatorPart: String
+        if playlist.isPureLocalPlaylist {
+            creatorPart = breezeText(" · 仅本机保存", " · On device", isEnglish: isEnglish)
+        } else {
+            let trimmedCreator = playlist.creatorName.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !playlist.isCreatedByMe && !trimmedCreator.isEmpty && trimmedCreator != "未知" {
+                creatorPart = " · \(trimmedCreator)"
+            } else {
+                creatorPart = ""
+            }
+        }
+        return countPart + creatorPart
+    }
+
     public var body: some View {
+        let accent = accentColor
+        let hasCoverURL = !playlist.coverUrl.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+
         Button(action: {
             BreezeHaptics.selection()
             onTap()
         }) {
-            HStack(spacing: 12) {
-                BreezeLibraryArtworkView(
-                    urlString: playlist.coverUrl,
-                    size: 56,
-                    cornerRadius: 13,
-                    fallbackSymbol: playlist.isLiked ? "heart.fill" : (playlist.isPureLocalPlaylist ? "internaldrive" : "music.note.list"),
-                    targetPixelSize: 180
-                )
+            HStack(spacing: 14) {
+                Group {
+                    if hasCoverURL {
+                        BreezeLibraryArtworkView(
+                            urlString: playlist.coverUrl,
+                            size: 56,
+                            cornerRadius: 14,
+                            fallbackSymbol: playlist.isLiked
+                                ? "heart.fill"
+                                : (playlist.isPureLocalPlaylist ? "internaldrive" : "music.note.list"),
+                            targetPixelSize: 180
+                        )
+                    } else {
+                        ZStack {
+                            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                .fill(
+                                    LinearGradient(
+                                        colors: [accent.opacity(0.22), palette.elevatedCardSurface],
+                                        startPoint: .topLeading,
+                                        endPoint: .bottomTrailing
+                                    )
+                                )
+                            Image(
+                                systemName: playlist.isLiked
+                                    ? "heart.fill"
+                                    : (playlist.isPureLocalPlaylist ? "internaldrive.fill" : "music.note.list")
+                            )
+                            .font(.system(size: 22, weight: .semibold))
+                            .foregroundStyle(accent)
+                        }
+                        .frame(width: 56, height: 56)
+                    }
+                }
 
-                VStack(alignment: .leading, spacing: 4) {
+                VStack(alignment: .leading, spacing: 3.5) {
                     HStack(spacing: 6) {
                         Text(playlist.title)
-                            .breezeFont(.titleMedium)
+                            .font(.system(size: 15, weight: .bold))
                             .foregroundStyle(palette.textPrimary)
                             .lineLimit(1)
                         if playlist.isPureLocalPlaylist {
-                            BreezeQualityBadge(text: "纯本地", color: palette.cyanAccent)
+                            BreezeQualityBadge(
+                                text: breezeText("本地", "Local", isEnglish: isEnglish),
+                                color: palette.cyanAccent
+                            )
                         }
                     }
 
-                    Text("\(playlist.trackCount) 首歌曲" + (playlist.isPureLocalPlaylist ? " · 零云同步" : (playlist.creatorName.isEmpty ? "" : " · \(playlist.creatorName)")))
-                        .breezeFont(.bodySmall)
-                        .foregroundStyle(palette.textSecondary)
-                        .lineLimit(1)
+                    HStack(spacing: 6) {
+                        Circle()
+                            .fill(accent.opacity(0.75))
+                            .frame(width: 5, height: 5)
+                        Text(subtitleText)
+                            .font(.system(size: 12, weight: .regular))
+                            .foregroundStyle(palette.textSecondary)
+                            .lineLimit(1)
+                    }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
 
                 Image(systemName: "chevron.right")
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(palette.textTertiary)
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundStyle(palette.textSecondary.opacity(0.45))
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 9)
-            .background(palette.cardSurface, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+            .padding(.horizontal, 4)
+            .padding(.vertical, 10)
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .contextMenu {
             if let onEdit {
-                Button("编辑歌单信息", systemImage: "pencil", action: onEdit)
+                Button(
+                    breezeText("编辑歌单信息", "Edit Playlist", isEnglish: isEnglish),
+                    systemImage: "pencil",
+                    action: onEdit
+                )
             }
             if let onDelete {
-                Button("删除歌单", systemImage: "trash", role: .destructive, action: onDelete)
+                Button(
+                    breezeText("删除歌单", "Delete Playlist", isEnglish: isEnglish),
+                    systemImage: "trash",
+                    role: .destructive,
+                    action: onDelete
+                )
             }
         }
     }

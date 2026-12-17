@@ -352,6 +352,12 @@ public enum DiscoverFormatters {
     public static func normalizedArtworkURL(_ raw: String, size: Int = 240) -> URL? {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
+        if trimmed.hasPrefix("file://") {
+            return URL(string: trimmed)
+        }
+        if trimmed.hasPrefix("/") {
+            return URL(fileURLWithPath: trimmed)
+        }
         let replaced = trimmed
             .replacingOccurrences(of: "{size}", with: String(size))
             .replacingOccurrences(of: "http://", with: "https://")
@@ -719,6 +725,7 @@ public final class DiscoverViewModel {
     // MARK: - Internal Caches & Concurrency Guards
 
     @ObservationIgnored private var hasBootstrapped: Bool = false
+    @ObservationIgnored private var isUITestPreviewSeeded: Bool = false
     @ObservationIgnored private var accountGeneration: Int64 = 0
     @ObservationIgnored nonisolated(unsafe) private var accountObserverTask: Task<Void, Never>?
     @ObservationIgnored nonisolated(unsafe) private var preferenceStateObserverTask: Task<Void, Never>?
@@ -788,6 +795,10 @@ public final class DiscoverViewModel {
     }
 
     public func bootstrapIfNeeded() {
+        if isUITestPreviewSeeded {
+            isInitialLoading = false
+            return
+        }
         startObserving()
         guard !hasBootstrapped else { return }
         hasBootstrapped = true
@@ -911,6 +922,11 @@ public final class DiscoverViewModel {
     // MARK: - SWR Hydration & Full Concurrent Refresh
 
     public func refreshAll(forceNetwork: Bool = true) async {
+        if isUITestPreviewSeeded {
+            isInitialLoading = false
+            isRefreshing = false
+            return
+        }
         let gen = accountGeneration
         let uid = accountState.currentId
         let hasAny = !dailyRecommendSongs.isEmpty || !personalFmCards.isEmpty || !ranks.isEmpty || !currentNewSongs.isEmpty
@@ -1153,6 +1169,16 @@ public final class DiscoverViewModel {
     /// 刷新「猜你喜欢」候选列表。严格对齐 Android v1.6.0 修复：仅焕新候选列表与理由，**绝不触发自动起播**！
     @discardableResult
     public func refreshPersonalFm(force: Bool = false) async -> [RecommendedSongCard] {
+        if isUITestPreviewSeeded {
+            if personalFmCards.count > 1 {
+                var rotated = personalFmCards
+                let first = rotated.removeFirst()
+                rotated.append(first)
+                personalFmCards = rotated
+                personalFmIndex = 0
+            }
+            return personalFmCards
+        }
         if !force && personalFmRefreshing {
             return personalFmCards
         }
@@ -1205,6 +1231,22 @@ public final class DiscoverViewModel {
     @discardableResult
     public func switchPersonalFmMode(_ targetMode: RecommendationMode) async -> [RecommendedSongCard] {
         if targetMode == fmMode && !personalFmCards.isEmpty && !personalFmRefreshing {
+            return personalFmCards
+        }
+        if isUITestPreviewSeeded {
+            fmMode = targetMode
+            if personalFmCards.count > 1 {
+                var rotated = personalFmCards
+                let first = rotated.removeFirst()
+                rotated.append(first)
+                personalFmCards = rotated.map { card in
+                    var copy = card
+                    copy.mode = targetMode
+                    return copy
+                }
+                personalFmIndex = 0
+            }
+            showToast("已切换至「\(targetMode.label)」模式")
             return personalFmCards
         }
         personalFmRefreshGeneration &+= 1
@@ -2399,7 +2441,7 @@ public final class DiscoverViewModel {
         newSongGeneration &+= 1
         let reqGen = newSongGeneration
 
-        if !forceRefresh, let cached = newSongCache[language], !cached.isEmpty {
+        if (!forceRefresh || isUITestPreviewSeeded), let cached = newSongCache[language], !cached.isEmpty {
             currentNewSongs = cached
             currentNewSongGroups = KugouDiscoverAndRankRepository.groupNewSongsByPublishDate(cached)
             newSongsLoading = false
@@ -2451,6 +2493,445 @@ public final class DiscoverViewModel {
 
     public var areAllNewSongDatesCollapsed: Bool {
         !currentNewSongGroups.isEmpty && currentNewSongGroups.allSatisfy { collapsedNewSongDateKeys.contains($0.key) }
+    }
+
+    // MARK: - UI Test Offline Preview Seeding
+
+    /// 为 `-BreezeUITestMode` 离线截图与 UI 测试注入全模块中文演示数据，并锁定 `bootstrapIfNeeded()` 避免空网络覆写。
+    public func seedUITestPreviewData(coverURLs: [String]) {
+        func cover(at index: Int) -> String {
+            guard !coverURLs.isEmpty else { return "" }
+            return coverURLs[index % coverURLs.count]
+        }
+
+        let now = Date()
+        let cal = DiscoverFormatters.chinaCalendar()
+        let todayStr = DiscoverFormatters.todayIsoDate(now: now)
+        let yesterdayStr = DiscoverFormatters.todayIsoDate(now: cal.date(byAdding: .day, value: -1, to: now) ?? now)
+        let twoDaysAgoStr = DiscoverFormatters.todayIsoDate(now: cal.date(byAdding: .day, value: -2, to: now) ?? now)
+        let nowMs = Int64(now.timeIntervalSince1970 * 1000)
+
+        isUITestPreviewSeeded = true
+        hasBootstrapped = true
+        isInitialLoading = false
+        isRefreshing = false
+        dailyRefreshing = false
+        personalFmRefreshing = false
+        personalFmRefilling = false
+        newSongsLoading = false
+        curationPlaylistsLoading = false
+        curationScenesLoading = false
+        errorMessage = nil
+
+        // 1. 每日推荐（6 首，不同封面）
+        let seededDaily: [Song] = [
+            Song(
+                id: "uitest_daily_1",
+                hash: "UITESTDAILY0001",
+                title: "稻香",
+                artist: "周杰伦",
+                album: "魔杰座",
+                coverUrl: cover(at: 0),
+                durationMs: 223_000,
+                isLossless: true,
+                isHiRes: true,
+                publishDate: todayStr,
+                language: "国语"
+            ),
+            Song(
+                id: "uitest_daily_2",
+                hash: "UITESTDAILY0002",
+                title: "晴天",
+                artist: "周杰伦",
+                album: "叶惠美",
+                coverUrl: cover(at: 1),
+                durationMs: 269_000,
+                isLossless: true,
+                publishDate: todayStr,
+                language: "国语"
+            ),
+            Song(
+                id: "uitest_daily_3",
+                hash: "UITESTDAILY0003",
+                title: "富士山下",
+                artist: "陈奕迅",
+                album: "What's Going On...?",
+                coverUrl: cover(at: 2),
+                durationMs: 259_000,
+                isLossless: true,
+                isHiRes: true,
+                publishDate: yesterdayStr,
+                language: "粤语"
+            ),
+            Song(
+                id: "uitest_daily_4",
+                hash: "UITESTDAILY0004",
+                title: "蓝莲花",
+                artist: "许巍",
+                album: "时光·漫步",
+                coverUrl: cover(at: 3),
+                durationMs: 271_000,
+                isLossless: true,
+                publishDate: yesterdayStr,
+                language: "国语"
+            ),
+            Song(
+                id: "uitest_daily_5",
+                hash: "UITESTDAILY0005",
+                title: "晚风告白",
+                artist: "星予",
+                album: "暮色微风",
+                coverUrl: cover(at: 4),
+                durationMs: 214_000,
+                isLossless: true,
+                isHiRes: true,
+                publishDate: twoDaysAgoStr,
+                language: "国语"
+            ),
+            Song(
+                id: "uitest_daily_6",
+                hash: "UITESTDAILY0006",
+                title: "起风了",
+                artist: "买辣椒也用券",
+                album: "起风了",
+                coverUrl: cover(at: 5),
+                durationMs: 325_000,
+                isLossless: true,
+                publishDate: twoDaysAgoStr,
+                language: "国语"
+            )
+        ]
+        rawTodayDailySongs = seededDaily
+        dailyRecommendSongs = seededDaily
+        dailyFilteredOutCount = 0
+
+        // 2. 猜你喜欢（4 首，带可解释推荐理由与封面）
+        let seededFmCards: [RecommendedSongCard] = [
+            RecommendedSongCard(
+                id: "uitest_fm_1",
+                song: Song(
+                    id: "uitest_fm_song_1",
+                    hash: "UITESTFM0001",
+                    title: "夜曲",
+                    artist: "周杰伦",
+                    album: "十一月的萧邦",
+                    coverUrl: cover(at: 1),
+                    durationMs: 226_000,
+                    isLossless: true,
+                    isHiRes: true,
+                    language: "国语"
+                ),
+                mode: .balanced,
+                reason: RecommendationReason(
+                    label: "常听歌手",
+                    category: .habitualArtist,
+                    detail: "根据近期常听华语流行偏爱推荐"
+                ),
+                score: 0.96,
+                sourceLabel: "多路融合"
+            ),
+            RecommendedSongCard(
+                id: "uitest_fm_2",
+                song: Song(
+                    id: "uitest_fm_song_2",
+                    hash: "UITESTFM0002",
+                    title: "岁月神偷",
+                    artist: "金玟岐",
+                    album: "完美世界",
+                    coverUrl: cover(at: 3),
+                    durationMs: 218_000,
+                    isLossless: true,
+                    language: "国语"
+                ),
+                mode: .balanced,
+                reason: RecommendationReason(
+                    label: "相似旋律",
+                    category: .similarMelody,
+                    detail: "温暖钢琴声线贴合晚间听感"
+                ),
+                score: 0.92,
+                sourceLabel: "旋律召回"
+            ),
+            RecommendedSongCard(
+                id: "uitest_fm_3",
+                song: Song(
+                    id: "uitest_fm_song_3",
+                    hash: "UITESTFM0003",
+                    title: "喜欢你",
+                    artist: "Beyond",
+                    album: "秘密警察",
+                    coverUrl: cover(at: 5),
+                    durationMs: 274_000,
+                    isLossless: true,
+                    isHiRes: true,
+                    language: "粤语"
+                ),
+                mode: .balanced,
+                reason: RecommendationReason(
+                    label: "偏爱粤语",
+                    category: .boostedLanguage,
+                    detail: "经典粤语摇滚高口碑精选"
+                ),
+                score: 0.89,
+                sourceLabel: "语种偏好"
+            ),
+            RecommendedSongCard(
+                id: "uitest_fm_4",
+                song: Song(
+                    id: "uitest_fm_song_4",
+                    hash: "UITESTFM0004",
+                    title: "霓虹甜心",
+                    artist: "马赛克乐队",
+                    album: "劲歌热舞",
+                    coverUrl: cover(at: 2),
+                    durationMs: 243_000,
+                    isLossless: true,
+                    language: "国语"
+                ),
+                mode: .balanced,
+                reason: RecommendationReason(
+                    label: "轻快发现",
+                    category: .discoveryNovelty,
+                    detail: "复古合成器浪漫节拍尝鲜"
+                ),
+                score: 0.86,
+                sourceLabel: "风格探索"
+            )
+        ]
+        fmMode = .balanced
+        autoRefillEnabled = true
+        personalFmCards = seededFmCards
+        personalFmIndex = 0
+
+        // 3. 新歌速递（全部 4 语种缓存，华语 9 首含发布日期及 Hi-Res / SQ 标签）
+        let chineseNewSongs: [Song] = [
+            Song(id: "uitest_ns_zh_1", hash: "UITESTNSZH01", title: "落日微风", artist: "林俊杰", album: "微风序曲", coverUrl: cover(at: 0), durationMs: 242_000, isLossless: true, isHiRes: true, publishDate: todayStr, language: "国语"),
+            Song(id: "uitest_ns_zh_2", hash: "UITESTNSZH02", title: "晴空来信", artist: "毛不易", album: "平淡日子里的光", coverUrl: cover(at: 1), durationMs: 256_000, isLossless: true, publishDate: todayStr, language: "国语"),
+            Song(id: "uitest_ns_zh_3", hash: "UITESTNSZH03", title: "海岸线回响", artist: "周深", album: "深蓝纪", coverUrl: cover(at: 2), durationMs: 231_000, isLossless: true, isHiRes: true, publishDate: todayStr, language: "国语"),
+            Song(id: "uitest_ns_zh_4", hash: "UITESTNSZH04", title: "星河漫游指南", artist: "G.E.M.邓紫棋", album: "启示星辰", coverUrl: cover(at: 3), durationMs: 219_000, isLossless: true, isHiRes: true, publishDate: yesterdayStr, language: "国语"),
+            Song(id: "uitest_ns_zh_5", hash: "UITESTNSZH05", title: "暮色电台", artist: "告五人", album: "带你飞向日落", coverUrl: cover(at: 4), durationMs: 248_000, isLossless: true, publishDate: yesterdayStr, language: "国语"),
+            Song(id: "uitest_ns_zh_6", hash: "UITESTNSZH06", title: "微光飞行", artist: "许嵩", album: "呼吸之野", coverUrl: cover(at: 5), durationMs: 237_000, isLossless: true, publishDate: yesterdayStr, language: "国语"),
+            Song(id: "uitest_ns_zh_7", hash: "UITESTNSZH07", title: "盛夏未眠", artist: "郭顶", album: "飞行器的执行周期", coverUrl: cover(at: 0), durationMs: 263_000, isLossless: true, isHiRes: true, publishDate: twoDaysAgoStr, language: "国语"),
+            Song(id: "uitest_ns_zh_8", hash: "UITESTNSZH08", title: "云端情书", artist: "袁娅维", album: "月亮忘记了", coverUrl: cover(at: 2), durationMs: 228_000, isLossless: true, publishDate: twoDaysAgoStr, language: "国语"),
+            Song(id: "uitest_ns_zh_9", hash: "UITESTNSZH09", title: "晚安城市", artist: "房东的猫", album: "柔软岁月", coverUrl: cover(at: 4), durationMs: 245_000, isLossless: true, publishDate: twoDaysAgoStr, language: "国语")
+        ]
+        let westernNewSongs: [Song] = [
+            Song(id: "uitest_ns_en_1", hash: "UITESTNSEN01", title: "Midnight Skyline", artist: "Aurora Lane", album: "Blue Horizon", coverUrl: cover(at: 2), durationMs: 215_000, isLossless: true, isHiRes: true, publishDate: todayStr, language: "英语"),
+            Song(id: "uitest_ns_en_2", hash: "UITESTNSEN02", title: "Neon Horizon", artist: "The Velvet Tide", album: "Afterglow", coverUrl: cover(at: 3), durationMs: 232_000, isLossless: true, publishDate: todayStr, language: "英语"),
+            Song(id: "uitest_ns_en_3", hash: "UITESTNSEN03", title: "Velvet Echoes", artist: "Claire Vance", album: "Paper Planes", coverUrl: cover(at: 4), durationMs: 204_000, isLossless: true, isHiRes: true, publishDate: todayStr, language: "英语"),
+            Song(id: "uitest_ns_en_4", hash: "UITESTNSEN04", title: "Golden Hour Drift", artist: "Lucas Reid", album: "Sunset Tape", coverUrl: cover(at: 5), durationMs: 229_000, isLossless: true, publishDate: yesterdayStr, language: "英语"),
+            Song(id: "uitest_ns_en_5", hash: "UITESTNSEN05", title: "Silver Rain", artist: "Nora Ellis", album: "Quiet Hours", coverUrl: cover(at: 0), durationMs: 241_000, isLossless: true, isHiRes: true, publishDate: yesterdayStr, language: "英语"),
+            Song(id: "uitest_ns_en_6", hash: "UITESTNSEN06", title: "Coastal Lights", artist: "Owen Brooks", album: "Northern Breeze", coverUrl: cover(at: 1), durationMs: 218_000, isLossless: true, publishDate: twoDaysAgoStr, language: "英语")
+        ]
+        let jpkrNewSongs: [Song] = [
+            Song(id: "uitest_ns_jk_1", hash: "UITESTNSJK01", title: "星降る夜に", artist: "蒼井ミナ", album: "夜空の約束", coverUrl: cover(at: 3), durationMs: 236_000, isLossless: true, isHiRes: true, publishDate: todayStr, language: "日语"),
+            Song(id: "uitest_ns_jk_2", hash: "UITESTNSJK02", title: "潮風のメロディ", artist: "春日ハル", album: "青い季節", coverUrl: cover(at: 4), durationMs: 222_000, isLossless: true, publishDate: todayStr, language: "日语"),
+            Song(id: "uitest_ns_jk_3", hash: "UITESTNSJK03", title: "밤하늘 산책", artist: "서하늘", album: "별빛 기록", coverUrl: cover(at: 5), durationMs: 214_000, isLossless: true, isHiRes: true, publishDate: todayStr, language: "韩语"),
+            Song(id: "uitest_ns_jk_4", hash: "UITESTNSJK04", title: "透明な季節", artist: "結城レン", album: "風の手紙", coverUrl: cover(at: 0), durationMs: 248_000, isLossless: true, publishDate: yesterdayStr, language: "日语"),
+            Song(id: "uitest_ns_jk_5", hash: "UITESTNSJK05", title: "파란 새벽", artist: "윤지우", album: "새벽의 온도", coverUrl: cover(at: 1), durationMs: 230_000, isLossless: true, isHiRes: true, publishDate: yesterdayStr, language: "韩语"),
+            Song(id: "uitest_ns_jk_6", hash: "UITESTNSJK06", title: "光のパレード", artist: "星野ユイ", album: "Mirage", coverUrl: cover(at: 2), durationMs: 225_000, isLossless: true, publishDate: twoDaysAgoStr, language: "日语")
+        ]
+        let cantoneseNewSongs: [Song] = [
+            Song(id: "uitest_ns_ct_1", hash: "UITESTNSCT01", title: "维港夜雨", artist: "陈奕迅", album: "海风集", coverUrl: cover(at: 5), durationMs: 251_000, isLossless: true, isHiRes: true, publishDate: todayStr, language: "粤语"),
+            Song(id: "uitest_ns_ct_2", hash: "UITESTNSCT02", title: "海风细语", artist: "林家谦", album: "时光散步", coverUrl: cover(at: 0), durationMs: 229_000, isLossless: true, publishDate: todayStr, language: "粤语"),
+            Song(id: "uitest_ns_ct_3", hash: "UITESTNSCT03", title: "铜锣湾月色", artist: "张敬轩", album: "城市夜航", coverUrl: cover(at: 1), durationMs: 244_000, isLossless: true, isHiRes: true, publishDate: todayStr, language: "粤语"),
+            Song(id: "uitest_ns_ct_4", hash: "UITESTNSCT04", title: "旧日电影", artist: "岑宁儿", album: "光影漫记", coverUrl: cover(at: 2), durationMs: 235_000, isLossless: true, publishDate: yesterdayStr, language: "粤语"),
+            Song(id: "uitest_ns_ct_5", hash: "UITESTNSCT05", title: "霓虹倒影", artist: "洪嘉豪", album: "午夜巴士", coverUrl: cover(at: 3), durationMs: 217_000, isLossless: true, isHiRes: true, publishDate: yesterdayStr, language: "粤语"),
+            Song(id: "uitest_ns_ct_6", hash: "UITESTNSCT06", title: "半岛晨曦", artist: "卫兰", album: "晴朗之前", coverUrl: cover(at: 4), durationMs: 240_000, isLossless: true, publishDate: twoDaysAgoStr, language: "粤语")
+        ]
+        newSongCache[.chinese] = chineseNewSongs
+        newSongCache[.western] = westernNewSongs
+        newSongCache[.jpkr] = jpkrNewSongs
+        newSongCache[.cantonese] = cantoneseNewSongs
+        selectedNewSongLanguage = .chinese
+        currentNewSongs = chineseNewSongs
+        currentNewSongGroups = KugouDiscoverAndRankRepository.groupNewSongsByPublishDate(chineseNewSongs, referenceDate: now)
+
+        // 4. 巅峰排行榜（4 席含前 3 首预览与多分类 Tab）
+        let seededRanks: [RankItem] = [
+            RankItem(
+                rankId: 6666,
+                rankName: "酷狗飙升榜",
+                coverUrl: cover(at: 0),
+                updateFrequency: "每日更新",
+                topSongsPreview: ["1. 落日微风 - 林俊杰", "2. 海岸线回响 - 周深", "3. 晴空来信 - 毛不易"],
+                rankType: 1,
+                category: "官方热榜",
+                totalSongs: 100
+            ),
+            RankItem(
+                rankId: 8888,
+                rankName: "酷狗TOP500",
+                coverUrl: cover(at: 1),
+                updateFrequency: "每日更新",
+                topSongsPreview: ["1. 稻香 - 周杰伦", "2. 富士山下 - 陈奕迅", "3. 起风了 - 买辣椒也用券"],
+                rankType: 1,
+                category: "官方热榜",
+                totalSongs: 500
+            ),
+            RankItem(
+                rankId: 90379,
+                rankName: "星曜热歌榜",
+                coverUrl: cover(at: 3),
+                updateFrequency: "每周更新",
+                topSongsPreview: ["1. 星河漫游指南 - G.E.M.邓紫棋", "2. 暮色电台 - 告五人", "3. 微光飞行 - 许嵩"],
+                rankType: 1,
+                category: "特色分类",
+                totalSongs: 100
+            ),
+            RankItem(
+                rankId: 4681,
+                rankName: "欧美热歌榜",
+                coverUrl: cover(at: 2),
+                updateFrequency: "每周更新",
+                topSongsPreview: ["1. Midnight Skyline - Aurora Lane", "2. Velvet Echoes - Claire Vance", "3. Golden Hour Drift - Lucas Reid"],
+                rankType: 1,
+                category: "全球权威",
+                totalSongs: 100
+            )
+        ]
+        ranks = seededRanks
+        selectedHomeRankCategory = "全部"
+        for rank in seededRanks {
+            rankSongsCache[rank.rankId] = seededDaily
+        }
+
+        // 5. 精选场景电台（6 席带清晰封面；若已有目录则优先为前排电台补齐封面）
+        let seededRadios: [FmChannel]
+        if fmChannels.isEmpty {
+            seededRadios = [
+                FmChannel(id: "hot", name: "流行风向标", coverUrl: cover(at: 0), desc: "全网实时热播流行金曲", category: "热门推荐"),
+                FmChannel(id: "night_heal", name: "深夜微风馆", coverUrl: cover(at: 1), desc: "静谧晚安与温柔治愈旋律", category: "心情氛围"),
+                FmChannel(id: "canton", name: "港乐黄金台", coverUrl: cover(at: 2), desc: "经典粤语与新派港风精选", category: "语种精选"),
+                FmChannel(id: "coffee_jazz", name: "午后咖啡馆", coverUrl: cover(at: 3), desc: "慵懒爵士与轻柔原声伴读", category: "生活场景"),
+                FmChannel(id: "city_drive", name: "晚风兜风电台", coverUrl: cover(at: 4), desc: "轻快律动陪伴城市夜行", category: "生活场景"),
+                FmChannel(id: "indie_folk", name: "独立民谣志", coverUrl: cover(at: 5), desc: "吉他轻扫与清澈叙事吟唱", category: "曲风流派")
+            ]
+        } else {
+            seededRadios = Array(fmChannels.prefix(6)).enumerated().map { idx, channel in
+                var updated = channel
+                if updated.coverUrl.isEmpty {
+                    updated.coverUrl = cover(at: idx)
+                }
+                return updated
+            }
+        }
+        fmChannels = seededRadios
+        let groupedRadioMap = Dictionary(grouping: seededRadios, by: \.category)
+        radioSections = groupedRadioMap.keys.sorted().map { cat in
+            RadioCategorySection(category: cat, channels: groupedRadioMap[cat] ?? [])
+        }
+        for channel in seededRadios {
+            radioSongsCache[channel.id] = seededDaily
+        }
+
+        // 6. 灵感歌单 · 精选歌单预览（6 张带播放量与封面）
+        let seededPlaylists: [PlaylistItem] = [
+            PlaylistItem(
+                id: "uitest_pl_1",
+                name: "晚风微醺｜城市日落浪漫轻律动",
+                coverUrl: cover(at: 0),
+                playCount: 2_860_000,
+                trackCount: 38,
+                creatorName: "微风音乐编辑部",
+                intro: "日落时分最温柔的城市旋律"
+            ),
+            PlaylistItem(
+                id: "uitest_pl_2",
+                name: "深夜自习室｜温柔钢琴与轻原声",
+                coverUrl: cover(at: 1),
+                playCount: 1_940_000,
+                trackCount: 45,
+                creatorName: "微风音乐编辑部",
+                intro: "专注夜晚的舒缓伴读歌单"
+            ),
+            PlaylistItem(
+                id: "uitest_pl_3",
+                name: "华语黄金时代｜闭眼单曲循环经典",
+                coverUrl: cover(at: 2),
+                playCount: 5_420_000,
+                trackCount: 50,
+                creatorName: "微风音乐编辑部",
+                intro: "跨越时光的华语金曲珍藏"
+            ),
+            PlaylistItem(
+                id: "uitest_pl_4",
+                name: "粤语情怀｜霓虹港乐温柔治愈集",
+                coverUrl: cover(at: 3),
+                playCount: 1_350_000,
+                trackCount: 32,
+                creatorName: "微风音乐编辑部",
+                intro: "经典港风与当代粤语精选"
+            ),
+            PlaylistItem(
+                id: "uitest_pl_5",
+                name: "晨间咖啡馆｜轻爵士与慵懒节拍",
+                coverUrl: cover(at: 4),
+                playCount: 980_000,
+                trackCount: 29,
+                creatorName: "微风音乐编辑部",
+                intro: "微光清晨开启元气一天"
+            ),
+            PlaylistItem(
+                id: "uitest_pl_6",
+                name: "公路兜风｜耳机里的自由微风",
+                coverUrl: cover(at: 5),
+                playCount: 1_720_000,
+                trackCount: 42,
+                creatorName: "微风音乐编辑部",
+                intro: "穿过海风与晚霞的畅快节奏"
+            )
+        ]
+        specialPlaylists = seededPlaylists
+        specialHasMore = false
+        specialTotalCount = seededPlaylists.count
+        topSpecialSnapshots["0_\(InspirationPlaylistSort.hottest.rawValue)"] = DiscoverPagedPlaylistSnapshot(
+            items: seededPlaylists,
+            loadedPage: 1,
+            hasMore: false,
+            totalCount: seededPlaylists.count,
+            cachedAtMs: nowMs
+        )
+
+        // 7. 灵感歌单 · 场景氛围（4 个场景带封面）
+        let seededScenes: [SceneCategoryItem] = [
+            SceneCategoryItem(
+                id: "uitest_scene_night",
+                name: "深夜独处",
+                subtitle: "耳机里的温柔晚安",
+                coverUrl: cover(at: 1),
+                viewCountText: "182万人在听",
+                songCount: 40
+            ),
+            SceneCategoryItem(
+                id: "uitest_scene_coffee",
+                name: "午后咖啡",
+                subtitle: "轻爵士与松弛律动",
+                coverUrl: cover(at: 4),
+                viewCountText: "126万人在听",
+                songCount: 35
+            ),
+            SceneCategoryItem(
+                id: "uitest_scene_commute",
+                name: "城市通勤",
+                subtitle: "轻快节拍点亮旅途",
+                coverUrl: cover(at: 0),
+                viewCountText: "214万人在听",
+                songCount: 48
+            ),
+            SceneCategoryItem(
+                id: "uitest_scene_focus",
+                name: "专注沉浸",
+                subtitle: "高质感学习工作伴音",
+                coverUrl: cover(at: 2),
+                viewCountText: "159万人在听",
+                songCount: 36
+            )
+        ]
+        sceneCategories = seededScenes
+        sceneCategoriesCachedAtMs = nowMs
+        selectedSceneId = seededScenes.first?.id ?? ""
+        homePreviewCurationTab = .playlists
     }
 
     // MARK: - Toast Helper

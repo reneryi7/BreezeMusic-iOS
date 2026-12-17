@@ -716,7 +716,19 @@ public extension EnvironmentValues {
 private struct BreezeThemeRootModifier: ViewModifier {
     @Environment(\.colorScheme) private var systemColorScheme
     let themeManager: BreezeThemeManager
+    let languageManager: BreezeLanguageManager
     let darkThemeOverride: Bool?
+
+    @MainActor
+    init(
+        themeManager: BreezeThemeManager = .shared,
+        languageManager: BreezeLanguageManager = .shared,
+        darkThemeOverride: Bool? = nil
+    ) {
+        self.themeManager = themeManager
+        self.languageManager = languageManager
+        self.darkThemeOverride = darkThemeOverride
+    }
 
     func body(content: Content) -> some View {
         let isDark = darkThemeOverride ?? themeManager.themeMode.resolveIsDark(systemColorScheme: systemColorScheme)
@@ -724,20 +736,31 @@ private struct BreezeThemeRootModifier: ViewModifier {
 
         content
             .environment(themeManager)
+            .environment(languageManager)
             .environment(\.breezeThemePalette, palette)
             .environment(\.breezeIsDarkTheme, isDark)
+            .environment(\.breezeIsEnglishUI, languageManager.isEnglish)
+            .environment(\.breezeLanguageMode, languageManager.languageMode)
             .preferredColorScheme(darkThemeOverride.map { $0 ? .dark : .light } ?? themeManager.themeMode.preferredColorScheme)
             .tint(palette.brandPrimary)
     }
 }
 
 public extension View {
-    /// Injects `BreezeThemeManager`, `BreezeColorPalette`, and preferred color scheme down the SwiftUI hierarchy.
+    /// Injects `BreezeThemeManager`, `BreezeLanguageManager`, `BreezeColorPalette`, bilingual environment flags,
+    /// and preferred color scheme down the SwiftUI hierarchy.
     @MainActor
     func breezeTheme(
         manager: BreezeThemeManager? = nil,
+        languageManager: BreezeLanguageManager? = nil,
         darkThemeOverride: Bool? = nil
     ) -> some View {
-        modifier(BreezeThemeRootModifier(themeManager: manager ?? .shared, darkThemeOverride: darkThemeOverride))
+        modifier(
+            BreezeThemeRootModifier(
+                themeManager: manager ?? .shared,
+                languageManager: languageManager ?? .shared,
+                darkThemeOverride: darkThemeOverride
+            )
+        )
     }
 }
