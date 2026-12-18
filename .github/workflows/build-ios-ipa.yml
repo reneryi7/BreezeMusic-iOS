@@ -177,6 +177,9 @@ jobs:
 
           echo "=== Running iPhone UI Smoke & Screenshot Suite ==="
           set +e
+          # Cleanly restart iPhone Simulator after 20+ minutes of Step 7/8 unit-test runs
+          # so SpringBoard, accessibilityd, and app host state match a fresh cold boot (like iPad).
+          xcrun simctl shutdown "${{ steps.sim.outputs.udid }}" || true
           xcrun simctl boot "${{ steps.sim.outputs.udid }}" || true
           xcrun simctl bootstatus "${{ steps.sim.outputs.udid }}" -b || true
           xcodebuild test-without-building \
@@ -291,6 +294,16 @@ jobs:
                       dest = out_root / f"{subdir.name}_{png.name}"
                       shutil.copy2(png, dest)
                       exported.append(dest.name)
+
+              # Also preserve and print diagnostic .txt attachments (e.g. AX debug descriptions on failure)
+              for txt in sorted(subdir.rglob("*.txt")):
+                  debug_dir = out_root / "debug"
+                  debug_dir.mkdir(parents=True, exist_ok=True)
+                  dest_txt = debug_dir / f"{subdir.name}_{txt.name}"
+                  shutil.copy2(txt, dest_txt)
+                  preview_lines = txt.read_text(encoding="utf-8", errors="replace").splitlines()[:80]
+                  print(f"=== Diagnostic Attachment: {dest_txt.name} ===")
+                  print("\n".join(preview_lines))
 
           exported.sort()
           print(f"Exported {len(exported)} screenshot(s): {exported}")

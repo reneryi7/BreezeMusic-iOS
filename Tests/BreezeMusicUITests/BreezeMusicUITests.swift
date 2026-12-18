@@ -13,6 +13,12 @@ final class BreezeMusicUITests: XCTestCase {
         continueAfterFailure = false
     }
 
+    @MainActor
+    override func tearDown() async throws {
+        XCUIApplication().terminate()
+        try await super.tearDown()
+    }
+
     // MARK: - 1. iPhone Dark Theme ("幽邃微蓝") Core Flow & Player Stage
 
     @MainActor
@@ -27,7 +33,12 @@ final class BreezeMusicUITests: XCTestCase {
 
         // 1. Discover home (Dark)
         let discoverTab = app.buttons["breeze.tab.discover"].firstMatch
-        XCTAssertTrue(discoverTab.waitForExistence(timeout: 15), "Discover bottom tab should appear after cold launch")
+        assertExistsOrCaptureDiagnostic(
+            discoverTab,
+            timeout: 15,
+            failureScreenshotName: "failure_iphone_dark_cold_launch",
+            message: "Discover bottom tab should appear after cold launch"
+        )
         captureScreenshot(named: "01_iphone_dark_discover")
 
         // 2. Switch to Library home (Dark)
@@ -137,7 +148,12 @@ final class BreezeMusicUITests: XCTestCase {
         let app = launchBreezeApp(theme: "light", seedDemoPlayer: true)
 
         let discoverTab = app.buttons["breeze.tab.discover"].firstMatch
-        XCTAssertTrue(discoverTab.waitForExistence(timeout: 15), "Discover bottom tab should appear in light theme")
+        assertExistsOrCaptureDiagnostic(
+            discoverTab,
+            timeout: 15,
+            failureScreenshotName: "failure_iphone_light_cold_launch",
+            message: "Discover bottom tab should appear in light theme"
+        )
         captureScreenshot(named: "08_iphone_light_discover")
 
         let libraryTab = app.buttons["breeze.tab.library"].firstMatch
@@ -286,6 +302,24 @@ final class BreezeMusicUITests: XCTestCase {
         }
         let backButton = app.navigationBars.buttons.element(boundBy: 0)
         tapSafely(backButton, description: "Settings Navigation Back button", timeout: 5)
+    }
+
+    @MainActor
+    private func assertExistsOrCaptureDiagnostic(
+        _ element: XCUIElement,
+        timeout: TimeInterval,
+        failureScreenshotName: String,
+        message: String
+    ) {
+        if element.waitForExistence(timeout: timeout) {
+            return
+        }
+        let screenshot = XCUIScreen.main.screenshot()
+        let attachment = XCTAttachment(screenshot: screenshot)
+        attachment.name = "\(failureScreenshotName).png"
+        attachment.lifetime = .keepAlways
+        add(attachment)
+        XCTFail(message)
     }
 
     @MainActor

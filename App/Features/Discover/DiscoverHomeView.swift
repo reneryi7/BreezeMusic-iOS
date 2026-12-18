@@ -152,7 +152,7 @@ public struct DiscoverHomeView: View {
         ZStack(alignment: .bottom) {
             BreezeStageBackground {
                 ScrollView(.vertical, showsIndicators: false) {
-                    VStack(alignment: .leading, spacing: 24) {
+                    LazyVStack(alignment: .leading, spacing: 24) {
                         // 1. 顶部自然问候标题栏 + 听歌识曲圆钮 + 紧凑搜索胶囊
                         discoverTopHeaderSection
 
@@ -661,7 +661,7 @@ public struct DiscoverHomeView: View {
                 itemSpacing: isEnglish ? 16 : 22,
                 fontSize: 13.5,
                 indicatorWidth: 18,
-                scrollable: isEnglish,
+                scrollable: true,
                 onSelectTab: { lang in
                     BreezeHaptics.selection()
                     Task { await viewModel.selectNewSongLanguage(lang, forceRefresh: false) }
@@ -1688,14 +1688,16 @@ public struct PersonalFmStageCardView: View {
                             )
                         }
                         .buttonStyle(.plain)
-                        .background(
-                            GeometryReader { geo in
-                                Color.clear.preference(
-                                    key: PersonalFmModeAnchorPreferenceKey.self,
-                                    value: geo.frame(in: .named(discoverRootCoordinateSpaceName))
-                                )
+                        .background {
+                            if effectiveModeMenuExpanded {
+                                GeometryReader { geo in
+                                    Color.clear.preference(
+                                        key: PersonalFmModeAnchorPreferenceKey.self,
+                                        value: geo.frame(in: .named(discoverRootCoordinateSpaceName))
+                                    )
+                                }
                             }
-                        )
+                        }
                         .accessibilityLabel(breezeText("选择推荐模式", "Select recommendation mode", isEnglish: isEnglish))
 
                         Button {

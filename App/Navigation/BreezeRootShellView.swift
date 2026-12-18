@@ -50,6 +50,8 @@ private struct BreezeRootShellContentView: View {
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
+    @State private var hasMountedLibraryTab: Bool = false
+
     private var isDualPaneMode: Bool {
         adaptiveLayout.navigationMode == .dualPaneHome
     }
@@ -311,7 +313,15 @@ private struct BreezeRootShellContentView: View {
         .animation(.easeInOut(duration: 0.24), value: container.isCarDrivingModePresented)
         .onAppear {
             container.isDualPaneNavigationActive = isDualPaneMode
+            if container.selectedTab == .library {
+                hasMountedLibraryTab = true
+            }
             syncIdleTimerPolicy()
+        }
+        .onChange(of: container.selectedTab) { _, newTab in
+            if newTab == .library && !hasMountedLibraryTab {
+                hasMountedLibraryTab = true
+            }
         }
         .onChange(of: isDualPaneMode) { _, newValue in
             container.transitionNavigationMode(toDualPane: newValue)
@@ -353,25 +363,26 @@ private struct BreezeRootShellContentView: View {
     private var bottomBarNavigationHost: some View {
         let isDiscoverSelected = container.selectedTab == .discover
         let isLibrarySelected = container.selectedTab == .library
+        let shouldMountLibraryStack = hasMountedLibraryTab || isLibrarySelected
         let tabAnimation = BreezeMotion.resolved(BreezeMotion.coplanarTab, reducedMotion: reduceMotion)
+        let w = max(adaptiveLayout.windowSize.width, 1)
 
-        return GeometryReader { proxy in
-            let w = max(proxy.size.width, 1)
-            ZStack {
-                NavigationStack(path: $container.discoverPath) {
-                    discoverHomeRoot(showSettingsButton: false)
-                        .navigationDestination(for: BreezeRoute.self) { route in
-                            destinationView(for: route)
-                                .toolbar(route.hidesSystemNavigationBar ? .hidden : .visible, for: .navigationBar)
-                        }
-                }
-                .offset(x: (reduceMotion || isDiscoverSelected) ? 0 : -w)
-                .scaleEffect((reduceMotion || isDiscoverSelected) ? 1.0 : 0.965)
-                .opacity(isDiscoverSelected ? 1.0 : 0.0)
-                .zIndex(isDiscoverSelected ? 1 : 0)
-                .allowsHitTesting(isDiscoverSelected)
-                .accessibilityHidden(!isDiscoverSelected)
+        return ZStack {
+            NavigationStack(path: $container.discoverPath) {
+                discoverHomeRoot(showSettingsButton: false)
+                    .navigationDestination(for: BreezeRoute.self) { route in
+                        destinationView(for: route)
+                            .toolbar(route.hidesSystemNavigationBar ? .hidden : .visible, for: .navigationBar)
+                    }
+            }
+            .offset(x: (reduceMotion || isDiscoverSelected) ? 0 : -w)
+            .scaleEffect((reduceMotion || isDiscoverSelected) ? 1.0 : 0.965)
+            .opacity(isDiscoverSelected ? 1.0 : 0.0)
+            .zIndex(isDiscoverSelected ? 1 : 0)
+            .allowsHitTesting(isDiscoverSelected)
+            .accessibilityHidden(!isDiscoverSelected)
 
+            if shouldMountLibraryStack {
                 NavigationStack(path: $container.libraryPath) {
                     libraryHomeRoot(showSearchAndSettings: true)
                         .navigationDestination(for: BreezeRoute.self) { route in
@@ -386,9 +397,9 @@ private struct BreezeRootShellContentView: View {
                 .allowsHitTesting(isLibrarySelected)
                 .accessibilityHidden(!isLibrarySelected)
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .animation(tabAnimation, value: container.selectedTab)
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .animation(tabAnimation, value: container.selectedTab)
     }
 
     // MARK: - iPadOS Landscape Dual-Pane Home (`navigationMode == .dualPaneHome`)

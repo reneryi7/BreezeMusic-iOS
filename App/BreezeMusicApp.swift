@@ -11,6 +11,9 @@ import UIKit
 #endif
 
 private enum BreezeLaunchEnvironment {
+    @MainActor
+    private static var hasAppliedUITestOverrides: Bool = false
+
     static var isUITestMode: Bool {
         ProcessInfo.processInfo.arguments.contains("-BreezeUITestMode")
     }
@@ -21,7 +24,8 @@ private enum BreezeLaunchEnvironment {
 
     @MainActor
     static func applyUITestOverridesIfNeeded(to container: BreezeAppContainer) {
-        guard isUITestMode else { return }
+        guard isUITestMode, !hasAppliedUITestOverrides else { return }
+        hasAppliedUITestOverrides = true
         let args = ProcessInfo.processInfo.arguments
         let targetLang: BreezeAppLanguageMode
         if let langIdx = args.firstIndex(of: "-BreezeUITestLang"),

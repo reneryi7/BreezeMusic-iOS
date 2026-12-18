@@ -1488,14 +1488,16 @@ public struct LibraryHomeView: View {
                             }
                             .buttonStyle(.plain)
                             .accessibilityLabel(breezeText("歌单管理选项", "Playlist Options", isEnglish: isEnglish))
-                            .background(
-                                GeometryReader { proxy in
-                                    Color.clear.preference(
-                                        key: LibraryAssetMenuAnchorPreferenceKey.self,
-                                        value: proxy.frame(in: .named("breeze.library.stage")).maxY
-                                    )
+                            .background {
+                                if showAssetToolsMenu {
+                                    GeometryReader { proxy in
+                                        Color.clear.preference(
+                                            key: LibraryAssetMenuAnchorPreferenceKey.self,
+                                            value: proxy.frame(in: .named("breeze.library.stage")).maxY
+                                        )
+                                    }
                                 }
-                            )
+                            }
                         } else {
                             Button {
                                 BreezeHaptics.lightImpact()
