@@ -557,6 +557,7 @@ public struct PlayerMoreControlSheet: View {
     public let onOpenSongDownload: () -> Void
     public let onOpenHdArtwork: () -> Void
     public let onOpenLyricPoster: () -> Void
+    public let onOpenCarDrivingMode: (() -> Void)?
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.breezeIsEnglishUI) private var isEnglish
@@ -572,7 +573,8 @@ public struct PlayerMoreControlSheet: View {
         onOpenSongDetail: @escaping () -> Void,
         onOpenSongDownload: @escaping () -> Void,
         onOpenHdArtwork: @escaping () -> Void,
-        onOpenLyricPoster: @escaping () -> Void
+        onOpenLyricPoster: @escaping () -> Void,
+        onOpenCarDrivingMode: (() -> Void)? = nil
     ) {
         self.song = song
         self.bindings = bindings
@@ -585,6 +587,7 @@ public struct PlayerMoreControlSheet: View {
         self.onOpenSongDownload = onOpenSongDownload
         self.onOpenHdArtwork = onOpenHdArtwork
         self.onOpenLyricPoster = onOpenLyricPoster
+        self.onOpenCarDrivingMode = onOpenCarDrivingMode
     }
 
     public var body: some View {
@@ -612,7 +615,6 @@ public struct PlayerMoreControlSheet: View {
                         .frame(width: 52, height: 52)
                         .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                         .onTapGesture {
-                            dismiss()
                             onOpenHdArtwork()
                         }
 
@@ -655,7 +657,6 @@ public struct PlayerMoreControlSheet: View {
                             primaryInk: primaryInk,
                             cardFill: cardFill
                         ) {
-                            dismiss()
                             onOpenSpeedPitch()
                         }
 
@@ -667,7 +668,6 @@ public struct PlayerMoreControlSheet: View {
                             primaryInk: primaryInk,
                             cardFill: cardFill
                         ) {
-                            dismiss()
                             onOpenSleepTimer()
                         }
 
@@ -681,7 +681,6 @@ public struct PlayerMoreControlSheet: View {
                             primaryInk: primaryInk,
                             cardFill: cardFill
                         ) {
-                            dismiss()
                             onOpenAudioEffect()
                         }
                         .accessibilityIdentifier("breeze.player.more.audioEffect")
@@ -696,7 +695,6 @@ public struct PlayerMoreControlSheet: View {
                             primaryInk: primaryInk,
                             cardFill: cardFill
                         ) {
-                            dismiss()
                             onOpenFocusPod()
                         }
                         .accessibilityIdentifier("breeze.player.more.focuspod")
@@ -725,10 +723,14 @@ public struct PlayerMoreControlSheet: View {
                             primaryInk: primaryInk,
                             cardFill: cardFill
                         ) {
-                            dismiss()
-                            Task { @MainActor in
-                                try? await Task.sleep(nanoseconds: 220_000_000)
-                                bindings.actions.onOpenCarDrivingMode()
+                            if let onOpenCarDrivingMode {
+                                onOpenCarDrivingMode()
+                            } else {
+                                dismiss()
+                                Task { @MainActor in
+                                    try? await Task.sleep(nanoseconds: 220_000_000)
+                                    bindings.actions.onOpenCarDrivingMode()
+                                }
                             }
                         }
                         .accessibilityIdentifier("breeze.player.more.carmode")
@@ -741,7 +743,6 @@ public struct PlayerMoreControlSheet: View {
                             primaryInk: primaryInk,
                             cardFill: cardFill
                         ) {
-                            dismiss()
                             onOpenLyricPoster()
                         }
 
@@ -753,7 +754,6 @@ public struct PlayerMoreControlSheet: View {
                             primaryInk: primaryInk,
                             cardFill: cardFill
                         ) {
-                            dismiss()
                             onOpenHdArtwork()
                         }
                     }
@@ -873,7 +873,6 @@ public struct PlayerMoreControlSheet: View {
                             primaryInk: primaryInk,
                             secondaryInk: secondaryInk
                         ) {
-                            dismiss()
                             onOpenSongDetail()
                         }
 
@@ -885,7 +884,6 @@ public struct PlayerMoreControlSheet: View {
                                 primaryInk: roles.controlAccent,
                                 secondaryInk: secondaryInk
                             ) {
-                                dismiss()
                                 onOpenSongDownload()
                             }
                         }

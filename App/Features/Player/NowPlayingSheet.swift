@@ -26,6 +26,12 @@ private enum ActivePlayerSubSheet: String, Identifiable {
     var id: String { rawValue }
 }
 
+private enum PendingPlayerChainedAction: Equatable {
+    case subSheet(ActivePlayerSubSheet)
+    case hdArtwork
+    case carDrivingMode
+}
+
 // MARK: - NowPlayingSheet (Flagship Full-Screen Stage: Portrait Cover ↔ Lyrics + Landscape/iPad Dual-Pane)
 
 /// 旗舰全屏播放舞台（同时内置竖屏「封面舞台 ↔ 全屏逐字歌词」空间景深切换与 iPhone 横屏 / iPad 合并式宽屏双栏舞台）。
@@ -51,6 +57,7 @@ public struct NowPlayingSheet: View {
     @State private var forceLandscapePreview: Bool = false
     @State private var landscapePreferVinyl: Bool = true
     @State private var activeSubSheet: ActivePlayerSubSheet?
+    @State private var pendingChainedAction: PendingPlayerChainedAction?
     @State private var showHdArtworkCover: Bool = false
     @State private var dismissDragOffsetY: CGFloat = 0
     @State private var isDismissDragging: Bool = false
@@ -99,6 +106,7 @@ public struct NowPlayingSheet: View {
             forceLandscapePreview: $forceLandscapePreview,
             landscapePreferVinyl: $landscapePreferVinyl,
             activeSubSheet: $activeSubSheet,
+            pendingChainedAction: $pendingChainedAction,
             showHdArtworkCover: $showHdArtworkCover,
             dismissDragOffsetY: $dismissDragOffsetY,
             isDismissDragging: $isDismissDragging,
@@ -150,6 +158,7 @@ private struct NowPlayingStageInner: View {
     @Binding var forceLandscapePreview: Bool
     @Binding var landscapePreferVinyl: Bool
     @Binding var activeSubSheet: ActivePlayerSubSheet?
+    @Binding var pendingChainedAction: PendingPlayerChainedAction?
     @Binding var showHdArtworkCover: Bool
     @Binding var dismissDragOffsetY: CGFloat
     @Binding var isDismissDragging: Bool
@@ -272,7 +281,7 @@ private struct NowPlayingStageInner: View {
                 }
             }
         }
-        .sheet(item: $activeSubSheet) { sheet in
+        .sheet(item: $activeSubSheet, onDismiss: flushPendingChainedAction) { sheet in
             subSheetDestination(for: sheet)
                 .presentationDetents(detentsForSubSheet(sheet))
                 .presentationDragIndicator(.hidden)
@@ -1416,13 +1425,9 @@ private struct NowPlayingStageInner: View {
                             openChained(.songDownload)
                         }
                     },
-                    onOpenHdArtwork: {
-                        Task {
-                            try? await Task.sleep(nanoseconds: 220_000_000)
-                            showHdArtworkCover = true
-                        }
-                    },
-                    onOpenLyricPoster: { openChained(.lyricPoster) }
+                    onOpenHdArtwork: { scheduleChainedAction(.hdArtwork) },
+                    onOpenLyricPoster: { openChained(.lyricPoster) },
+                    onOpenCarDrivingMode: { scheduleChainedAction(.carDrivingMode) }
                 )
             }
 
@@ -1487,9 +1492,34 @@ private struct NowPlayingStageInner: View {
     }
 
     private func openChained(_ target: ActivePlayerSubSheet) {
-        Task {
-            try? await Task.sleep(nanoseconds: 240_000_000)
-            activeSubSheet = target
+        scheduleChainedAction(.subSheet(target))
+    }
+
+    private func scheduleChainedAction(_ action: PendingPlayerChainedAction) {
+        pendingChainedAction = action
+        if activeSubSheet != nil {
+            activeSubSheet = nil
+        } else {
+            flushPendingChainedAction()
+        }
+    }
+
+    private func flushPendingChainedAction() {
+        guard let action = pendingChainedAction else { return }
+        pendingChainedAction = nil
+        Task { @MainActor in
+            // Yield to the next main run-loop cycle after UIKit finishes tearing down the
+            // outgoing sheet presentation context so chained presentations are never dropped.
+            await Task.yield()
+            try? await Task.sleep(nanoseconds: 80_000_000)
+            switch action {
+            case let .subSheet(target):
+                activeSubSheet = target
+            case .hdArtwork:
+                showHdArtworkCover = true
+            case .carDrivingMode:
+                bindings.actions.onOpenCarDrivingMode()
+            }
         }
     }
 
