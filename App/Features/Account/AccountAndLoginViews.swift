@@ -758,15 +758,18 @@ public struct LoginSheetView: View {
     }
 
     private var tabPicker: some View {
-        Picker("登录方式", selection: Binding(
-            get: { viewModel.selectedTab },
-            set: { viewModel.selectTab($0) }
-        )) {
-            ForEach(LoginTab.allCases) { tab in
-                Text(tab.title).tag(tab)
-            }
+        let tabs: [BreezeSlidingCategoryTabItem<LoginTab>] = LoginTab.allCases.map { tab in
+            BreezeSlidingCategoryTabItem(key: tab, label: tab.title, accentColor: palette.brandPrimary)
         }
-        .pickerStyle(.segmented)
+        return BreezeSlidingCategoryTabs(
+            tabs: tabs,
+            selectedKey: viewModel.selectedTab,
+            onSelectTab: { tab in
+                if !viewModel.isBusy {
+                    viewModel.selectTab(tab)
+                }
+            }
+        )
         .disabled(viewModel.isBusy)
     }
 
@@ -1407,9 +1410,47 @@ public struct AccountManagementView: View {
 
     public var body: some View {
         ZStack(alignment: .bottom) {
-            BreezeStageBackground { EmptyView() }
+            BreezeSettingsPageContainer(
+                title: "账号与设备管理",
+                showsBackButton: true,
+                trailing: {
+                    HStack(spacing: 10) {
+                        if viewModel.isLoggedIn {
+                            Button {
+                                BreezeHaptics.lightImpact()
+                                isShowingVipSheet = true
+                            } label: {
+                                Image(systemName: "crown.fill")
+                                    .font(.system(size: 16, weight: .semibold))
+                                    .foregroundStyle(palette.vipGold)
+                                    .frame(width: 34, height: 34)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.90))
+                            .accessibilityLabel("概念版 VIP 中心")
+                        }
 
-            List {
+                        Button {
+                            BreezeHaptics.lightImpact()
+                            loginInitialTab = .kugouQr
+                            isShowingLoginSheet = true
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: "plus")
+                                    .font(.system(size: 13, weight: .bold))
+                                Text("添加")
+                                    .font(.system(size: 13, weight: .bold, design: .rounded))
+                            }
+                            .foregroundStyle(palette.brandPrimary)
+                            .padding(.horizontal, 11)
+                            .padding(.vertical, 6)
+                            .background(palette.brandPrimary.opacity(0.14), in: Capsule())
+                        }
+                        .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.93))
+                        .accessibilityLabel("添加账号")
+                    }
+                }
+            ) {
                 accountsSection
 
                 if viewModel.isLoggedIn {
@@ -1417,8 +1458,6 @@ public struct AccountManagementView: View {
                     onlineDevicesSection
                 }
             }
-            .listStyle(.insetGrouped)
-            .scrollContentBackground(.hidden)
             .refreshable {
                 await viewModel.refreshCurrentAccountInsights()
             }
@@ -1440,28 +1479,6 @@ public struct AccountManagementView: View {
                             }
                         }
                     }
-            }
-        }
-        .navigationTitle("账号与设备管理")
-        .navigationBarTitleDisplayMode(.large)
-        .toolbar {
-            ToolbarItemGroup(placement: .topBarTrailing) {
-                if viewModel.isLoggedIn {
-                    Button {
-                        isShowingVipSheet = true
-                    } label: {
-                        Image(systemName: "crown.fill")
-                            .foregroundStyle(palette.vipGold)
-                    }
-                    .accessibilityLabel("概念版 VIP 中心")
-                }
-
-                Button {
-                    loginInitialTab = .kugouQr
-                    isShowingLoginSheet = true
-                } label: {
-                    Label("添加账号", systemImage: "plus.circle.fill")
-                }
             }
         }
         .sheet(isPresented: $isShowingLoginSheet) {
@@ -1524,10 +1541,14 @@ public struct AccountManagementView: View {
         }
     }
 
-    // MARK: - Section 1: Saved Multi-Accounts
+    // MARK: - Section 1: Saved Multi-Accounts (Borderless Card)
 
     private var accountsSection: some View {
-        Section {
+        BreezeSettingsSectionCard(
+            title: "已保存的酷狗账号 (\(viewModel.accountState.accounts.count))",
+            symbolName: "person.2.fill",
+            accentColor: palette.brandPrimary
+        ) {
             if viewModel.accountState.accounts.isEmpty {
                 VStack(spacing: 12) {
                     Image(systemName: "person.crop.circle.badge.plus")
@@ -1545,25 +1566,25 @@ public struct AccountManagementView: View {
                         isShowingLoginSheet = true
                     } label: {
                         Text("立即登录酷狗账号")
-                            .breezeFont(.titleSmall)
-                            .padding(.horizontal, 20)
-                            .padding(.vertical, 8)
+                            .font(.system(size: 14, weight: .bold, design: .rounded))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 22)
+                            .padding(.vertical, 10)
+                            .background(palette.brandPrimary, in: Capsule())
                     }
-                    .buttonStyle(.borderedProminent)
-                    .tint(palette.brandPrimary)
+                    .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.96))
                 }
                 .frame(maxWidth: .infinity)
-                .padding(.vertical, 16)
-                .listRowBackground(palette.cardSurface)
+                .padding(.vertical, 12)
             } else {
-                ForEach(viewModel.accountState.accounts) { account in
+                ForEach(Array(viewModel.accountState.accounts.enumerated()), id: \.element.id) { idx, account in
                     let isCurrent = account.userId == viewModel.accountState.currentId
                     savedAccountRow(account: account, isCurrent: isCurrent)
-                        .listRowBackground(palette.cardSurface)
+                    if idx < viewModel.accountState.accounts.count - 1 {
+                        BreezeSettingsRowDivider()
+                    }
                 }
             }
-        } header: {
-            Text("已保存的酷狗账号 (\(viewModel.accountState.accounts.count))")
         }
     }
 
@@ -1661,17 +1682,16 @@ public struct AccountManagementView: View {
     // MARK: - Section 2: Dual-Channel Listening Grade (Lv.0-Lv.20)
 
     private var listeningGradeSection: some View {
-        Section {
+        BreezeSettingsSectionCard(
+            title: "听歌成长进度 (Lv.0–Lv.20)",
+            symbolName: "waveform.badge.magnifyingglass",
+            accentColor: palette.cyanAccent
+        ) {
             VStack(alignment: .leading, spacing: 12) {
                 HStack {
-                    HStack(spacing: 8) {
-                        Image(systemName: "waveform.badge.magnifyingglass")
-                            .font(.system(size: 18, weight: .bold))
-                            .foregroundStyle(palette.brandPrimary)
-                        Text("双通道听歌等级")
-                            .breezeFont(.titleMedium)
-                            .foregroundStyle(palette.textPrimary)
-                    }
+                    Text("双通道听歌等级")
+                        .breezeFont(.titleMedium)
+                        .foregroundStyle(palette.textPrimary)
                     Spacer()
                     Button {
                         Task { await viewModel.loadListeningGrade() }
@@ -1680,12 +1700,14 @@ public struct AccountManagementView: View {
                             ProgressView().controlSize(.small)
                         } else {
                             Label("校准", systemImage: "arrow.clockwise")
-                                .breezeFont(.labelMedium)
+                                .font(.system(size: 12, weight: .bold))
+                                .foregroundStyle(palette.brandPrimary)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 5)
+                                .background(palette.brandPrimary.opacity(0.14), in: Capsule())
                         }
                     }
-                    .buttonStyle(.bordered)
-                    .controlSize(.mini)
-                    .tint(palette.brandPrimary)
+                    .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.93))
                     .disabled(viewModel.isLoadingGrade)
                 }
 
@@ -1760,17 +1782,38 @@ public struct AccountManagementView: View {
                         .foregroundStyle(palette.textSecondary)
                 }
             }
-            .padding(.vertical, 6)
-            .listRowBackground(palette.cardSurface)
-        } header: {
-            Text("听歌成长进度 (Lv.0–Lv.20)")
         }
     }
 
-    // MARK: - Section 3: Encrypted Online Devices List
+    // MARK: - Section 3: Encrypted Online Devices List (Borderless Card)
 
     private var onlineDevicesSection: some View {
-        Section {
+        BreezeSettingsSectionCard(
+            title: "已登录在线设备 (\(viewModel.onlineDevices.count))",
+            symbolName: "laptopcomputer.and.iphone",
+            accentColor: palette.mintAccent,
+            footerNote: "实时聚合概念版与标准版加密通道在线终端。为防自锁，当前设备严禁下线；其他非本机设备支持点击按钮安全远程下线。"
+        ) {
+            HStack {
+                Text("跨端会话状态")
+                    .breezeFont(.labelMedium)
+                    .foregroundStyle(palette.textSecondary)
+                Spacer()
+                Button {
+                    Task { await viewModel.loadOnlineDevices() }
+                } label: {
+                    if viewModel.isLoadingDevices {
+                        ProgressView().controlSize(.mini)
+                    } else {
+                        Label("刷新", systemImage: "arrow.clockwise")
+                            .font(.system(size: 12, weight: .bold))
+                            .foregroundStyle(palette.mintAccent)
+                    }
+                }
+                .buttonStyle(.plain)
+                .disabled(viewModel.isLoadingDevices)
+            }
+
             if viewModel.isLoadingDevices && viewModel.onlineDevices.isEmpty {
                 HStack(spacing: 10) {
                     ProgressView().controlSize(.small)
@@ -1778,8 +1821,7 @@ public struct AccountManagementView: View {
                         .breezeFont(.bodySmall)
                         .foregroundStyle(palette.textSecondary)
                 }
-                .padding(.vertical, 12)
-                .listRowBackground(palette.cardSurface)
+                .padding(.vertical, 10)
             } else if let err = viewModel.devicesError, viewModel.onlineDevices.isEmpty {
                 VStack(spacing: 10) {
                     Image(systemName: "wifi.exclamationmark")
@@ -1789,53 +1831,33 @@ public struct AccountManagementView: View {
                         .breezeFont(.bodySmall)
                         .foregroundStyle(palette.textSecondary)
                         .multilineTextAlignment(.center)
-                    Button("重新加载") {
+                    Button {
                         Task { await viewModel.loadOnlineDevices() }
+                    } label: {
+                        Text("重新加载")
+                            .font(.system(size: 12.5, weight: .bold))
+                            .foregroundStyle(palette.brandPrimary)
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 6)
+                            .background(palette.brandPrimary.opacity(0.14), in: Capsule())
                     }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
+                    .buttonStyle(.plain)
                 }
                 .frame(maxWidth: .infinity)
-                .padding(.vertical, 12)
-                .listRowBackground(palette.cardSurface)
+                .padding(.vertical, 10)
             } else if viewModel.onlineDevices.isEmpty {
                 Text("暂未查询到其他已登录终端")
                     .breezeFont(.bodySmall)
                     .foregroundStyle(palette.textSecondary)
-                    .listRowBackground(palette.cardSurface)
+                    .padding(.vertical, 6)
             } else {
-                ForEach(viewModel.onlineDevices) { device in
+                ForEach(Array(viewModel.onlineDevices.enumerated()), id: \.element.id) { idx, device in
                     onlineDeviceRow(device)
-                        .listRowBackground(palette.cardSurface)
-                        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                            if !device.isCurrentDevice && device.canKickOut {
-                                Button(role: .destructive) {
-                                    pendingKickDevice = device
-                                } label: {
-                                    Label("远程下线", systemImage: "iphone.slash")
-                                }
-                            }
-                        }
-                }
-            }
-        } header: {
-            HStack {
-                Text("已登录在线设备 (\(viewModel.onlineDevices.count))")
-                Spacer()
-                Button {
-                    Task { await viewModel.loadOnlineDevices() }
-                } label: {
-                    if viewModel.isLoadingDevices {
-                        ProgressView().controlSize(.mini)
-                    } else {
-                        Image(systemName: "arrow.clockwise")
-                            .font(.caption.weight(.bold))
+                    if idx < viewModel.onlineDevices.count - 1 {
+                        BreezeSettingsRowDivider()
                     }
                 }
-                .disabled(viewModel.isLoadingDevices)
             }
-        } footer: {
-            Text("实时聚合概念版与标准版加密通道在线终端。为防自锁，当前设备严禁下线；其他非本机设备支持左滑或点击按钮安全远程下线。")
         }
     }
 
@@ -2358,10 +2380,6 @@ public struct VipCenterSheetView: View {
             LinearGradient(colors: heroColors, startPoint: .topLeading, endPoint: .bottomTrailing),
             in: RoundedRectangle(cornerRadius: BreezeCornerRadius.large, style: .continuous)
         )
-        .overlay(
-            RoundedRectangle(cornerRadius: BreezeCornerRadius.large, style: .continuous)
-                .strokeBorder(palette.vipGold.opacity(0.28), lineWidth: 0.8)
-        )
     }
 
     // MARK: - 2. Daily Auto-Claim Guardian Card
@@ -2370,22 +2388,17 @@ public struct VipCenterSheetView: View {
         let record = viewModel.scheduler.record
 
         return VStack(alignment: .leading, spacing: 12) {
-            Toggle(isOn: Binding(
-                get: { viewModel.autoClaimEnabled },
-                set: { enabled in
-                    Task { await viewModel.setAutoClaimEnabled(enabled) }
-                }
-            )) {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("每日自动领 VIP 守护")
-                        .breezeFont(.titleMedium)
-                        .foregroundStyle(palette.textPrimary)
-                    Text("冷启动、切回前台与后台定时窗口自动完成双次续期")
-                        .breezeFont(.bodySmall)
-                        .foregroundStyle(palette.textSecondary)
-                }
-            }
-            .tint(palette.brandPrimary)
+            BreezeSettingsToggleRow(
+                title: "每日自动领 VIP 守护",
+                subtitle: "冷启动、切回前台与后台定时窗口自动完成双次续期",
+                isOn: Binding(
+                    get: { viewModel.autoClaimEnabled },
+                    set: { enabled in
+                        Task { await viewModel.setAutoClaimEnabled(enabled) }
+                    }
+                ),
+                accentColor: palette.brandPrimary
+            )
 
             Divider().overlay(palette.divider)
 
@@ -2477,10 +2490,6 @@ public struct VipCenterSheetView: View {
                         .frame(maxWidth: .infinity)
                         .frame(height: 34)
                         .background(cellBg, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 9, style: .continuous)
-                                .strokeBorder(isToday ? palette.cyanAccent.opacity(0.65) : .clear, lineWidth: 1.2)
-                        )
                 }
             }
 

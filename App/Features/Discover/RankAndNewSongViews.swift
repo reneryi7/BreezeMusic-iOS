@@ -190,35 +190,19 @@ public struct RankSquareAndDetailView: View {
                     dismiss()
                 }
             } label: {
-                Image(systemName: "chevron.left")
-                    .font(.system(size: 17, weight: .bold))
+                Image(systemName: "arrow.left")
+                    .font(.system(size: 18, weight: .semibold))
                     .foregroundStyle(palette.textPrimary)
-                    .frame(width: 38, height: 38)
-                    .background(palette.elevatedCardSurface.opacity(0.86), in: Circle())
+                    .frame(width: 38, height: 38, alignment: .leading)
+                    .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.88))
             .accessibilityLabel("返回")
 
-            VStack(alignment: .leading, spacing: 1) {
-                Text(isDetail ? (currentRank?.rankName ?? "巅峰榜单") : "巅峰榜单广场")
-                    .font(.system(size: 18, weight: .heavy))
-                    .foregroundStyle(palette.textPrimary)
-                    .lineLimit(1)
-                if isDetail, let rank = currentRank {
-                    Text(
-                        selectedVolume != nil
-                            ? "历史归档 · \(selectedVolume?.volName ?? "")"
-                            : "\(rank.category.isEmpty ? "官方热榜" : rank.category) · \(rank.updateFrequency)"
-                    )
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(accent)
-                    .lineLimit(1)
-                } else {
-                    Text("5 大分类 · 共 \(viewModel.ranks.count) 席官方权威榜单")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(palette.amberAccent)
-                }
-            }
+            Text(isDetail ? (currentRank?.rankName ?? "巅峰榜单") : "巅峰榜单")
+                .font(.system(size: 19, weight: .heavy, design: .rounded))
+                .foregroundStyle(palette.textPrimary)
+                .lineLimit(1)
 
             Spacer(minLength: 6)
 
@@ -229,22 +213,16 @@ public struct RankSquareAndDetailView: View {
                         Task { await loadRankDetail(rank: rank, volume: selectedVolume, forceRefresh: true) }
                     }
                 } label: {
-                    ZStack {
-                        Circle()
-                            .fill(accent.opacity(palette.isDark ? 0.16 : 0.11))
-                            .frame(width: 34, height: 34)
-                        if detailLoading {
-                            ProgressView()
-                                .tint(accent)
-                                .scaleEffect(0.72)
-                        } else {
-                            Image(systemName: "arrow.clockwise")
-                                .font(.system(size: 14, weight: .bold))
-                                .foregroundStyle(accent)
-                        }
-                    }
+                    BreezeFluidRefreshIcon(
+                        tint: accent,
+                        isRefreshing: detailLoading,
+                        spinTrigger: detailLoadGeneration,
+                        size: 18
+                    )
+                    .frame(width: 34, height: 34)
+                    .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.88))
                 .disabled(detailLoading)
                 .accessibilityLabel("刷新榜单")
 
@@ -263,19 +241,19 @@ public struct RankSquareAndDetailView: View {
                     .padding(.vertical, 7)
                     .background(accent.opacity(palette.isDark ? 0.16 : 0.11), in: Capsule())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.93))
             } else {
                 Button {
                     BreezeHaptics.lightImpact()
                     Task { await viewModel.loadRankList(forceRefresh: true) }
                 } label: {
                     Image(systemName: "arrow.clockwise")
-                        .font(.system(size: 14.5, weight: .bold))
+                        .font(.system(size: 16, weight: .semibold))
                         .foregroundStyle(palette.amberAccent)
                         .frame(width: 36, height: 36)
-                        .background(palette.amberAccent.opacity(palette.isDark ? 0.16 : 0.11), in: Circle())
+                        .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.88))
                 .accessibilityLabel("刷新榜单广场")
             }
         }
@@ -1273,9 +1251,9 @@ public struct NewSongExpressView: View {
     public var onPlaySongs: (Song, [Song], String) -> Void
     public var onSongMoreClick: (Song) -> Void
 
-    @Namespace private var languageIndicatorNamespace
     @State private var hasAppliedInitialLanguage: Bool = false
     @State private var refreshSpinCount: Int = 0
+    @State private var isScrolled: Bool = false
 
     private static let topAnchorId = "new_song_express_top_anchor"
 
@@ -1320,51 +1298,84 @@ public struct NewSongExpressView: View {
                 summaryAndCurtainControlBar
 
                 ScrollViewReader { proxy in
-                    ScrollView(.vertical, showsIndicators: false) {
-                        LazyVStack(alignment: .leading, spacing: 0, pinnedViews: [.sectionHeaders]) {
-                            Color.clear
-                                .frame(height: 1)
-                                .id(Self.topAnchorId)
+                    ZStack(alignment: .bottomTrailing) {
+                        ScrollView(.vertical, showsIndicators: false) {
+                            LazyVStack(alignment: .leading, spacing: 0, pinnedViews: [.sectionHeaders]) {
+                                Color.clear
+                                    .frame(height: 1)
+                                    .id(Self.topAnchorId)
 
-                            if viewModel.newSongsLoading && viewModel.currentNewSongs.isEmpty {
-                                loadingPlaceholder
-                            } else if viewModel.currentNewSongGroups.isEmpty {
-                                emptyPlaceholder
-                            } else {
-                                ForEach(indexedGroups, id: \.group.id) { item in
-                                    let group = item.group
-                                    let isCollapsed = viewModel.collapsedNewSongDateKeys.contains(group.key)
+                                if viewModel.newSongsLoading && viewModel.currentNewSongs.isEmpty {
+                                    loadingPlaceholder
+                                } else if viewModel.currentNewSongGroups.isEmpty {
+                                    emptyPlaceholder
+                                } else {
+                                    ForEach(indexedGroups, id: \.group.id) { item in
+                                        let group = item.group
+                                        let isCollapsed = viewModel.collapsedNewSongDateKeys.contains(group.key)
 
-                                    Section {
-                                        if !isCollapsed {
-                                            groupSongsContainer(group: group, startOrder: item.startOrder)
-                                                .transition(
-                                                    .asymmetric(
-                                                        insertion: .opacity.combined(with: .move(edge: .top)),
-                                                        removal: .opacity
+                                        Section {
+                                            if !isCollapsed {
+                                                groupSongsContainer(group: group, startOrder: item.startOrder)
+                                                    .transition(
+                                                        .asymmetric(
+                                                            insertion: .opacity.combined(with: .move(edge: .top)),
+                                                            removal: .opacity
+                                                        )
                                                     )
-                                                )
+                                            }
+                                        } header: {
+                                            stickyDateTimelineHeader(group: group, isCollapsed: isCollapsed)
                                         }
-                                    } header: {
-                                        stickyDateTimelineHeader(group: group, isCollapsed: isCollapsed)
                                     }
                                 }
                             }
+                            .frame(maxWidth: adaptiveLayout.singleColumnMaxWidth ?? .infinity, alignment: .leading)
+                            .frame(maxWidth: .infinity)
+                            .padding(.bottom, 112)
                         }
-                        .frame(maxWidth: adaptiveLayout.singleColumnMaxWidth ?? .infinity, alignment: .leading)
-                        .frame(maxWidth: .infinity)
-                        .padding(.bottom, 112)
-                    }
-                    .refreshable {
-                        await viewModel.selectNewSongLanguage(
-                            viewModel.selectedNewSongLanguage,
-                            forceRefresh: true
+                        .simultaneousGesture(
+                            DragGesture(minimumDistance: 36)
+                                .onEnded { value in
+                                    let dx = value.translation.width
+                                    let dy = value.translation.height
+                                    guard abs(dx) > 54, abs(dx) > abs(dy) * 1.45 else { return }
+                                    let langs = NewSongLanguage.allCases
+                                    guard let idx = langs.firstIndex(of: viewModel.selectedNewSongLanguage) else { return }
+                                    let nextIdx = dx < 0 ? min(idx + 1, langs.count - 1) : max(idx - 1, 0)
+                                    guard nextIdx != idx else { return }
+                                    let nextLang = langs[nextIdx]
+                                    BreezeHaptics.selection()
+                                    withAnimation(BreezeMotion.resolved(BreezeMotion.categoryContent, reducedMotion: reducedMotion)) {
+                                        viewModel.selectedNewSongLanguage = nextLang
+                                    }
+                                    Task { await viewModel.selectNewSongLanguage(nextLang, forceRefresh: false) }
+                                }
                         )
-                    }
-                    .onChange(of: viewModel.selectedNewSongLanguage) { _, _ in
-                        withAnimation(BreezeMotion.resolved(BreezeMotion.categoryContent, reducedMotion: reducedMotion)) {
-                            proxy.scrollTo(Self.topAnchorId, anchor: .top)
+                        .refreshable {
+                            await viewModel.selectNewSongLanguage(
+                                viewModel.selectedNewSongLanguage,
+                                forceRefresh: true
+                            )
                         }
+                        .onChange(of: viewModel.selectedNewSongLanguage) { _, _ in
+                            isScrolled = false
+                            withAnimation(BreezeMotion.resolved(BreezeMotion.categoryContent, reducedMotion: reducedMotion)) {
+                                proxy.scrollTo(Self.topAnchorId, anchor: .top)
+                            }
+                        }
+
+                        BreezeFloatingScrollToTopButton(
+                            isVisible: isScrolled || indexedGroups.count > 2,
+                            accentColor: violetAccent
+                        ) {
+                            BreezeHaptics.selection()
+                            withAnimation(BreezeMotion.resolved(BreezeMotion.categoryContent, reducedMotion: reducedMotion)) {
+                                proxy.scrollTo(Self.topAnchorId, anchor: .top)
+                            }
+                        }
+                        .padding(.trailing, 18)
+                        .padding(.bottom, 102)
                     }
                 }
             }
@@ -1382,7 +1393,7 @@ public struct NewSongExpressView: View {
         }
     }
 
-    // MARK: - Header & 4-Language Selector
+    // MARK: - Header & 4-Language Selector (1:1 Android Borderless)
 
     private var topNavigationBar: some View {
         HStack(spacing: 10) {
@@ -1394,21 +1405,21 @@ public struct NewSongExpressView: View {
                     dismiss()
                 }
             } label: {
-                Image(systemName: "chevron.left")
-                    .font(.system(size: 17, weight: .bold))
+                Image(systemName: "arrow.left")
+                    .font(.system(size: 18, weight: .semibold))
                     .foregroundStyle(palette.textPrimary)
-                    .frame(width: 38, height: 38)
-                    .background(palette.elevatedCardSurface.opacity(0.86), in: Circle())
+                    .frame(width: 38, height: 38, alignment: .leading)
+                    .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.88))
             .accessibilityLabel("返回")
 
             HStack(alignment: .firstTextBaseline, spacing: 6) {
                 Text("新歌速递")
-                    .font(.system(size: 18.5, weight: .heavy))
+                    .font(.system(size: 19, weight: .heavy, design: .rounded))
                     .foregroundStyle(palette.textPrimary)
                 Text("/ \(DiscoverFormatters.recentSevenDayRangeText())")
-                    .font(.system(size: 12, weight: .bold).monospacedDigit())
+                    .font(.system(size: 12, weight: .bold, design: .rounded).monospacedDigit())
                     .foregroundStyle(violetAccent)
             }
 
@@ -1424,73 +1435,46 @@ public struct NewSongExpressView: View {
                     )
                 }
             } label: {
-                ZStack {
-                    Circle()
-                        .fill(violetAccent.opacity(palette.isDark ? 0.16 : 0.11))
-                        .frame(width: 36, height: 36)
-                    if viewModel.newSongsLoading {
-                        ProgressView()
-                            .tint(violetAccent)
-                            .scaleEffect(0.75)
-                    } else {
-                        Image(systemName: "arrow.clockwise")
-                            .font(.system(size: 14.5, weight: .bold))
-                            .foregroundStyle(violetAccent)
-                            .rotationEffect(.degrees(Double(refreshSpinCount) * 360))
-                            .animation(
-                                BreezeMotion.resolved(BreezeMotion.expressiveMicro, reducedMotion: reducedMotion),
-                                value: refreshSpinCount
-                            )
-                    }
-                }
+                BreezeFluidRefreshIcon(
+                    tint: violetAccent,
+                    isRefreshing: viewModel.newSongsLoading,
+                    spinTrigger: refreshSpinCount,
+                    size: 19
+                )
+                .frame(width: 36, height: 36)
+                .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.88))
             .disabled(viewModel.newSongsLoading)
             .accessibilityLabel("刷新新歌速递")
         }
         .padding(.horizontal, adaptiveLayout.horizontalContentPadding)
         .padding(.top, 8)
-        .padding(.bottom, 6)
+        .padding(.bottom, 4)
     }
 
     private var languageTabsBar: some View {
-        HStack(spacing: 24) {
-            ForEach(NewSongLanguage.allCases, id: \.self) { lang in
-                let isSelected = viewModel.selectedNewSongLanguage == lang
-                Button {
-                    BreezeHaptics.selection()
-                    withAnimation(BreezeMotion.resolved(BreezeMotion.expressiveMicro, reducedMotion: reducedMotion)) {
-                        viewModel.selectedNewSongLanguage = lang
-                    }
-                    Task {
-                        await viewModel.selectNewSongLanguage(lang, forceRefresh: false)
-                    }
-                } label: {
-                    VStack(spacing: 6) {
-                        Text(languageDisplayTitle(lang))
-                            .font(.system(size: isSelected ? 16 : 15, weight: isSelected ? .heavy : .semibold))
-                            .foregroundStyle(isSelected ? palette.textPrimary : palette.textSecondary)
-
-                        ZStack {
-                            Capsule()
-                                .fill(Color.clear)
-                                .frame(width: 24, height: 3)
-                            if isSelected {
-                                Capsule()
-                                    .fill(violetAccent)
-                                    .frame(width: 24, height: 3)
-                                    .matchedGeometryEffect(id: "new_song_lang_indicator", in: languageIndicatorNamespace)
-                            }
-                        }
-                    }
-                    .padding(.vertical, 4)
-                }
-                .buttonStyle(.plain)
-            }
-            Spacer()
+        let tabs: [BreezeSlidingCategoryTabItem<NewSongLanguage>] = NewSongLanguage.allCases.map { lang in
+            BreezeSlidingCategoryTabItem(
+                key: lang,
+                label: languageDisplayTitle(lang),
+                accentColor: violetAccent
+            )
         }
+
+        return BreezeSlidingCategoryTabs(
+            tabs: tabs,
+            selectedKey: viewModel.selectedNewSongLanguage,
+            onSelectTab: { lang in
+                withAnimation(BreezeMotion.resolved(BreezeMotion.categoryContent, reducedMotion: reducedMotion)) {
+                    viewModel.selectedNewSongLanguage = lang
+                }
+                Task {
+                    await viewModel.selectNewSongLanguage(lang, forceRefresh: false)
+                }
+            }
+        )
         .padding(.horizontal, adaptiveLayout.horizontalContentPadding)
-        .padding(.bottom, 6)
     }
 
     private var summaryAndCurtainControlBar: some View {

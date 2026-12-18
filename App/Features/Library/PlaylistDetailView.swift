@@ -433,6 +433,7 @@ public final class PlaylistDetailViewModel {
 public struct PlaylistDetailView: View {
     @Environment(\.breezeThemePalette) private var palette
     @Environment(\.breezeAdaptiveLayout) private var adaptiveLayout
+    @Environment(\.dismiss) private var dismiss
 
     @Bindable public var viewModel: PlaylistDetailViewModel
     public let currentPlayingSong: Song?
@@ -447,12 +448,16 @@ public struct PlaylistDetailView: View {
     public let onSharePlaylist: ((Playlist) -> Void)?
 
     @State private var showSearchField = false
+    @State private var showSortPopup = false
+    @State private var showActionsPopup = false
     @State private var actionSheetSong: Song?
     @State private var addToPlaylistSongs: [Song]?
     @State private var showCreatePlaylistSheet = false
     @State private var showEditPlaylistSheet = false
     @State private var showCoverCropSheet = false
     @State private var showBatchRemoveConfirm = false
+
+    private static let topAnchorId = "playlist_detail_top_anchor"
 
     public init(
         viewModel: PlaylistDetailViewModel,
@@ -483,10 +488,13 @@ public struct PlaylistDetailView: View {
     public var body: some View {
         BreezeStageBackground {
             ZStack(alignment: .bottom) {
-                if adaptiveLayout.useTwoPaneDetailLayout {
-                    twoPaneContent
-                } else {
-                    singlePaneContent
+                VStack(spacing: 0) {
+                    playlistBorderlessTopBar
+                    if adaptiveLayout.useTwoPaneDetailLayout {
+                        twoPaneContent
+                    } else {
+                        singlePaneContent
+                    }
                 }
 
                 if viewModel.isSelectionMode && !viewModel.isReordering {
@@ -497,9 +505,63 @@ public struct PlaylistDetailView: View {
                 }
             }
         }
-        .navigationTitle(viewModel.isReordering ? "调整歌曲顺序" : (viewModel.isSelectionMode ? "已选 \(viewModel.selectedKeys.count) 首" : viewModel.playlist.title))
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar { toolbarContent }
+        .toolbar(.hidden, for: .navigationBar)
+        .breezeAnchoredPopupOverlay(
+            isPresented: $showSortPopup,
+            width: 186,
+            anchor: .topTrailing,
+            edgeInsets: EdgeInsets(top: 168, leading: 16, bottom: 16, trailing: 16)
+        ) { dismissPopup in
+            VStack(spacing: 2) {
+                ForEach(PlaylistSortMode.allCases, id: \.self) { mode in
+                    BreezePopupMenuItemRow(
+                        title: mode.label,
+                        dotColor: palette.brandPrimary,
+                        accentColor: palette.brandPrimary,
+                        isSelected: viewModel.sortMode == mode
+                    ) {
+                        BreezeHaptics.selection()
+                        viewModel.sortMode = mode
+                        dismissPopup()
+                    }
+                }
+            }
+        }
+        .breezeAnchoredPopupOverlay(
+            isPresented: $showActionsPopup,
+            width: 214,
+            anchor: .topTrailing,
+            edgeInsets: EdgeInsets(top: 54, leading: 16, bottom: 16, trailing: 16)
+        ) { dismissPopup in
+            VStack(spacing: 2) {
+                if viewModel.canEditMetadataAndCover {
+                    BreezePopupMenuItemRow(title: "编辑歌单名称与简介", systemImage: "pencil") {
+                        dismissPopup()
+                        showEditPlaylistSheet = true
+                    }
+                    BreezePopupMenuItemRow(title: "自定义 1:1 歌单封面", systemImage: "photo.badge.plus") {
+                        dismissPopup()
+                        showCoverCropSheet = true
+                    }
+                    if viewModel.hasCustomCoverApplied {
+                        BreezePopupMenuItemRow(title: "一键恢复默认封面", systemImage: "arrow.uturn.backward") {
+                            dismissPopup()
+                            Task { await viewModel.restoreDefaultCover() }
+                        }
+                    }
+                }
+                if isMusicDownloadEnabled && !viewModel.displayedSongs.isEmpty {
+                    BreezePopupMenuItemRow(title: "批量下载全部在线曲目", systemImage: "arrow.down.circle") {
+                        dismissPopup()
+                        Task { await viewModel.enqueueDownload(songs: viewModel.displayedSongs) }
+                    }
+                }
+                BreezePopupMenuItemRow(title: "刷新歌单", systemImage: "arrow.clockwise") {
+                    dismissPopup()
+                    Task { await viewModel.loadPlaylist() }
+                }
+            }
+        }
         .task(id: viewModel.playlist.id) {
             await viewModel.loadPlaylist()
         }
@@ -635,25 +697,45 @@ public struct PlaylistDetailView: View {
             if viewModel.isReordering {
                 reorderListView
             } else {
-                ScrollView {
-                    LazyVStack(spacing: 10) {
-                        playlistHeroCard(isCompact: true)
-                            .padding(.bottom, 4)
+                ScrollViewReader { proxy in
+                    ZStack(alignment: .bottomTrailing) {
+                        ScrollView {
+                            LazyVStack(spacing: 10) {
+                                Color.clear
+                                    .frame(height: 1)
+                                    .id(Self.topAnchorId)
 
-                        if showSearchField {
-                            inPageSearchBar
+                                playlistHeroCard(isCompact: true)
+                                    .padding(.bottom, 4)
+
+                                if showSearchField {
+                                    inPageSearchBar
+                                }
+
+                                trackListHeaderStrip
+
+                                trackRowsBody
+                            }
+                            .padding(.horizontal, adaptiveLayout.horizontalContentPadding)
+                            .padding(.top, 4)
+                            .padding(.bottom, viewModel.isSelectionMode ? 140 : 120)
+                        }
+                        .refreshable {
+                            await viewModel.loadPlaylist()
                         }
 
-                        trackListHeaderStrip
-
-                        trackRowsBody
+                        BreezeFloatingScrollToTopButton(
+                            isVisible: viewModel.displayedSongs.count > 10,
+                            accentColor: palette.brandPrimary
+                        ) {
+                            BreezeHaptics.selection()
+                            withAnimation(BreezeMotion.categoryContent) {
+                                proxy.scrollTo(Self.topAnchorId, anchor: .top)
+                            }
+                        }
+                        .padding(.trailing, 18)
+                        .padding(.bottom, viewModel.isSelectionMode ? 104 : 98)
                     }
-                    .padding(.horizontal, adaptiveLayout.horizontalContentPadding)
-                    .padding(.top, 8)
-                    .padding(.bottom, viewModel.isSelectionMode ? 140 : 120)
-                }
-                .refreshable {
-                    await viewModel.loadPlaylist()
                 }
             }
         }
@@ -664,15 +746,34 @@ public struct PlaylistDetailView: View {
         if viewModel.isReordering {
             reorderListView
         } else {
-            ScrollView {
-                LazyVStack(spacing: 8) {
-                    trackListHeaderStrip
-                    trackRowsBody
+            ScrollViewReader { proxy in
+                ZStack(alignment: .bottomTrailing) {
+                    ScrollView {
+                        LazyVStack(spacing: 8) {
+                            Color.clear
+                                .frame(height: 1)
+                                .id(Self.topAnchorId)
+                            trackListHeaderStrip
+                            trackRowsBody
+                        }
+                        .padding(.bottom, viewModel.isSelectionMode ? 140 : 110)
+                    }
+                    .refreshable {
+                        await viewModel.loadPlaylist()
+                    }
+
+                    BreezeFloatingScrollToTopButton(
+                        isVisible: viewModel.displayedSongs.count > 10,
+                        accentColor: palette.brandPrimary
+                    ) {
+                        BreezeHaptics.selection()
+                        withAnimation(BreezeMotion.categoryContent) {
+                            proxy.scrollTo(Self.topAnchorId, anchor: .top)
+                        }
+                    }
+                    .padding(.trailing, 14)
+                    .padding(.bottom, viewModel.isSelectionMode ? 96 : 92)
                 }
-                .padding(.bottom, viewModel.isSelectionMode ? 140 : 110)
-            }
-            .refreshable {
-                await viewModel.loadPlaylist()
             }
         }
     }
@@ -850,18 +951,9 @@ public struct PlaylistDetailView: View {
 
             Spacer()
 
-            Menu {
-                ForEach(PlaylistSortMode.allCases, id: \.self) { mode in
-                    Button {
-                        BreezeHaptics.selection()
-                        viewModel.sortMode = mode
-                    } label: {
-                        HStack {
-                            Text(mode.label)
-                            if viewModel.sortMode == mode { Image(systemName: "checkmark") }
-                        }
-                    }
-                }
+            Button {
+                BreezeHaptics.selection()
+                showSortPopup.toggle()
             } label: {
                 Label("排序", systemImage: "arrow.up.arrow.down")
                     .breezeFont(.labelMedium)
@@ -870,6 +962,7 @@ public struct PlaylistDetailView: View {
                     .padding(.vertical, 6)
                     .background(palette.elevatedCardSurface, in: Capsule())
             }
+            .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.93))
 
             if viewModel.isEditablePlaylist && viewModel.mergedSongs.count >= 2 && !viewModel.isSelectionMode {
                 Button {
@@ -1057,62 +1150,93 @@ public struct PlaylistDetailView: View {
         .disabled(!enabled)
     }
 
-    // MARK: - Toolbar
+    // MARK: - Borderless Top Bar (1:1 Android Open Header)
 
-    @ToolbarContentBuilder
-    private var toolbarContent: some ToolbarContent {
-        if viewModel.isReordering {
-            ToolbarItem(placement: .cancellationAction) {
-                Button("取消") { viewModel.cancelReorderMode() }
-                    .disabled(viewModel.isSavingOrder)
-            }
-            ToolbarItem(placement: .confirmationAction) {
-                if viewModel.isSavingOrder {
-                    ProgressView()
-                } else {
-                    Button("保存") {
-                        Task { await viewModel.commitReorderChanges() }
-                    }
-                    .fontWeight(.bold)
-                }
-            }
-        } else {
-            ToolbarItemGroup(placement: .topBarTrailing) {
+    private var playlistBorderlessTopBar: some View {
+        HStack(spacing: 10) {
+            if viewModel.isReordering {
                 Button {
+                    BreezeHaptics.lightImpact()
+                    viewModel.cancelReorderMode()
+                } label: {
+                    Text("取消")
+                        .font(.system(size: 14.5, weight: .semibold, design: .rounded))
+                        .foregroundStyle(palette.textSecondary)
+                }
+                .buttonStyle(.plain)
+                .disabled(viewModel.isSavingOrder)
+            } else {
+                Button {
+                    BreezeHaptics.lightImpact()
+                    dismiss()
+                } label: {
+                    Image(systemName: "arrow.left")
+                        .font(.system(size: 18, weight: .semibold))
+                        .foregroundStyle(palette.textPrimary)
+                        .frame(width: 38, height: 38, alignment: .leading)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.88))
+                .accessibilityLabel("返回")
+            }
+
+            Text(viewModel.isReordering ? "调整歌曲顺序" : (viewModel.isSelectionMode ? "已选 \(viewModel.selectedKeys.count) 首" : viewModel.playlist.title))
+                .font(.system(size: 18.5, weight: .heavy, design: .rounded))
+                .foregroundStyle(palette.textPrimary)
+                .lineLimit(1)
+
+            Spacer(minLength: 6)
+
+            if viewModel.isReordering {
+                if viewModel.isSavingOrder {
+                    ProgressView().controlSize(.small)
+                } else {
+                    Button {
+                        BreezeHaptics.mediumImpact()
+                        Task { await viewModel.commitReorderChanges() }
+                    } label: {
+                        Text("保存")
+                            .font(.system(size: 14, weight: .bold, design: .rounded))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 6)
+                            .background(palette.brandPrimary, in: Capsule())
+                    }
+                    .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.93))
+                }
+            } else {
+                Button {
+                    BreezeHaptics.lightImpact()
                     withAnimation(BreezeMotion.categoryContent) {
                         showSearchField.toggle()
                         if !showSearchField { viewModel.searchQuery = "" }
                     }
                 } label: {
-                    Image(systemName: showSearchField ? "xmark.circle" : "magnifyingglass")
+                    Image(systemName: showSearchField ? "xmark" : "magnifyingglass")
+                        .font(.system(size: 16.5, weight: .semibold))
+                        .foregroundStyle(palette.textPrimary)
+                        .frame(width: 36, height: 36)
+                        .contentShape(Rectangle())
                 }
+                .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.90))
+                .accessibilityLabel("歌单内搜索")
 
-                Menu {
-                    if viewModel.canEditMetadataAndCover {
-                        Button("编辑歌单名称与简介", systemImage: "pencil") {
-                            showEditPlaylistSheet = true
-                        }
-                        Button("自定义 1:1 歌单封面", systemImage: "photo.badge.plus") {
-                            showCoverCropSheet = true
-                        }
-                        if viewModel.hasCustomCoverApplied {
-                            Button("一键恢复默认封面", systemImage: "arrow.uturn.backward") {
-                                Task { await viewModel.restoreDefaultCover() }
-                            }
-                        }
-                    }
-                    if isMusicDownloadEnabled && !viewModel.displayedSongs.isEmpty {
-                        Button("批量下载全部在线曲目", systemImage: "arrow.down.circle") {
-                            Task { await viewModel.enqueueDownload(songs: viewModel.displayedSongs) }
-                        }
-                    }
-                    Button("刷新歌单", systemImage: "arrow.clockwise") {
-                        Task { await viewModel.loadPlaylist() }
-                    }
+                Button {
+                    BreezeHaptics.lightImpact()
+                    showActionsPopup.toggle()
                 } label: {
-                    Image(systemName: "ellipsis.circle")
+                    Image(systemName: "ellipsis")
+                        .font(.system(size: 17, weight: .semibold))
+                        .foregroundStyle(palette.textPrimary)
+                        .frame(width: 36, height: 36)
+                        .contentShape(Rectangle())
                 }
+                .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.90))
+                .accessibilityLabel("歌单更多操作")
             }
         }
+        .padding(.horizontal, adaptiveLayout.horizontalContentPadding)
+        .padding(.top, 8)
+        .padding(.bottom, 6)
     }
 }

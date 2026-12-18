@@ -137,11 +137,11 @@ final class BreezeMusicIntegrationTests: XCTestCase {
             XCTAssertTrue(route.isValidDestination, "Expected route \(route.analyticsName) to be valid")
         }
 
-        // Custom-header pages hide system nav bar; standard push pages preserve it
+        // All 16 Android-parity borderless routes draw custom headers and hide the system nav bar
         XCTAssertTrue(BreezeRoute.search.hidesSystemNavigationBar)
         XCTAssertTrue(BreezeRoute.dailyRecommend.hidesSystemNavigationBar)
-        XCTAssertFalse(BreezeRoute.settings(initialCategory: nil).hidesSystemNavigationBar)
-        XCTAssertFalse(BreezeRoute.playlistDetail(validPlaylist).hidesSystemNavigationBar)
+        XCTAssertTrue(BreezeRoute.settings(initialCategory: nil).hidesSystemNavigationBar)
+        XCTAssertTrue(BreezeRoute.playlistDetail(validPlaylist).hidesSystemNavigationBar)
 
         // Malformed destinations must be blocked before pushing onto NavigationStack
         let emptyPlaylist = Playlist(id: "", title: "无效歌单")

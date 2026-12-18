@@ -134,9 +134,9 @@ public final class SearchViewModel {
 
     // MARK: - Computed Helpers
 
-    /// 搜索页展示的全部分栏（综合 + 单曲 / 歌单 / 专辑 / 歌手 / 歌词）。
+    /// 搜索页主分栏（1:1 对齐安卓 5 大开放式下划线 Tab：综合 / 单曲 / 歌手 / 专辑 / 歌单）。
     public static let orderedTabs: [SearchTab] = [
-        .complex, .song, .playlist, .album, .artist, .lyric
+        .complex, .song, .artist, .album, .playlist
     ]
 
     public var activeSearchKeyword: String {

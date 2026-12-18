@@ -152,6 +152,7 @@ public final class ListenRankViewModel {
 public struct ListenRankView: View {
     @Environment(\.breezeThemePalette) private var palette
     @Environment(\.breezeAdaptiveLayout) private var adaptiveLayout
+    @Environment(\.dismiss) private var dismiss
 
     @Bindable public var viewModel: ListenRankViewModel
     public let currentPlayingSong: Song?
@@ -182,106 +183,159 @@ public struct ListenRankView: View {
     }
 
     public var body: some View {
+        let sourceTabs: [BreezeSlidingCategoryTabItem<ListenRankSourceTab>] = ListenRankSourceTab.allCases.map { tab in
+            BreezeSlidingCategoryTabItem(key: tab, label: tab.label, accentColor: palette.vipGold)
+        }
+
         BreezeStageBackground {
-            ScrollView {
-                LazyVStack(spacing: 14) {
-                    // Source Switch: Breeze Local Rank vs Cloud Listen Rank
-                    Picker("排行数据源", selection: $viewModel.sourceTab) {
-                        ForEach(ListenRankSourceTab.allCases) { tab in
-                            Text(tab.label).tag(tab)
-                        }
+            VStack(spacing: 0) {
+                HStack(spacing: 10) {
+                    Button {
+                        BreezeHaptics.lightImpact()
+                        dismiss()
+                    } label: {
+                        Image(systemName: "arrow.left")
+                            .font(.system(size: 18, weight: .semibold))
+                            .foregroundStyle(palette.textPrimary)
+                            .frame(width: 38, height: 38, alignment: .leading)
+                            .contentShape(Rectangle())
                     }
-                    .pickerStyle(.segmented)
+                    .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.88))
+                    .accessibilityLabel("返回")
 
-                    // Period scope + Dimension selector
-                    HStack(spacing: 8) {
-                        let availableScopes: [ListenRankPeriodScope] = viewModel.sourceTab == .local
-                            ? [.week, .month, .all]
-                            : [.week, .all]
-                        ForEach(availableScopes) { sc in
-                            let selected = (viewModel.sourceTab == .cloud && viewModel.scope == .month)
-                                ? (sc == .all)
-                                : (viewModel.scope == sc)
-                            Button {
-                                BreezeHaptics.selection()
-                                viewModel.scope = sc
-                                if viewModel.sourceTab == .cloud {
-                                    Task { await viewModel.refreshCloudIfNeeded(force: false) }
-                                }
-                            } label: {
-                                Text(sc.label)
-                                    .breezeFont(.labelMedium)
-                                    .foregroundStyle(selected ? .white : palette.textSecondary)
-                                    .padding(.horizontal, 12)
-                                    .padding(.vertical, 6)
-                                    .background(selected ? palette.vipGold : palette.elevatedCardSurface, in: Capsule())
-                            }
-                            .buttonStyle(.plain)
-                        }
+                    Text("听歌排行")
+                        .font(.system(size: 19, weight: .heavy, design: .rounded))
+                        .foregroundStyle(palette.textPrimary)
 
-                        Spacer()
+                    Spacer()
 
-                        Picker("维度", selection: $viewModel.dimension) {
-                            ForEach(ListenRankDimension.allCases) { dim in
-                                Text(dim.label).tag(dim)
-                            }
-                        }
-                        .pickerStyle(.menu)
+                    Button {
+                        BreezeHaptics.selection()
+                        viewModel.isAscending.toggle()
+                    } label: {
+                        Image(systemName: viewModel.isAscending ? "arrow.up" : "arrow.down")
+                            .font(.system(size: 16, weight: .semibold))
+                            .foregroundStyle(palette.textPrimary)
+                            .frame(width: 36, height: 36)
+                            .contentShape(Rectangle())
                     }
+                    .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.90))
+                    .accessibilityLabel(viewModel.isAscending ? "切换为降序" : "切换为升序")
 
-                    summaryHeroCard
-
-                    if viewModel.sourceTab == .cloud && !viewModel.isLoggedIn {
-                        cloudLoginPromptCard
-                    } else if viewModel.sourceTab == .cloud && viewModel.isLoadingCloud && viewModel.displayedSongs.isEmpty {
-                        ProgressView("正在同步云端听歌排行…")
-                            .padding(.vertical, 44)
-                    } else if viewModel.sourceTab == .cloud, let err = viewModel.cloudError, viewModel.displayedSongs.isEmpty {
-                        VStack(spacing: 10) {
-                            Text(err).breezeFont(.bodyMedium).foregroundStyle(palette.textSecondary)
-                            Button("重试") { Task { await viewModel.refreshCloudIfNeeded(force: true) } }
-                                .buttonStyle(.borderedProminent)
+                    if viewModel.sourceTab == .local {
+                        Button {
+                            BreezeHaptics.warning()
+                            showClearLocalConfirm = true
+                        } label: {
+                            Image(systemName: "trash")
+                                .font(.system(size: 15.5, weight: .semibold))
+                                .foregroundStyle(palette.coralAccent)
+                                .frame(width: 36, height: 36)
+                                .contentShape(Rectangle())
                         }
-                        .padding(.vertical, 40)
-                    } else if viewModel.dimension == .songs {
-                        songRankList
-                    } else {
-                        artistRankList
+                        .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.90))
+                        .accessibilityLabel("清空本机听歌统计")
                     }
                 }
                 .padding(.horizontal, adaptiveLayout.horizontalContentPadding)
                 .padding(.top, 8)
-                .padding(.bottom, 120)
-            }
-            .refreshable {
-                if viewModel.sourceTab == .cloud {
-                    await viewModel.refreshCloudIfNeeded(force: true)
-                }
-            }
-        }
-        .navigationTitle("听歌排行")
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            ToolbarItemGroup(placement: .topBarTrailing) {
-                Button {
-                    BreezeHaptics.selection()
-                    viewModel.isAscending.toggle()
-                } label: {
-                    Image(systemName: viewModel.isAscending ? "arrow.up" : "arrow.down")
-                }
-                .accessibilityLabel(viewModel.isAscending ? "切换为降序" : "切换为升序")
+                .padding(.bottom, 4)
 
-                if viewModel.sourceTab == .local {
-                    Menu {
-                        Button("清空本机听歌统计", systemImage: "trash", role: .destructive) {
-                            showClearLocalConfirm = true
+                BreezeSlidingCategoryTabs(
+                    tabs: sourceTabs,
+                    selectedKey: viewModel.sourceTab,
+                    onSelectTab: { tab in
+                        withAnimation(BreezeMotion.categoryContent) {
+                            viewModel.sourceTab = tab
                         }
-                    } label: {
-                        Image(systemName: "ellipsis.circle")
+                    }
+                )
+                .padding(.horizontal, adaptiveLayout.horizontalContentPadding)
+
+                ScrollView {
+                    LazyVStack(spacing: 14) {
+                        // Period scope + Dimension borderless pills
+                        HStack(spacing: 8) {
+                            let availableScopes: [ListenRankPeriodScope] = viewModel.sourceTab == .local
+                                ? [.week, .month, .all]
+                                : [.week, .all]
+                            ForEach(availableScopes) { sc in
+                                let selected = (viewModel.sourceTab == .cloud && viewModel.scope == .month)
+                                    ? (sc == .all)
+                                    : (viewModel.scope == sc)
+                                BreezeBorderlessChoicePill(
+                                    label: sc.label,
+                                    isSelected: selected,
+                                    accentColor: palette.vipGold
+                                ) {
+                                    viewModel.scope = sc
+                                    if viewModel.sourceTab == .cloud {
+                                        Task { await viewModel.refreshCloudIfNeeded(force: false) }
+                                    }
+                                }
+                            }
+
+                            Spacer()
+
+                            HStack(spacing: 6) {
+                                ForEach(ListenRankDimension.allCases) { dim in
+                                    BreezeBorderlessChoicePill(
+                                        label: dim.label,
+                                        isSelected: viewModel.dimension == dim,
+                                        accentColor: palette.brandPrimary
+                                    ) {
+                                        viewModel.dimension = dim
+                                    }
+                                }
+                            }
+                        }
+
+                        summaryHeroCard
+
+                        if viewModel.sourceTab == .cloud && !viewModel.isLoggedIn {
+                            cloudLoginPromptCard
+                        } else if viewModel.sourceTab == .cloud && viewModel.isLoadingCloud && viewModel.displayedSongs.isEmpty {
+                            ProgressView("正在同步云端听歌排行…")
+                                .padding(.vertical, 44)
+                        } else if viewModel.sourceTab == .cloud, let err = viewModel.cloudError, viewModel.displayedSongs.isEmpty {
+                            VStack(spacing: 10) {
+                                Text(err).breezeFont(.bodyMedium).foregroundStyle(palette.textSecondary)
+                                Button("重试") { Task { await viewModel.refreshCloudIfNeeded(force: true) } }
+                                    .buttonStyle(.borderedProminent)
+                            }
+                            .padding(.vertical, 40)
+                        } else if viewModel.dimension == .songs {
+                            songRankList
+                        } else {
+                            artistRankList
+                        }
+                    }
+                    .padding(.horizontal, adaptiveLayout.horizontalContentPadding)
+                    .padding(.top, 8)
+                    .padding(.bottom, 120)
+                }
+                .refreshable {
+                    if viewModel.sourceTab == .cloud {
+                        await viewModel.refreshCloudIfNeeded(force: true)
                     }
                 }
+                .simultaneousGesture(
+                    DragGesture(minimumDistance: 36)
+                        .onEnded { value in
+                            let dx = value.translation.width
+                            let dy = value.translation.height
+                            guard abs(dx) > 54, abs(dx) > abs(dy) * 1.45 else { return }
+                            let next: ListenRankSourceTab = dx < 0 ? .cloud : .local
+                            guard next != viewModel.sourceTab else { return }
+                            BreezeHaptics.selection()
+                            withAnimation(BreezeMotion.categoryContent) {
+                                viewModel.sourceTab = next
+                            }
+                        }
+                )
             }
         }
+        .toolbar(.hidden, for: .navigationBar)
         .onChange(of: viewModel.sourceTab) { _, next in
             if next == .cloud {
                 if viewModel.scope == .month { viewModel.scope = .all }
@@ -624,6 +678,7 @@ public final class UserAssetsHubViewModel {
 public struct UserAssetsHubView: View {
     @Environment(\.breezeThemePalette) private var palette
     @Environment(\.breezeAdaptiveLayout) private var adaptiveLayout
+    @Environment(\.dismiss) private var dismiss
 
     @Bindable public var viewModel: UserAssetsHubViewModel
     public let currentPlayingSong: Song?
@@ -655,44 +710,94 @@ public struct UserAssetsHubView: View {
     }
 
     public var body: some View {
-        BreezeStageBackground {
-            ScrollView {
-                LazyVStack(spacing: 14) {
-                    Picker("资产分区", selection: $viewModel.selectedTab) {
-                        ForEach(UserAssetsHubTab.allCases) { tab in
-                            Text(tab.label).tag(tab)
-                        }
-                    }
-                    .pickerStyle(.segmented)
+        let assetTabs: [BreezeSlidingCategoryTabItem<UserAssetsHubTab>] = UserAssetsHubTab.allCases.map { tab in
+            BreezeSlidingCategoryTabItem(key: tab, label: tab.label, accentColor: palette.brandPrimary)
+        }
 
-                    if viewModel.isLoading && isCurrentTabEmpty {
-                        ProgressView("正在同步云端个人资产…")
-                            .padding(.vertical, 48)
-                    } else if !viewModel.isLoggedIn && viewModel.selectedTab != .recentPlays {
-                        loginRequiredCard
-                    } else {
-                        switch viewModel.selectedTab {
-                        case .recentPlays:
-                            recentPlaysSection
-                        case .purchased:
-                            purchasedAssetsSection
-                        case .followedArtists:
-                            followedArtistsSection
-                        case .blacklist:
-                            cloudBlacklistSection
-                        }
+        BreezeStageBackground {
+            VStack(spacing: 0) {
+                HStack(spacing: 10) {
+                    Button {
+                        BreezeHaptics.lightImpact()
+                        dismiss()
+                    } label: {
+                        Image(systemName: "arrow.left")
+                            .font(.system(size: 18, weight: .semibold))
+                            .foregroundStyle(palette.textPrimary)
+                            .frame(width: 38, height: 38, alignment: .leading)
+                            .contentShape(Rectangle())
                     }
+                    .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.88))
+                    .accessibilityLabel("返回")
+
+                    Text(viewModel.selectedTab.label)
+                        .font(.system(size: 19, weight: .heavy, design: .rounded))
+                        .foregroundStyle(palette.textPrimary)
+
+                    Spacer()
                 }
                 .padding(.horizontal, adaptiveLayout.horizontalContentPadding)
                 .padding(.top, 8)
-                .padding(.bottom, 120)
-            }
-            .refreshable {
-                await viewModel.loadAll()
+                .padding(.bottom, 4)
+
+                BreezeSlidingCategoryTabs(
+                    tabs: assetTabs,
+                    selectedKey: viewModel.selectedTab,
+                    scrollable: true,
+                    onSelectTab: { tab in
+                        withAnimation(BreezeMotion.categoryContent) {
+                            viewModel.selectedTab = tab
+                        }
+                    }
+                )
+                .padding(.horizontal, adaptiveLayout.horizontalContentPadding)
+
+                ScrollView {
+                    LazyVStack(spacing: 14) {
+                        if viewModel.isLoading && isCurrentTabEmpty {
+                            ProgressView("正在同步云端个人资产…")
+                                .padding(.vertical, 48)
+                        } else if !viewModel.isLoggedIn && viewModel.selectedTab != .recentPlays {
+                            loginRequiredCard
+                        } else {
+                            switch viewModel.selectedTab {
+                            case .recentPlays:
+                                recentPlaysSection
+                            case .purchased:
+                                purchasedAssetsSection
+                            case .followedArtists:
+                                followedArtistsSection
+                            case .blacklist:
+                                cloudBlacklistSection
+                            }
+                        }
+                    }
+                    .padding(.horizontal, adaptiveLayout.horizontalContentPadding)
+                    .padding(.top, 8)
+                    .padding(.bottom, 120)
+                }
+                .refreshable {
+                    await viewModel.loadAll()
+                }
+                .simultaneousGesture(
+                    DragGesture(minimumDistance: 36)
+                        .onEnded { value in
+                            let dx = value.translation.width
+                            let dy = value.translation.height
+                            guard abs(dx) > 54, abs(dx) > abs(dy) * 1.45 else { return }
+                            let tabs = UserAssetsHubTab.allCases
+                            guard let idx = tabs.firstIndex(of: viewModel.selectedTab) else { return }
+                            let nextIdx = dx < 0 ? min(idx + 1, tabs.count - 1) : max(idx - 1, 0)
+                            guard nextIdx != idx else { return }
+                            BreezeHaptics.selection()
+                            withAnimation(BreezeMotion.categoryContent) {
+                                viewModel.selectedTab = tabs[nextIdx]
+                            }
+                        }
+                )
             }
         }
-        .navigationTitle(viewModel.selectedTab.label)
-        .navigationBarTitleDisplayMode(.inline)
+        .toolbar(.hidden, for: .navigationBar)
         .task {
             await viewModel.loadAll()
         }

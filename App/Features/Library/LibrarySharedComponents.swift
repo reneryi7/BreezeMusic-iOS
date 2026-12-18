@@ -1647,55 +1647,32 @@ public struct CreateOrEditPlaylistSheet: View {
     private var isEditing: Bool { editingPlaylist != nil }
 
     public var body: some View {
-        NavigationStack {
-            Form {
-                if !isEditing {
-                    Section("歌单存储方式") {
-                        Picker("类型", selection: $scope) {
-                            if canCreateCloudPlaylist {
-                                Text(PlaylistCreationScope.cloud.title).tag(PlaylistCreationScope.cloud)
-                            }
-                            Text(PlaylistCreationScope.pureLocal.title).tag(PlaylistCreationScope.pureLocal)
-                        }
-                        .pickerStyle(.segmented)
-
-                        Text(scope.subtitle)
-                            .breezeFont(.bodySmall)
+        BreezeStageBackground {
+            VStack(spacing: 0) {
+                HStack {
+                    Button {
+                        BreezeHaptics.lightImpact()
+                        dismiss()
+                    } label: {
+                        Text("取消")
+                            .font(.system(size: 14.5, weight: .semibold, design: .rounded))
                             .foregroundStyle(palette.textSecondary)
                     }
-                    .listRowBackground(palette.cardSurface)
-                }
+                    .buttonStyle(.plain)
+                    .disabled(isSubmitting)
 
-                Section("基本信息") {
-                    TextField("例如：深夜心流、无损收藏", text: $name)
-                        .disabled(isSubmitting)
-                        .onChange(of: name) { _, newValue in
-                            if newValue.count > 40 { name = String(newValue.prefix(40)) }
-                        }
+                    Spacer()
 
-                    TextField("歌单简介（可选）", text: $intro, axis: .vertical)
-                        .lineLimit(3 ... 5)
-                        .disabled(isSubmitting)
-                        .onChange(of: intro) { _, newValue in
-                            if newValue.count > 200 { intro = String(newValue.prefix(200)) }
-                        }
-                }
-                .listRowBackground(palette.cardSurface)
-            }
-            .scrollContentBackground(.hidden)
-            .background(palette.sheetSurface.ignoresSafeArea())
-            .navigationTitle(isEditing ? "编辑歌单信息" : "新建歌单")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("取消") { dismiss() }
-                        .disabled(isSubmitting)
-                }
-                ToolbarItem(placement: .confirmationAction) {
+                    Text(isEditing ? "编辑歌单信息" : "新建歌单")
+                        .font(.system(size: 17, weight: .heavy, design: .rounded))
+                        .foregroundStyle(palette.textPrimary)
+
+                    Spacer()
+
                     if isSubmitting {
-                        ProgressView()
+                        ProgressView().controlSize(.small)
                     } else {
-                        Button(isEditing ? "保存" : "创建") {
+                        Button {
                             let cleanTitle = name.trimmingCharacters(in: .whitespacesAndNewlines)
                             guard !cleanTitle.isEmpty else { return }
                             isSubmitting = true
@@ -1707,9 +1684,80 @@ public struct CreateOrEditPlaylistSheet: View {
                                     dismiss()
                                 }
                             }
+                        } label: {
+                            Text(isEditing ? "保存" : "创建")
+                                .font(.system(size: 14.5, weight: .bold, design: .rounded))
+                                .foregroundStyle(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? palette.textTertiary : palette.brandPrimary)
                         }
+                        .buttonStyle(.plain)
                         .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     }
+                }
+                .padding(.horizontal, 18)
+                .padding(.top, 16)
+                .padding(.bottom, 12)
+
+                ScrollView(.vertical, showsIndicators: false) {
+                    VStack(alignment: .leading, spacing: 14) {
+                        if !isEditing {
+                            BreezeSettingsSectionCard(
+                                title: "歌单存储方式",
+                                symbolName: "externaldrive.badge.icloud",
+                                accentColor: palette.brandPrimary,
+                                footerNote: scope.subtitle
+                            ) {
+                                HStack(spacing: 8) {
+                                    if canCreateCloudPlaylist {
+                                        BreezeBorderlessChoicePill(
+                                            label: PlaylistCreationScope.cloud.title,
+                                            isSelected: scope == .cloud,
+                                            accentColor: palette.brandPrimary
+                                        ) {
+                                            scope = .cloud
+                                        }
+                                    }
+                                    BreezeBorderlessChoicePill(
+                                        label: PlaylistCreationScope.pureLocal.title,
+                                        isSelected: scope == .pureLocal,
+                                        accentColor: palette.cyanAccent
+                                    ) {
+                                        scope = .pureLocal
+                                    }
+                                }
+                            }
+                        }
+
+                        BreezeSettingsSectionCard(
+                            title: "基本信息",
+                            symbolName: "music.note.list",
+                            accentColor: palette.cyanAccent
+                        ) {
+                            TextField("例如：深夜心流、无损收藏", text: $name)
+                                .font(.system(size: 15))
+                                .foregroundStyle(palette.textPrimary)
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 10)
+                                .background(palette.surfaceVariant, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                .disabled(isSubmitting)
+                                .onChange(of: name) { _, newValue in
+                                    if newValue.count > 40 { name = String(newValue.prefix(40)) }
+                                }
+
+                            TextField("歌单简介（可选）", text: $intro, axis: .vertical)
+                                .font(.system(size: 14))
+                                .foregroundStyle(palette.textPrimary)
+                                .lineLimit(3 ... 5)
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 10)
+                                .background(palette.surfaceVariant, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                .disabled(isSubmitting)
+                                .onChange(of: intro) { _, newValue in
+                                    if newValue.count > 200 { intro = String(newValue.prefix(200)) }
+                                }
+                        }
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, 24)
                 }
             }
         }

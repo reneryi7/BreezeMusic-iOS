@@ -20,8 +20,7 @@ public struct RadioSquareView: View {
 
     @State private var hasAppliedInitialChannel: Bool = false
     @State private var showAllStationsInAllTab: Bool = false
-    @State private var isPlazaExpanded: Bool = true
-    @State private var searchText: String = ""
+    @State private var isPlazaExpanded: Bool = false
 
     private static let topAnchorId = "radio_square_top_anchor"
 
@@ -52,20 +51,12 @@ public struct RadioSquareView: View {
     }
 
     private var filteredStationsForDisplay: [FmChannel] {
-        let base = viewModel.filteredRadioStations
-        let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard !q.isEmpty else { return base }
-        return base.filter {
-            $0.name.lowercased().contains(q)
-                || $0.desc.lowercased().contains(q)
-                || $0.category.lowercased().contains(q)
-        }
+        viewModel.filteredRadioStations
     }
 
     private var visiblePlazaStations: [FmChannel] {
         let all = filteredStationsForDisplay
         if viewModel.selectedRadioCategory == "全部"
-            && searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             && !showAllStationsInAllTab
             && all.count > 16 {
             return Array(all.prefix(16))
@@ -142,7 +133,7 @@ public struct RadioSquareView: View {
         }
     }
 
-    // MARK: - Top Header
+    // MARK: - Top Header (1:1 Android Minimal Borderless Without Subtitle)
 
     private var topHeaderBar: some View {
         HStack(spacing: 10) {
@@ -154,23 +145,18 @@ public struct RadioSquareView: View {
                     dismiss()
                 }
             } label: {
-                Image(systemName: "chevron.left")
-                    .font(.system(size: 17, weight: .bold))
+                Image(systemName: "arrow.left")
+                    .font(.system(size: 18, weight: .semibold))
                     .foregroundStyle(palette.textPrimary)
-                    .frame(width: 38, height: 38)
-                    .background(palette.elevatedCardSurface.opacity(0.86), in: Circle())
+                    .frame(width: 38, height: 38, alignment: .leading)
+                    .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.88))
             .accessibilityLabel("返回")
 
-            VStack(alignment: .leading, spacing: 1) {
-                Text("随心听电台")
-                    .font(.system(size: 18.5, weight: .heavy))
-                    .foregroundStyle(palette.textPrimary)
-                Text("8 大分类 · \(viewModel.fmChannels.count) 席精选官方电台")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(currentCategoryAccent)
-            }
+            Text("随心听电台")
+                .font(.system(size: 19, weight: .heavy, design: .rounded))
+                .foregroundStyle(palette.textPrimary)
 
             Spacer()
 
@@ -191,7 +177,7 @@ public struct RadioSquareView: View {
                 .padding(.vertical, 7)
                 .background(currentCategoryAccent.opacity(palette.isDark ? 0.16 : 0.11), in: Capsule())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.93))
         }
         .padding(.horizontal, adaptiveLayout.horizontalContentPadding)
         .padding(.top, 8)
@@ -378,8 +364,8 @@ public struct RadioSquareView: View {
                 .shadow(color: accent.opacity(0.24), radius: 10, x: 0, y: 4)
 
             Circle()
-                .strokeBorder(Color.white.opacity(0.08), lineWidth: 1)
-                .frame(width: 78, height: 78)
+                .fill(Color.white.opacity(0.05))
+                .frame(width: 76, height: 76)
 
             DiscoverArtworkView(
                 urlString: coverUrl,
@@ -432,71 +418,28 @@ public struct RadioSquareView: View {
             .padding(.horizontal, adaptiveLayout.horizontalContentPadding)
 
             if isPlazaExpanded {
-                // Lightweight in-plaza filter bar
-                HStack(spacing: 8) {
-                    Image(systemName: "magnifyingglass")
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(palette.textTertiary)
-                    TextField("筛选 70 席电台（如 粤语、运动、车载、深夜）", text: $searchText)
-                        .font(.system(size: 13.5))
-                        .foregroundStyle(palette.textPrimary)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                    if !searchText.isEmpty {
-                        Button {
-                            searchText = ""
-                        } label: {
-                            Image(systemName: "xmark.circle.fill")
-                                .font(.system(size: 14))
-                                .foregroundStyle(palette.textTertiary)
-                        }
-                        .buttonStyle(.plain)
-                    }
+                // 8 Categories + All Sliding Category Tabs (L2 horizontal swipe supported)
+                let categoryTabs: [BreezeSlidingCategoryTabItem<String>] = viewModel.radioCategories.map { category in
+                    let accent = category == "全部"
+                        ? palette.brandPrimary
+                        : DiscoverFormatters.radioCategoryAccentColor(category, palette: palette)
+                    return BreezeSlidingCategoryTabItem(key: category, label: category, accentColor: accent)
                 }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 9)
-                .background(palette.elevatedCardSurface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+
+                BreezeSlidingCategoryTabs(
+                    tabs: categoryTabs,
+                    selectedKey: viewModel.selectedRadioCategory,
+                    scrollable: true,
+                    onSelectTab: { category in
+                        withAnimation(BreezeMotion.resolved(BreezeMotion.categoryContent, reducedMotion: reducedMotion)) {
+                            viewModel.selectedRadioCategory = category
+                        }
+                    }
+                )
                 .padding(.horizontal, adaptiveLayout.horizontalContentPadding)
 
-                // 8 Categories + All Horizontal Strip
-                ScrollView(.horizontal, showsIndicators: false) {
-                    LazyHStack(spacing: 8) {
-                        ForEach(viewModel.radioCategories, id: \.self) { category in
-                            let isSelected = viewModel.selectedRadioCategory == category
-                            let accent = category == "全部"
-                                ? palette.brandPrimary
-                                : DiscoverFormatters.radioCategoryAccentColor(category, palette: palette)
-                            let count = category == "全部"
-                                ? viewModel.fmChannels.count
-                                : (viewModel.radioSections.first(where: { $0.category == category })?.channels.count ?? 0)
-                            Button {
-                                BreezeHaptics.selection()
-                                withAnimation(BreezeMotion.resolved(BreezeMotion.expressiveMicro, reducedMotion: reducedMotion)) {
-                                    viewModel.selectedRadioCategory = category
-                                }
-                            } label: {
-                                HStack(spacing: 4) {
-                                    Text(category)
-                                        .font(.system(size: 12.5, weight: isSelected ? .heavy : .semibold))
-                                    Text("\(count)")
-                                        .font(.system(size: 10.5, weight: .bold).monospacedDigit())
-                                        .opacity(isSelected ? 0.90 : 0.65)
-                                }
-                                .foregroundStyle(isSelected ? .white : palette.textSecondary)
-                                .padding(.horizontal, 12)
-                                .padding(.vertical, 7)
-                                .background(isSelected ? accent : palette.elevatedCardSurface, in: Capsule())
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-                    .scrollTargetLayout()
-                    .padding(.horizontal, adaptiveLayout.horizontalContentPadding)
-                }
-                .scrollTargetBehavior(.viewAligned)
-
                 if visiblePlazaStations.isEmpty {
-                    Text("没有匹配「\(searchText)」的电台")
+                    Text("当前分类暂无电台")
                         .font(.system(size: 13))
                         .foregroundStyle(palette.textSecondary)
                         .frame(maxWidth: .infinity)
@@ -508,6 +451,22 @@ public struct RadioSquareView: View {
                         }
                     }
                     .padding(.horizontal, adaptiveLayout.horizontalContentPadding)
+                    .simultaneousGesture(
+                        DragGesture(minimumDistance: 36)
+                            .onEnded { value in
+                                let dx = value.translation.width
+                                let dy = value.translation.height
+                                guard abs(dx) > 54, abs(dx) > abs(dy) * 1.45 else { return }
+                                let cats = viewModel.radioCategories
+                                guard let idx = cats.firstIndex(of: viewModel.selectedRadioCategory) else { return }
+                                let nextIdx = dx < 0 ? min(idx + 1, cats.count - 1) : max(idx - 1, 0)
+                                guard nextIdx != idx else { return }
+                                BreezeHaptics.selection()
+                                withAnimation(BreezeMotion.resolved(BreezeMotion.categoryContent, reducedMotion: reducedMotion)) {
+                                    viewModel.selectedRadioCategory = cats[nextIdx]
+                                }
+                            }
+                    )
 
                     let hiddenCount = max(0, filteredStationsForDisplay.count - visiblePlazaStations.count)
                     if hiddenCount > 0 {
@@ -615,13 +574,9 @@ public struct RadioSquareView: View {
             .padding(10)
             .background(
                 isSelected
-                    ? accent.opacity(palette.isDark ? 0.16 : 0.10)
+                    ? accent.opacity(palette.isDark ? 0.20 : 0.13)
                     : palette.cardSurface,
                 in: RoundedRectangle(cornerRadius: 18, style: .continuous)
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 18, style: .continuous)
-                    .strokeBorder(isSelected ? accent.opacity(0.55) : Color.clear, lineWidth: 1.2)
             )
         }
         .buttonStyle(.plain)
@@ -740,13 +695,13 @@ public struct RadioSquareView: View {
         viewModel.bootstrapIfNeeded()
         if !hasAppliedInitialChannel {
             hasAppliedInitialChannel = true
-            if let initial = initialChannelId?.trimmingCharacters(in: .whitespacesAndNewlines), !initial.isEmpty {
-                if initial.lowercased() == "all" {
-                    isPlazaExpanded = true
-                    showAllStationsInAllTab = true
-                } else {
-                    viewModel.selectedRadioStationId = initial
-                }
+            let trimmed = initialChannelId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            if trimmed.isEmpty || trimmed.lowercased() == "all" {
+                isPlazaExpanded = true
+                showAllStationsInAllTab = trimmed.lowercased() == "all"
+            } else {
+                isPlazaExpanded = false
+                viewModel.selectedRadioStationId = trimmed
             }
         }
         await viewModel.loadRadioCatalog(forceRefresh: false)

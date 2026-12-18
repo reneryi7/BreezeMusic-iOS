@@ -12,9 +12,18 @@ public enum SettingsGroup: String, CaseIterable, Identifiable, Hashable, Sendabl
 
     public var title: String {
         switch self {
-        case .appearanceAndPlayback: return "外观与播放"
-        case .audioAndPeripherals: return "音频与外设"
-        case .libraryPrivacyAndAbout: return "曲库、隐私与关于"
+        case .appearanceAndPlayback: return "外观与显示"
+        case .audioAndPeripherals: return "音频与播放"
+        case .libraryPrivacyAndAbout: return "存储与系统"
+        }
+    }
+
+    public func localizedTitle(isEnglish: Bool) -> String {
+        guard isEnglish else { return title }
+        switch self {
+        case .appearanceAndPlayback: return "Appearance & Display"
+        case .audioAndPeripherals: return "Audio & Playback"
+        case .libraryPrivacyAndAbout: return "Storage & System"
         }
     }
 
@@ -32,18 +41,18 @@ public enum SettingsGroup: String, CaseIterable, Identifiable, Hashable, Sendabl
 
 /// 设置一级分类（对应 iPhone Push 目标及 iPad `NavigationSplitView` 左侧 Master 选中项）。
 public enum SettingsCategory: String, CaseIterable, Identifiable, Hashable, Sendable {
-    // Group 1: 外观与播放
+    // Group 1: 外观与显示 (3 items, 1:1 Android)
     case appearance = "appearance"
     case lyrics = "lyrics"
     case widgets = "widgets"
-    case recommendation = "recommendation"
 
-    // Group 2: 音频与外设
+    // Group 2: 音频与播放 (4 items, 1:1 Android)
     case audioQuality = "audio_quality"
     case playbackControl = "playback_control"
+    case recommendation = "recommendation"
     case carInterconnect = "car_interconnect"
 
-    // Group 3: 曲库、隐私与关于
+    // Group 3: 存储与系统 (4 default items + compliance-gated Download)
     case storage = "storage"
     /// 合规门控项：仅当用户在「权限与隐私中心」手动打开「音乐下载与歌词保存」后才可见。
     case download = "download"
@@ -55,9 +64,9 @@ public enum SettingsCategory: String, CaseIterable, Identifiable, Hashable, Send
 
     public var group: SettingsGroup {
         switch self {
-        case .appearance, .lyrics, .widgets, .recommendation:
+        case .appearance, .lyrics, .widgets:
             return .appearanceAndPlayback
-        case .audioQuality, .playbackControl, .carInterconnect:
+        case .audioQuality, .playbackControl, .recommendation, .carInterconnect:
             return .audioAndPeripherals
         case .storage, .download, .permissions, .vipGuardian, .about:
             return .libraryPrivacyAndAbout
@@ -67,34 +76,52 @@ public enum SettingsCategory: String, CaseIterable, Identifiable, Hashable, Send
     public var title: String {
         switch self {
         case .appearance: return "外观与播放样式"
-        case .lyrics: return "歌词与悬浮显示"
-        case .widgets: return "桌面与锁屏小组件"
-        case .recommendation: return "推荐偏好与口味画像"
-        case .audioQuality: return "音质与声学调音"
-        case .playbackControl: return "播放与外设控制"
-        case .carInterconnect: return "车载互联与蓝牙路由"
-        case .storage: return "存储与缓存管理"
+        case .lyrics: return "歌词显示"
+        case .widgets: return "桌面小组件"
+        case .audioQuality: return "音质与音效"
+        case .playbackControl: return "播放与外设"
+        case .recommendation: return "推荐偏好"
+        case .carInterconnect: return "车载互联"
+        case .storage: return "存储与缓存"
         case .download: return "下载管理"
-        case .permissions: return "权限与隐私中心"
+        case .permissions: return "权限管理"
         case .vipGuardian: return "VIP 每日守护"
-        case .about: return "关于微风与更新"
+        case .about: return "关于与反馈"
+        }
+    }
+
+    public func localizedTitle(isEnglish: Bool) -> String {
+        guard isEnglish else { return title }
+        switch self {
+        case .appearance: return "Appearance & Player Style"
+        case .lyrics: return "Lyrics Display"
+        case .widgets: return "Home & Lock Widgets"
+        case .audioQuality: return "Audio Quality & DSP"
+        case .playbackControl: return "Playback & Peripherals"
+        case .recommendation: return "Recommendations"
+        case .carInterconnect: return "Car Interconnect"
+        case .storage: return "Storage & Cache"
+        case .download: return "Downloads"
+        case .permissions: return "Privacy & Permissions"
+        case .vipGuardian: return "VIP Daily Guardian"
+        case .about: return "About & Feedback"
         }
     }
 
     public var subtitle: String {
         switch self {
-        case .appearance: return "深浅主题、封面与动态背景"
-        case .lyrics: return "逐字歌词、画中画与灵动岛"
-        case .widgets: return "桌面与锁屏小组件样式"
-        case .recommendation: return "推荐偏好与口味权重"
-        case .audioQuality: return "在线音质与 64-bit 调音台"
-        case .playbackControl: return "淡入淡出、续播与播放偏好"
-        case .carInterconnect: return "驾驶模式与蓝牙歌词"
-        case .storage: return "缓存清理与本地曲库策略"
-        case .download: return "下载音质、目录与队列"
-        case .permissions: return "透明隐私与系统权限控制"
-        case .vipGuardian: return "每日 VIP 自动续期守护"
-        case .about: return "版本更新、日志与开源协议"
+        case .appearance: return "语言双语 · 主题色彩 · 唱片样式"
+        case .lyrics: return "字号排版 · 逐字流光 · 蓝牙延迟"
+        case .widgets: return "多规格预览 · 桌面与锁屏小组件"
+        case .audioQuality: return "默认音质 · 64-bit 调音 · 响度均衡"
+        case .playbackControl: return "淡入淡出 · 声音共存 · 耳机控制"
+        case .recommendation: return "推荐模式 · 语种曲风 · 屏蔽名单"
+        case .carInterconnect: return "车机识别 · 座舱声学 · 中控歌词"
+        case .storage: return "缓存清理 · 空间上限 · 本地曲库"
+        case .download: return "下载音质 · 保存目录 · 标签写入"
+        case .permissions: return "用途透明说明 · 功能独立开关"
+        case .vipGuardian: return "后台静默续航 · 每日 VIP 守护"
+        case .about: return "检查更新 · 更新日志 · 问题反馈"
         }
     }
 
@@ -103,13 +130,13 @@ public enum SettingsCategory: String, CaseIterable, Identifiable, Hashable, Send
         case .appearance: return "paintpalette.fill"
         case .lyrics: return "text.quote"
         case .widgets: return "square.grid.2x2.fill"
-        case .recommendation: return "sparkles"
         case .audioQuality: return "waveform.badge.magnifyingglass"
         case .playbackControl: return "headphones"
+        case .recommendation: return "slider.horizontal.3"
         case .carInterconnect: return "car.side.fill"
         case .storage: return "internaldrive.fill"
         case .download: return "arrow.down.circle.fill"
-        case .permissions: return "hand.raised.fill"
+        case .permissions: return "checkmark.shield.fill"
         case .vipGuardian: return "crown.fill"
         case .about: return "info.circle.fill"
         }
@@ -197,6 +224,13 @@ public struct SettingsSearchEntry: Identifiable, Hashable, Sendable {
 public enum SettingsSearchCatalog {
     public static let allEntries: [SettingsSearchEntry] = [
         // MARK: 1. 外观与播放样式
+        SettingsSearchEntry(
+            id: "app_language",
+            title: "语言 / Language（跟随系统 / 简体中文 / English）",
+            subtitle: "实时热切换应用内简体中文与极简英文界面，无需重启",
+            category: .appearance,
+            keywords: ["语言", "中文", "英文", "双语", "翻译", "language", "english", "chinese", "locale", "i18n"]
+        ),
         SettingsSearchEntry(
             id: "theme_mode",
             title: "主题外观（幽邃微蓝 / 水彩浸润 / 跟随系统）",

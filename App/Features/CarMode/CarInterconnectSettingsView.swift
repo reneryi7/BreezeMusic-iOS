@@ -156,6 +156,8 @@ private struct CarBluetoothDeviceCandidate: Identifiable, Hashable {
 /// and active/historical `AVAudioSession` Bluetooth route records for phone-side driving mode.
 public struct CarInterconnectSettingsView: View {
     @Environment(\.breezeThemePalette) private var palette
+    @Environment(\.breezeIsEnglishUI) private var isEnglish
+    @Environment(\.breezeSettingsEmbeddedInSplit) private var embeddedInSplit
 
     public let viewModel: CarInterconnectViewModel
     public var onEnterDrivingModePreview: (() -> Void)?
@@ -176,51 +178,47 @@ public struct CarInterconnectSettingsView: View {
     }
 
     public var body: some View {
-        ScrollView {
-            VStack(spacing: 16) {
-                if let banner = viewModel.feedbackBannerMessage {
-                    HStack(spacing: 8) {
-                        Image(systemName: "checkmark.circle.fill")
-                            .foregroundStyle(palette.cyanAccent)
-                        Text(banner)
-                            .breezeFont(.bodySmall)
-                            .foregroundStyle(palette.textPrimary)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                        Button {
-                            viewModel.feedbackBannerMessage = nil
-                        } label: {
-                            Image(systemName: "xmark")
-                                .font(.caption.bold())
-                                .foregroundStyle(palette.textSecondary)
-                        }
-                        .buttonStyle(.plain)
+        BreezeSettingsPageContainer(
+            title: breezeText("车载互联与座舱声学", "Car Audio & Cabin DSP", isEnglish: isEnglish),
+            showsBackButton: !embeddedInSplit
+        ) {
+            if let banner = viewModel.feedbackBannerMessage {
+                HStack(spacing: 8) {
+                    Image(systemName: "checkmark.circle.fill")
+                        .foregroundStyle(palette.cyanAccent)
+                    Text(banner)
+                        .breezeFont(.bodySmall)
+                        .foregroundStyle(palette.textPrimary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    Button {
+                        viewModel.feedbackBannerMessage = nil
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.caption.bold())
+                            .foregroundStyle(palette.textSecondary)
                     }
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 10)
-                    .background(palette.cyanAccent.opacity(0.14), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    .buttonStyle(.plain)
                 }
-
-                // 1. Driving mode status & master controls
-                overviewAndMasterControlCard
-
-                // 2. 4-mode 64-bit cabin acoustics
-                cabinAcousticsCard
-
-                // 3. Navigation smart ducking & 1.85kHz spectral ducking
-                navigationDuckingCard
-
-                // 4. Bluetooth AVRCP car lyrics & latency calibration
-                bluetoothAvrcpLyricCard
-
-                // 5. Active AVAudioSession route & connected Bluetooth history (iOS privacy-transparent)
-                bluetoothRouteHistoryCard
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
+                .background(palette.cyanAccent.opacity(0.14), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
             }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 14)
+
+            // 1. Driving mode status & master controls
+            overviewAndMasterControlCard
+
+            // 2. 4-mode 64-bit cabin acoustics
+            cabinAcousticsCard
+
+            // 3. Navigation smart ducking & 1.85kHz spectral ducking
+            navigationDuckingCard
+
+            // 4. Bluetooth AVRCP car lyrics & latency calibration
+            bluetoothAvrcpLyricCard
+
+            // 5. Active AVAudioSession route & connected Bluetooth history (iOS privacy-transparent)
+            bluetoothRouteHistoryCard
         }
-        .background(BreezeStageBackground { Color.clear })
-        .navigationTitle("车载互联与座舱声学")
-        .navigationBarTitleDisplayMode(.large)
         .onAppear {
             viewModel.refreshActiveRoute()
         }
@@ -327,37 +325,27 @@ public struct CarInterconnectSettingsView: View {
                     in: RoundedRectangle(cornerRadius: 16, style: .continuous)
                 )
 
-                Toggle(isOn: Binding(
-                    get: { carState.featureEnabled },
-                    set: { viewModel.setFeatureEnabled($0) }
-                )) {
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text("启用车载互联与路由自动识别")
-                            .breezeFont(.titleMedium)
-                            .foregroundStyle(palette.textPrimary)
-                        Text("连接已识别的车载音频路由时自动启用座舱声场、导航闪避与车载歌词；普通耳机与音箱静默保持原音质")
-                            .breezeFont(.bodySmall)
-                            .foregroundStyle(palette.textSecondary)
-                    }
-                }
-                .tint(palette.cyanAccent)
+                BreezeSettingsToggleRow(
+                    title: "启用车载互联与路由自动识别",
+                    subtitle: "连接已识别的车载音频路由时自动启用座舱声场、导航闪避与车载歌词；普通耳机与音箱静默保持原音质",
+                    isOn: Binding(
+                        get: { carState.featureEnabled },
+                        set: { viewModel.setFeatureEnabled($0) }
+                    ),
+                    accentColor: palette.cyanAccent
+                )
 
-                Divider().overlay(palette.divider)
+                BreezeSettingsRowDivider()
 
-                Toggle(isOn: Binding(
-                    get: { carState.autoPlayOnCarConnect },
-                    set: { viewModel.setAutoPlayOnCarConnect($0) }
-                )) {
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text("连上车机蓝牙后自动续播")
-                            .breezeFont(.titleMedium)
-                            .foregroundStyle(palette.textPrimary)
-                        Text("默认关闭以防上车突然出声；开启后在应用处于活跃音频会话期间连上车机自动恢复播放")
-                            .breezeFont(.bodySmall)
-                            .foregroundStyle(palette.textSecondary)
-                    }
-                }
-                .tint(palette.mintAccent)
+                BreezeSettingsToggleRow(
+                    title: "连上车机蓝牙后自动续播",
+                    subtitle: "默认关闭以防上车突然出声；开启后在应用处于活跃音频会话期间连上车机自动恢复播放",
+                    isOn: Binding(
+                        get: { carState.autoPlayOnCarConnect },
+                        set: { viewModel.setAutoPlayOnCarConnect($0) }
+                    ),
+                    accentColor: palette.mintAccent
+                )
             }
         }
     }
@@ -438,23 +426,18 @@ public struct CarInterconnectSettingsView: View {
     private var navigationDuckingCard: some View {
         settingsCard(title: "导航语音智能闪避", symbol: "location.north.line.fill", accent: palette.coralAccent) {
             VStack(alignment: .leading, spacing: 12) {
-                Toggle(isOn: Binding(
-                    get: { carState.smartNavDuckingEnabled },
-                    set: { viewModel.setSmartNavDuckingEnabled($0) }
-                )) {
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text("导航播报时柔和压低背景音乐")
-                            .breezeFont(.titleMedium)
-                            .foregroundStyle(palette.textPrimary)
-                        Text("地图语音提示时平滑淡出并在 350ms 防呼吸保持后自然恢复，连续播报不忽大忽小")
-                            .breezeFont(.bodySmall)
-                            .foregroundStyle(palette.textSecondary)
-                    }
-                }
-                .tint(palette.coralAccent)
+                BreezeSettingsToggleRow(
+                    title: "导航播报时柔和压低背景音乐",
+                    subtitle: "地图语音提示时平滑淡出并在 350ms 防呼吸保持后自然恢复，连续播报不忽大忽小",
+                    isOn: Binding(
+                        get: { carState.smartNavDuckingEnabled },
+                        set: { viewModel.setSmartNavDuckingEnabled($0) }
+                    ),
+                    accentColor: palette.coralAccent
+                )
 
                 if carState.smartNavDuckingEnabled {
-                    Divider().overlay(palette.divider)
+                    BreezeSettingsRowDivider()
 
                     let gainPct = Int((carState.navDuckingTargetGain * 100).rounded())
                     HStack {
@@ -482,22 +465,17 @@ public struct CarInterconnectSettingsView: View {
                         duckPresetPill("饱满 40%", gain: 0.40)
                     }
 
-                    Divider().overlay(palette.divider)
+                    BreezeSettingsRowDivider()
 
-                    Toggle(isOn: Binding(
-                        get: { carState.navSpectralDuckingEnabled },
-                        set: { viewModel.setNavSpectralDuckingEnabled($0) }
-                    )) {
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text("1.85 kHz 谱闪避（自动让出导航人声）")
-                                .breezeFont(.titleMedium)
-                                .foregroundStyle(palette.textPrimary)
-                            Text("播报期间精准柔和凹陷 1.85kHz 人声频段，既保留鼓点律动又能听清每句路况提示")
-                                .breezeFont(.bodySmall)
-                                .foregroundStyle(palette.textSecondary)
-                        }
-                    }
-                    .tint(palette.coralAccent)
+                    BreezeSettingsToggleRow(
+                        title: "1.85 kHz 谱闪避（自动让出导航人声）",
+                        subtitle: "播报期间精准柔和凹陷 1.85kHz 人声频段，既保留鼓点律动又能听清每句路况提示",
+                        isOn: Binding(
+                            get: { carState.navSpectralDuckingEnabled },
+                            set: { viewModel.setNavSpectralDuckingEnabled($0) }
+                        ),
+                        accentColor: palette.coralAccent
+                    )
                 }
             }
         }
@@ -527,20 +505,15 @@ public struct CarInterconnectSettingsView: View {
     private var bluetoothAvrcpLyricCard: some View {
         settingsCard(title: "蓝牙 AVRCP 车载同步歌词", symbol: "text.bubble.fill", accent: palette.cyanAccent) {
             VStack(alignment: .leading, spacing: 12) {
-                Toggle(isOn: Binding(
-                    get: { carState.carBluetoothLyricEnabled },
-                    set: { viewModel.setCarBluetoothLyricEnabled($0) }
-                )) {
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text("开启蓝牙 AVRCP 车载歌词推送")
-                            .breezeFont(.titleMedium)
-                            .foregroundStyle(palette.textPrimary)
-                        Text("通过系统媒体元数据向车载蓝牙中控/仪表盘同步滚动唱词；暂停或关闭后立即还原原曲名")
-                            .breezeFont(.bodySmall)
-                            .foregroundStyle(palette.textSecondary)
-                    }
-                }
-                .tint(palette.cyanAccent)
+                BreezeSettingsToggleRow(
+                    title: "开启蓝牙 AVRCP 车载歌词推送",
+                    subtitle: "通过系统媒体元数据向车载蓝牙中控/仪表盘同步滚动唱词；暂停或关闭后立即还原原曲名",
+                    isOn: Binding(
+                        get: { carState.carBluetoothLyricEnabled },
+                        set: { viewModel.setCarBluetoothLyricEnabled($0) }
+                    ),
+                    accentColor: palette.cyanAccent
+                )
 
                 if carState.carBluetoothLyricEnabled {
                     Divider().overlay(palette.divider)
@@ -905,7 +878,7 @@ public struct CarInterconnectSettingsView: View {
         }
     }
 
-    // MARK: - Card Shell Helper
+    // MARK: - Card Shell Helper (Borderless Android Parity)
 
     private func settingsCard<Content: View>(
         title: String,
@@ -913,26 +886,11 @@ public struct CarInterconnectSettingsView: View {
         accent: Color,
         @ViewBuilder content: () -> Content
     ) -> some View {
-        VStack(alignment: .leading, spacing: 14) {
-            HStack(spacing: 8) {
-                Image(systemName: symbol)
-                    .font(.system(size: 16, weight: .bold))
-                    .foregroundStyle(accent)
-                    .frame(width: 30, height: 30)
-                    .background(accent.opacity(0.16), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-                Text(title)
-                    .breezeFont(.titleLarge)
-                    .foregroundStyle(palette.textPrimary)
-                Spacer()
-            }
-
-            content()
-        }
-        .padding(16)
-        .background(palette.cardSurface, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 22, style: .continuous)
-                .strokeBorder(palette.outlineVariant.opacity(0.75), lineWidth: 0.75)
+        BreezeSettingsSectionCard(
+            title: title,
+            symbolName: symbol,
+            accentColor: accent,
+            content: content
         )
     }
 }

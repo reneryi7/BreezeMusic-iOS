@@ -903,7 +903,7 @@ private struct BreezeRootShellContentView: View {
                     container.popCurrentRoute()
                 }
             )
-            .toolbar(.visible, for: .navigationBar)
+            .toolbar(.hidden, for: .navigationBar)
         }
     }
 

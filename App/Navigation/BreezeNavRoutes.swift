@@ -128,11 +128,10 @@ public enum BreezeRoute: Hashable, Sendable {
     /// Whether the destination view draws its own custom header bar and should hide the default navigation bar.
     public var hidesSystemNavigationBar: Bool {
         switch self {
-        case .search, .dailyRecommend, .inspirationPlaylists, .radioSquare, .rankSquare, .newSongExpress:
-            return true
-        case .playlistDetail, .artistDetail, .albumDetail, .localAndCloud, .listenRank,
+        case .search, .dailyRecommend, .inspirationPlaylists, .radioSquare, .rankSquare, .newSongExpress,
+             .playlistDetail, .artistDetail, .albumDetail, .localAndCloud, .listenRank,
              .userAssets, .comments, .resourceComments, .accountManagement, .settings:
-            return false
+            return true
         }
     }
 }

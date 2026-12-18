@@ -5,13 +5,15 @@ import SwiftUI
 
 // MARK: - 1. 外观与播放样式 (`SettingsAppearanceView`)
 
-/// 外观与播放样式设置页：
-/// - 主题模式（幽邃微蓝 / 水彩浸润 / 跟随系统）；
-/// - 播放页封面样式（黑胶 / 圆角方形 / 沉浸渐变）；
-/// - 4 款动态背景（封面虚化 / 流体极光 / 律动光晕 / 暗夜星尘）；
+/// 外观与播放样式设置页（1:1 复刻 Android `04b_android_settings_appearance.png`）：
+/// - 语言 / Language（跟随系统 / 简体中文 / English 实时热切换）；
+/// - 主题与色彩（幽邃微蓝 / 水彩浸润 / 跟随系统）；
+/// - 播放页视觉样式（封面样式 & 4 款动态背景无边框点选胶囊）；
 /// - 封面动态取色与播放页屏幕常亮。
 public struct SettingsAppearanceView: View {
     @Environment(\.breezeThemePalette) private var palette
+    @Environment(\.breezeIsEnglishUI) private var isEnglish
+    @Environment(\.breezeSettingsEmbeddedInSplit) private var embeddedInSplit
     @Bindable public var viewModel: SettingsViewModel
 
     public init(viewModel: SettingsViewModel) {
@@ -19,125 +21,185 @@ public struct SettingsAppearanceView: View {
     }
 
     public var body: some View {
-        List {
-            Section {
-                HStack(spacing: 10) {
-                    ForEach(BreezeThemeMode.allCases) { mode in
-                        themeModeCard(mode)
+        BreezeSettingsPageContainer(
+            title: breezeText("外观与播放样式", "Appearance & Player Style", isEnglish: isEnglish),
+            showsBackButton: !embeddedInSplit
+        ) {
+            // 1. 语言 / Language (1:1 Android Top Section)
+            BreezeSettingsSectionCard(
+                title: "语言 / Language",
+                symbolName: "globe",
+                accentColor: palette.violetAccent
+            ) {
+                languageOptionRow(
+                    mode: .followSystem,
+                    title: "跟随系统 / System",
+                    subtitle: "系统为英文时自动展示极简英文界面"
+                )
+                languageOptionRow(
+                    mode: .chinese,
+                    title: "简体中文",
+                    subtitle: nil
+                )
+                languageOptionRow(
+                    mode: .english,
+                    title: "English",
+                    subtitle: "极简英文界面（保留高频项）"
+                )
+            }
+
+            // 2. 主题与色彩 (1:1 Android Radio Cards with Swatch)
+            BreezeSettingsSectionCard(
+                title: breezeText("主题与色彩", "Theme & Palette", isEnglish: isEnglish),
+                symbolName: "paintpalette.fill",
+                accentColor: palette.violetAccent
+            ) {
+                ForEach(BreezeThemeMode.allCases) { mode in
+                    BreezeSettingsRadioCardRow(
+                        title: localizedThemeTitle(mode),
+                        subtitle: isEnglish ? nil : mode.subtitle,
+                        isSelected: viewModel.themeManager.themeMode == mode,
+                        accentColor: mode == .followSystem ? palette.brandPrimary : palette.violetAccent,
+                        leading: {
+                            themePreviewSwatch(for: mode)
+                                .frame(width: 40, height: 40)
+                                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        }
+                    ) {
+                        viewModel.themeManager.themeMode = mode
                     }
                 }
-                .padding(.vertical, 4)
-            } header: {
-                Text("应用主题")
-            } footer: {
-                Text(viewModel.themeManager.themeMode.subtitle)
             }
 
-            Section {
-                ForEach(BreezeDesignSystem.CoverStyle.allCases) { style in
-                    coverStyleRow(style)
-                }
-            } header: {
-                Text("播放页封面样式")
-            } footer: {
-                Text("在全屏播放舞台实时切换精密 S 臂黑胶唱机、2.5D 棱镜方封或无界沉浸渐变。")
-            }
+            // 3. 播放页视觉样式 (1:1 Android Borderless Choice Pills)
+            BreezeSettingsSectionCard(
+                title: breezeText("播放页视觉样式", "Player Stage Visuals", isEnglish: isEnglish),
+                symbolName: "opticaldisc.fill",
+                accentColor: palette.violetAccent,
+                footerNote: breezeText(
+                    "所有动态背景均由 Metal 着色器与原生渐变硬件加速渲染，并遵循系统「减弱动态效果」无障碍设置。",
+                    "All dynamic backgrounds are hardware-accelerated with Metal shaders and respect Reduce Motion.",
+                    isEnglish: isEnglish
+                )
+            ) {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(breezeText("封面样式", "Cover Style", isEnglish: isEnglish))
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .foregroundStyle(palette.textSecondary)
 
-            Section {
-                LazyVGrid(
-                    columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)],
-                    spacing: 10
-                ) {
-                    ForEach(BreezeDesignSystem.PlayerBackgroundStyle.allCases) { bg in
-                        backgroundStyleCard(bg)
+                    BreezeFlowChipLayout(horizontalSpacing: 8, verticalSpacing: 8) {
+                        ForEach(BreezeDesignSystem.CoverStyle.allCases) { style in
+                            BreezeBorderlessChoicePill(
+                                label: localizedCoverStyleLabel(style),
+                                isSelected: viewModel.themeManager.coverStyle == style,
+                                accentColor: palette.violetAccent
+                            ) {
+                                viewModel.themeManager.coverStyle = style
+                            }
+                        }
                     }
                 }
-                .padding(.vertical, 4)
-            } header: {
-                Text("播放页动态背景（4 款）")
-            } footer: {
-                Text("所有动态背景均由 Metal 着色器与原生渐变硬件加速渲染，遵循系统「减弱动态效果」无障碍设置。")
+
+                BreezeSettingsRowDivider()
+
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(breezeText("播放页背景效果", "Stage Background", isEnglish: isEnglish))
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .foregroundStyle(palette.textSecondary)
+
+                    BreezeFlowChipLayout(horizontalSpacing: 8, verticalSpacing: 8) {
+                        ForEach(BreezeDesignSystem.PlayerBackgroundStyle.allCases) { bg in
+                            BreezeBorderlessChoicePill(
+                                label: localizedBgStyleLabel(bg),
+                                isSelected: viewModel.themeManager.playerBackgroundStyle == bg,
+                                accentColor: palette.violetAccent
+                            ) {
+                                viewModel.themeManager.playerBackgroundStyle = bg
+                            }
+                        }
+                    }
+                }
             }
 
-            Section("氛围与屏幕行为") {
-                Toggle(
+            // 4. 氛围与屏幕行为
+            BreezeSettingsSectionCard(
+                title: breezeText("氛围与屏幕行为", "Ambient & Screen", isEnglish: isEnglish),
+                symbolName: "sparkles",
+                accentColor: palette.violetAccent
+            ) {
+                BreezeSettingsToggleRow(
+                    title: breezeText("封面动态取色", "Dynamic Cover Accent", isEnglish: isEnglish),
+                    subtitle: isEnglish ? nil : "基于 OKLab 色彩算法实时提取封面主色，自动校准 WCAG 对比度",
                     isOn: Binding(
                         get: { viewModel.themeManager.dynamicCoverColorEnabled },
                         set: { newValue in
                             BreezeHaptics.selection()
                             viewModel.themeManager.dynamicCoverColorEnabled = newValue
                         }
-                    )
-                ) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("封面动态取色")
-                            .font(.system(size: 15, weight: .medium))
-                        Text("基于 OKLab 色彩算法实时提取封面主色，自动校准 WCAG 对比度")
-                            .font(.system(size: 12))
-                            .foregroundStyle(palette.textSecondary)
-                    }
-                }
+                    ),
+                    accentColor: palette.violetAccent
+                )
 
-                Toggle(
+                BreezeSettingsRowDivider()
+
+                BreezeSettingsToggleRow(
+                    title: breezeText("播放页屏幕常亮", "Keep Screen Awake in Player", isEnglish: isEnglish),
+                    subtitle: isEnglish ? nil : "停留在沉浸播放页欣赏歌词或桌面摆台时保持屏幕不自动熄灭",
                     isOn: Binding(
                         get: { viewModel.themeManager.keepScreenAwake },
                         set: { newValue in
                             BreezeHaptics.selection()
                             viewModel.themeManager.keepScreenAwake = newValue
                         }
-                    )
-                ) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("播放页屏幕常亮")
-                            .font(.system(size: 15, weight: .medium))
-                        Text("停留在沉浸播放页欣赏歌词或桌面摆台时保持屏幕不自动熄灭")
-                            .font(.system(size: 12))
-                            .foregroundStyle(palette.textSecondary)
-                    }
-                }
+                    ),
+                    accentColor: palette.violetAccent
+                )
             }
         }
-        .listStyle(.insetGrouped)
-        .navigationTitle("外观与播放样式")
-        .navigationBarTitleDisplayMode(.inline)
     }
 
-    private func themeModeCard(_ mode: BreezeThemeMode) -> some View {
-        let isSelected = viewModel.themeManager.themeMode == mode
-        return Button {
-            BreezeHaptics.selection()
-            viewModel.themeManager.themeMode = mode
-        } label: {
-            VStack(spacing: 8) {
-                ZStack {
-                    themePreviewSwatch(for: mode)
-                        .frame(height: 54)
-                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                .strokeBorder(
-                                    isSelected ? palette.brandPrimary : palette.divider,
-                                    lineWidth: isSelected ? 2 : 0.8
-                                )
-                        )
-
-                    if isSelected {
-                        Image(systemName: "checkmark.circle.fill")
-                            .font(.system(size: 16, weight: .bold))
-                            .foregroundStyle(.white, palette.brandPrimary)
-                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
-                            .padding(5)
-                    }
-                }
-
-                Text(mode.label)
-                    .font(.system(size: 13, weight: isSelected ? .bold : .medium))
-                    .foregroundStyle(isSelected ? palette.brandPrimary : palette.textPrimary)
-                    .lineLimit(1)
-            }
-            .frame(maxWidth: .infinity)
+    private func languageOptionRow(
+        mode: BreezeAppLanguageMode,
+        title: String,
+        subtitle: String?
+    ) -> some View {
+        BreezeSettingsRadioCardRow(
+            title: title,
+            subtitle: subtitle,
+            isSelected: viewModel.languageManager.languageMode == mode,
+            accentColor: palette.violetAccent
+        ) {
+            viewModel.languageManager.languageMode = mode
         }
-        .buttonStyle(.plain)
+        .accessibilityIdentifier("breeze.settings.language.\(mode.rawValue.lowercased())")
+    }
+
+    private func localizedThemeTitle(_ mode: BreezeThemeMode) -> String {
+        guard isEnglish else { return mode.label }
+        switch mode {
+        case .darkAbyss: return "Abyssal Blue (Dark)"
+        case .lightWatercolor: return "Watercolor Wash (Light)"
+        case .followSystem: return "Follow System"
+        }
+    }
+
+    private func localizedCoverStyleLabel(_ style: BreezeDesignSystem.CoverStyle) -> String {
+        guard isEnglish else { return style.label }
+        switch style {
+        case .vinyl: return "Vinyl Disc"
+        case .square: return "Rounded Square"
+        case .immersive: return "Immersive Fade"
+        }
+    }
+
+    private func localizedBgStyleLabel(_ style: BreezeDesignSystem.PlayerBackgroundStyle) -> String {
+        guard isEnglish else { return style.label }
+        switch style {
+        case .coverBlur: return "Cover Blur"
+        case .fluidAurora: return "Fluid Aurora"
+        case .rhythmHalo: return "Rhythm Halo"
+        case .nightStardust: return "Night Stardust"
+        }
     }
 
     @ViewBuilder
@@ -149,131 +211,19 @@ public struct SettingsAppearanceView: View {
                 startPoint: .topLeading,
                 endPoint: .bottomTrailing
             )
-            .overlay(
-                Circle()
-                    .fill(Color(rgbHex: 0x2B8CFF).opacity(0.65))
-                    .frame(width: 18, height: 18)
-            )
         case .lightWatercolor:
             LinearGradient(
-                colors: [Color(rgbHex: 0xF5F8FC), Color(rgbHex: 0xDCEBFA)],
+                colors: [Color(rgbHex: 0xE7F3FF), Color(rgbHex: 0xBCE3FA)],
                 startPoint: .topLeading,
                 endPoint: .bottomTrailing
             )
-            .overlay(
-                Circle()
-                    .fill(Color(rgbHex: 0x1A73E8).opacity(0.65))
-                    .frame(width: 18, height: 18)
-            )
         case .followSystem:
-            HStack(spacing: 0) {
-                Color(rgbHex: 0x121926)
-                Color(rgbHex: 0xEEF4FB)
-            }
-            .overlay(
-                Image(systemName: "circle.lefthalf.filled")
-                    .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(palette.brandPrimary)
+            LinearGradient(
+                colors: [Color(rgbHex: 0x0F1C35), Color(rgbHex: 0x2B8CFF)],
+                startPoint: .leading,
+                endPoint: .trailing
             )
         }
-    }
-
-    private func coverStyleRow(_ style: BreezeDesignSystem.CoverStyle) -> some View {
-        let isSelected = viewModel.themeManager.coverStyle == style
-        let symbol: String = switch style {
-        case .vinyl: "opticaldisc.fill"
-        case .square: "square.fill"
-        case .immersive: "rectangle.portrait.inset.filled"
-        }
-
-        return Button {
-            BreezeHaptics.selection()
-            viewModel.themeManager.coverStyle = style
-        } label: {
-            HStack(spacing: 12) {
-                Image(systemName: symbol)
-                    .font(.system(size: 18, weight: .semibold))
-                    .foregroundStyle(isSelected ? palette.brandPrimary : palette.textSecondary)
-                    .frame(width: 34, height: 34)
-                    .background(
-                        (isSelected ? palette.brandPrimary : palette.textTertiary).opacity(0.14),
-                        in: RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    )
-
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(style.label)
-                        .font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(palette.textPrimary)
-                    Text(style.subtitle)
-                        .font(.system(size: 12))
-                        .foregroundStyle(palette.textSecondary)
-                }
-
-                Spacer()
-
-                if isSelected {
-                    Image(systemName: "checkmark")
-                        .font(.system(size: 14, weight: .bold))
-                        .foregroundStyle(palette.brandPrimary)
-                }
-            }
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-    }
-
-    private func backgroundStyleCard(_ style: BreezeDesignSystem.PlayerBackgroundStyle) -> some View {
-        let isSelected = viewModel.themeManager.playerBackgroundStyle == style
-        let gradientColors: [Color] = switch style {
-        case .coverBlur:
-            [Color(rgbHex: 0x1E3A5F), Color(rgbHex: 0x0F172A)]
-        case .fluidAurora:
-            [Color(rgbHex: 0x00C4A7), Color(rgbHex: 0x2B8CFF), Color(rgbHex: 0x4C1D95)]
-        case .rhythmHalo:
-            [Color(rgbHex: 0xFF6B8B), Color(rgbHex: 0x6C5CE7), Color(rgbHex: 0x0A0E17)]
-        case .nightStardust:
-            [Color(rgbHex: 0x090D16), Color(rgbHex: 0x162447), Color(rgbHex: 0x1F4068)]
-        }
-
-        return Button {
-            BreezeHaptics.selection()
-            viewModel.themeManager.playerBackgroundStyle = style
-        } label: {
-            VStack(alignment: .leading, spacing: 6) {
-                ZStack(alignment: .topTrailing) {
-                    LinearGradient(
-                        colors: gradientColors,
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
-                    )
-                    .frame(height: 60)
-                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 12, style: .continuous)
-                            .strokeBorder(
-                                isSelected ? palette.brandPrimary : palette.divider,
-                                lineWidth: isSelected ? 2 : 0.7
-                            )
-                    )
-
-                    if isSelected {
-                        Image(systemName: "checkmark.circle.fill")
-                            .font(.system(size: 15, weight: .bold))
-                            .foregroundStyle(.white, palette.brandPrimary)
-                            .padding(6)
-                    }
-                }
-
-                Text(style.label)
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(isSelected ? palette.brandPrimary : palette.textPrimary)
-                Text(style.subtitle)
-                    .font(.system(size: 11))
-                    .foregroundStyle(palette.textSecondary)
-                    .lineLimit(1)
-            }
-        }
-        .buttonStyle(.plain)
     }
 }
 
@@ -287,6 +237,8 @@ public struct SettingsAppearanceView: View {
 /// - 实验性灵动岛 Live Activity 歌词（附清晰 3.5s 节流与省电说明）。
 public struct SettingsLyricsView: View {
     @Environment(\.breezeThemePalette) private var palette
+    @Environment(\.breezeIsEnglishUI) private var isEnglish
+    @Environment(\.breezeSettingsEmbeddedInSplit) private var embeddedInSplit
     @Bindable public var viewModel: SettingsViewModel
 
     public init(viewModel: SettingsViewModel) {
@@ -296,21 +248,32 @@ public struct SettingsLyricsView: View {
     public var body: some View {
         let prefs = viewModel.lyricPreferences
 
-        List {
-            Section("实时排版预览") {
+        BreezeSettingsPageContainer(
+            title: breezeText("歌词显示", "Lyrics Display", isEnglish: isEnglish),
+            showsBackButton: !embeddedInSplit
+        ) {
+            BreezeSettingsSectionCard(
+                title: breezeText("实时排版预览", "Live Typography Preview", isEnglish: isEnglish),
+                symbolName: "text.quote",
+                accentColor: palette.cyanAccent
+            ) {
                 lyricLivePreviewCard(prefs)
-                    .listRowInsets(EdgeInsets(top: 10, leading: 14, bottom: 10, trailing: 14))
             }
 
-            Section("全屏歌词样式") {
+            BreezeSettingsSectionCard(
+                title: breezeText("全屏歌词样式", "Full-Screen Lyric Style", isEnglish: isEnglish),
+                symbolName: "textformat.size",
+                accentColor: palette.cyanAccent
+            ) {
                 VStack(alignment: .leading, spacing: 6) {
                     HStack {
-                        Text("歌词字号")
-                            .font(.system(size: 15, weight: .medium))
+                        Text(breezeText("歌词字号", "Font Size", isEnglish: isEnglish))
+                            .font(.system(size: 14.5, weight: .semibold))
+                            .foregroundStyle(palette.textPrimary)
                         Spacer()
                         Text("\(Int(prefs.fontSize)) pt")
-                            .font(.system(size: 13, weight: .semibold, design: .monospaced))
-                            .foregroundStyle(palette.brandPrimary)
+                            .font(.system(size: 13, weight: .bold, design: .rounded).monospacedDigit())
+                            .foregroundStyle(palette.cyanAccent)
                     }
                     Slider(
                         value: Binding(
@@ -322,93 +285,119 @@ public struct SettingsLyricsView: View {
                         in: 16 ... 34,
                         step: 1
                     )
+                    .tint(palette.cyanAccent)
                 }
 
-                Picker(
-                    "对齐方式",
-                    selection: Binding(
-                        get: { prefs.alignment },
-                        set: { align in
-                            BreezeHaptics.selection()
-                            viewModel.updateLyricPreferences { $0.alignment = align }
-                        }
-                    )
-                ) {
-                    ForEach(LyricAlignment.allCases, id: \.self) { align in
-                        Text(align.label).tag(align)
-                    }
-                }
-                .pickerStyle(.segmented)
+                BreezeSettingsRowDivider()
 
-                Picker(
-                    "高亮配色",
-                    selection: Binding(
-                        get: { prefs.highlightTheme },
-                        set: { theme in
-                            BreezeHaptics.selection()
-                            viewModel.updateLyricPreferences { $0.highlightTheme = theme }
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(breezeText("对齐方式", "Alignment", isEnglish: isEnglish))
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(palette.textSecondary)
+                    BreezeFlowChipLayout(horizontalSpacing: 8, verticalSpacing: 8) {
+                        ForEach(LyricAlignment.allCases, id: \.self) { align in
+                            BreezeBorderlessChoicePill(
+                                label: align.label,
+                                isSelected: prefs.alignment == align,
+                                accentColor: palette.cyanAccent
+                            ) {
+                                viewModel.updateLyricPreferences { $0.alignment = align }
+                            }
                         }
-                    )
-                ) {
-                    ForEach(LyricHighlightTheme.allCases, id: \.self) { theme in
-                        Text(theme.label).tag(theme)
                     }
                 }
 
-                Toggle(
-                    "显示双语译文",
+                BreezeSettingsRowDivider()
+
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(breezeText("高亮配色", "Highlight Theme", isEnglish: isEnglish))
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(palette.textSecondary)
+                    BreezeFlowChipLayout(horizontalSpacing: 8, verticalSpacing: 8) {
+                        ForEach(LyricHighlightTheme.allCases, id: \.self) { theme in
+                            BreezeBorderlessChoicePill(
+                                label: theme.label,
+                                isSelected: prefs.highlightTheme == theme,
+                                accentColor: Color(argbHex: theme.primaryHex)
+                            ) {
+                                viewModel.updateLyricPreferences { $0.highlightTheme = theme }
+                            }
+                        }
+                    }
+                }
+
+                BreezeSettingsRowDivider()
+
+                BreezeSettingsToggleRow(
+                    title: breezeText("显示双语译文", "Show Translation", isEnglish: isEnglish),
                     isOn: Binding(
                         get: { prefs.showTranslation },
                         set: { v in viewModel.updateLyricPreferences { $0.showTranslation = v } }
-                    )
+                    ),
+                    accentColor: palette.cyanAccent
                 )
-
-                Toggle(
-                    "显示日韩罗马音注音",
+                BreezeSettingsRowDivider()
+                BreezeSettingsToggleRow(
+                    title: breezeText("显示日韩罗马音注音", "Show Phonetics", isEnglish: isEnglish),
                     isOn: Binding(
                         get: { prefs.showPhonetic },
                         set: { v in viewModel.updateLyricPreferences { $0.showPhonetic = v } }
-                    )
+                    ),
+                    accentColor: palette.cyanAccent
                 )
-
-                Toggle(
-                    "KRC 逐字流光卡拉 OK",
+                BreezeSettingsRowDivider()
+                BreezeSettingsToggleRow(
+                    title: breezeText("KRC 逐字流光卡拉 OK", "Word-by-Word Karaoke Sweep", isEnglish: isEnglish),
                     isOn: Binding(
                         get: { prefs.wordByWord },
                         set: { v in viewModel.updateLyricPreferences { $0.wordByWord = v } }
-                    )
+                    ),
+                    accentColor: palette.cyanAccent
                 )
-
-                Toggle(
-                    "非当前行阶梯景深柔焦",
+                BreezeSettingsRowDivider()
+                BreezeSettingsToggleRow(
+                    title: breezeText("非当前行阶梯景深柔焦", "Depth-of-Field Lyric Blur", isEnglish: isEnglish),
                     isOn: Binding(
                         get: { prefs.blurEnabled },
                         set: { v in viewModel.updateLyricPreferences { $0.blurEnabled = v } }
-                    )
+                    ),
+                    accentColor: palette.cyanAccent
                 )
             }
 
-            Section {
-                Toggle(
-                    "连接蓝牙耳机 / 音箱时自动补偿偏移",
+            BreezeSettingsSectionCard(
+                title: breezeText("蓝牙耳机 / 音箱歌词偏移校准", "Bluetooth Lyric Delay Sync", isEnglish: isEnglish),
+                symbolName: "dot.radiowaves.left.and.right",
+                accentColor: palette.cyanAccent,
+                footerNote: breezeText(
+                    "负值表示歌词提前显示（用于抵消蓝牙音频编码延迟），仅在连接蓝牙设备时自动叠加生效。",
+                    "Negative values advance lyrics to offset Bluetooth codec latency when connected.",
+                    isEnglish: isEnglish
+                )
+            ) {
+                BreezeSettingsToggleRow(
+                    title: breezeText("连接蓝牙耳机 / 音箱时自动补偿偏移", "Auto Bluetooth Offset Compensation", isEnglish: isEnglish),
                     isOn: Binding(
                         get: { prefs.bluetoothOffsetEnabled },
                         set: { v in
                             BreezeHaptics.selection()
                             viewModel.updateLyricPreferences { $0.bluetoothOffsetEnabled = v }
                         }
-                    )
+                    ),
+                    accentColor: palette.cyanAccent
                 )
 
                 if prefs.bluetoothOffsetEnabled {
+                    BreezeSettingsRowDivider()
                     VStack(alignment: .leading, spacing: 8) {
                         HStack {
-                            Text("蓝牙偏移量")
-                                .font(.system(size: 14, weight: .medium))
+                            Text(breezeText("蓝牙偏移量", "Bluetooth Offset", isEnglish: isEnglish))
+                                .font(.system(size: 14, weight: .semibold))
+                                .foregroundStyle(palette.textPrimary)
                             Spacer()
                             Text(formattedOffsetMs(prefs.bluetoothOffsetMs))
-                                .font(.system(size: 13, weight: .semibold, design: .monospaced))
-                                .foregroundStyle(palette.brandPrimary)
+                                .font(.system(size: 13, weight: .bold, design: .rounded).monospacedDigit())
+                                .foregroundStyle(palette.cyanAccent)
                         }
 
                         Slider(
@@ -421,37 +410,38 @@ public struct SettingsLyricsView: View {
                             in: -5000 ... 5000,
                             step: 50
                         )
+                        .tint(palette.cyanAccent)
 
-                        HStack(spacing: 8) {
-                            offsetQuickStepButton("-100ms") {
-                                viewModel.updateLyricPreferences {
-                                    $0.bluetoothOffsetMs = max(-5000, $0.bluetoothOffsetMs - 100)
-                                }
+                        BreezeFlowChipLayout(horizontalSpacing: 8, verticalSpacing: 8) {
+                            BreezeBorderlessChoicePill(label: "-100ms", isSelected: false, accentColor: palette.cyanAccent) {
+                                viewModel.updateLyricPreferences { $0.bluetoothOffsetMs = max(-5000, $0.bluetoothOffsetMs - 100) }
                             }
-                            offsetQuickStepButton("默认 -200ms") {
+                            BreezeBorderlessChoicePill(label: breezeText("默认 -200ms", "Default -200ms", isEnglish: isEnglish), isSelected: prefs.bluetoothOffsetMs == -200, accentColor: palette.cyanAccent) {
                                 viewModel.updateLyricPreferences { $0.bluetoothOffsetMs = -200 }
                             }
-                            offsetQuickStepButton("归零") {
+                            BreezeBorderlessChoicePill(label: breezeText("归零", "Reset 0", isEnglish: isEnglish), isSelected: prefs.bluetoothOffsetMs == 0, accentColor: palette.cyanAccent) {
                                 viewModel.updateLyricPreferences { $0.bluetoothOffsetMs = 0 }
                             }
-                            offsetQuickStepButton("+100ms") {
-                                viewModel.updateLyricPreferences {
-                                    $0.bluetoothOffsetMs = min(5000, $0.bluetoothOffsetMs + 100)
-                                }
+                            BreezeBorderlessChoicePill(label: "+100ms", isSelected: false, accentColor: palette.cyanAccent) {
+                                viewModel.updateLyricPreferences { $0.bluetoothOffsetMs = min(5000, $0.bluetoothOffsetMs + 100) }
                             }
                         }
                     }
-                    .padding(.vertical, 4)
                 }
-            } header: {
-                Text("蓝牙耳机 / 音箱歌词偏移校准")
-            } footer: {
-                Text("负值表示歌词提前显示（用于抵消蓝牙音频编码延迟），仅在连接蓝牙设备时自动叠加生效。")
             }
 
-            Section {
-                Toggle(
-                    "启用 PiP 画中画悬浮歌词",
+            BreezeSettingsSectionCard(
+                title: breezeText("画中画与系统外设歌词", "PiP Floating & AVRCP Lyrics", isEnglish: isEnglish),
+                symbolName: "pip.enter",
+                accentColor: palette.cyanAccent,
+                footerNote: breezeText(
+                    "通过 iOS 原生画中画（CVPixelBufferPool 零分配复用）呈现 60fps 悬浮逐字歌词，并同步至蓝牙外设及锁屏媒体中心。",
+                    "Renders 60fps word-by-word lyrics in native iOS PiP and syncs with AVRCP / Lock Screen metadata.",
+                    isEnglish: isEnglish
+                )
+            ) {
+                BreezeSettingsToggleRow(
+                    title: breezeText("启用 PiP 画中画悬浮歌词", "Enable PiP Floating Lyrics", isEnglish: isEnglish),
                     isOn: Binding(
                         get: { viewModel.pipEngine.preferences.enabled },
                         set: { enabled in
@@ -462,28 +452,37 @@ public struct SettingsLyricsView: View {
                             }
                             viewModel.pipEngine.setEnabled(enabled, startImmediatelyIfPlaying: false)
                         }
-                    )
+                    ),
+                    accentColor: palette.cyanAccent,
+                    isDisabled: !viewModel.permissions.pipFloatingLyricEnabled
                 )
-                .disabled(!viewModel.permissions.pipFloatingLyricEnabled)
 
                 if viewModel.pipEngine.preferences.enabled {
-                    Toggle(
-                        "切回桌面自动拉起画中画",
+                    BreezeSettingsRowDivider()
+                    BreezeSettingsToggleRow(
+                        title: breezeText("切回桌面自动拉起画中画", "Auto Start PiP on Background", isEnglish: isEnglish),
                         isOn: Binding(
                             get: { viewModel.pipEngine.preferences.autoStartInBackground },
                             set: { v in viewModel.pipEngine.preferences.autoStartInBackground = v }
-                        )
+                        ),
+                        accentColor: palette.cyanAccent
                     )
 
-                    Picker(
-                        "画中画行模式",
-                        selection: Binding(
-                            get: { viewModel.pipEngine.preferences.lineMode },
-                            set: { v in viewModel.pipEngine.preferences.lineMode = v }
-                        )
-                    ) {
-                        ForEach(DesktopLyricLineMode.allCases, id: \.self) { mode in
-                            Text(mode.label).tag(mode)
+                    BreezeSettingsRowDivider()
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text(breezeText("画中画行模式", "PiP Line Mode", isEnglish: isEnglish))
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(palette.textSecondary)
+                        BreezeFlowChipLayout(horizontalSpacing: 8, verticalSpacing: 8) {
+                            ForEach(DesktopLyricLineMode.allCases, id: \.self) { mode in
+                                BreezeBorderlessChoicePill(
+                                    label: mode.label,
+                                    isSelected: viewModel.pipEngine.preferences.lineMode == mode,
+                                    accentColor: palette.cyanAccent
+                                ) {
+                                    viewModel.pipEngine.preferences.lineMode = mode
+                                }
+                            }
                         }
                     }
 
@@ -496,30 +495,43 @@ public struct SettingsLyricsView: View {
                         }
                     } label: {
                         Label(
-                            viewModel.pipEngine.isPictureInPictureActive ? "关闭画中画窗口" : "立即预览画中画悬浮歌词",
+                            viewModel.pipEngine.isPictureInPictureActive
+                                ? breezeText("关闭画中画窗口", "Close PiP Window", isEnglish: isEnglish)
+                                : breezeText("立即预览画中画悬浮歌词", "Preview PiP Floating Lyrics", isEnglish: isEnglish),
                             systemImage: viewModel.pipEngine.isPictureInPictureActive ? "pip.exit" : "pip.enter"
                         )
+                        .font(.system(size: 13.5, weight: .bold, design: .rounded))
+                        .foregroundStyle(palette.cyanAccent)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 11)
+                        .background(palette.cyanAccent.opacity(0.14), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                     }
+                    .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.96))
                 }
 
-                Toggle(
-                    "锁屏与蓝牙 AVRCP 实时歌词",
+                BreezeSettingsRowDivider()
+                BreezeSettingsToggleRow(
+                    title: breezeText("锁屏与蓝牙 AVRCP 实时歌词", "Lock Screen & AVRCP Lyrics", isEnglish: isEnglish),
                     isOn: Binding(
                         get: { viewModel.playbackPreferences.avrcpLockScreenLyricEnabled },
                         set: { v in
                             BreezeHaptics.selection()
                             viewModel.updatePlaybackPreferences { $0.avrcpLockScreenLyricEnabled = v }
                         }
-                    )
+                    ),
+                    accentColor: palette.cyanAccent
                 )
-            } header: {
-                Text("画中画与系统外设歌词")
-            } footer: {
-                Text("通过 iOS 原生画中画（CVPixelBufferPool 零分配复用）呈现 60fps 悬浮逐字歌词，并同步至蓝牙外设及锁屏媒体中心。")
             }
 
-            Section {
-                Toggle(
+            BreezeSettingsSectionCard(
+                title: breezeText("实验性灵动岛歌词", "Dynamic Island Live Lyrics", isEnglish: isEnglish),
+                symbolName: "sparkles.rectangle.stack.fill",
+                accentColor: palette.amberAccent
+            ) {
+                BreezeSettingsToggleRow(
+                    title: breezeText("灵动岛 Live Activity 歌词", "Live Activity Lyrics", isEnglish: isEnglish),
+                    subtitle: viewModel.liveActivityManager.statusDescription,
+                    badgeText: breezeText("实验性", "Beta", isEnglish: isEnglish),
                     isOn: Binding(
                         get: { viewModel.liveActivityManager.isEnabled },
                         set: { enabled in
@@ -527,24 +539,9 @@ public struct SettingsLyricsView: View {
                             viewModel.liveActivityManager.isEnabled = enabled
                             viewModel.liveActivityManager.refreshSystemAuthorizationStatus()
                         }
-                    )
-                ) {
-                    VStack(alignment: .leading, spacing: 3) {
-                        HStack(spacing: 6) {
-                            Text("灵动岛 Live Activity 歌词")
-                                .font(.system(size: 15, weight: .medium))
-                            Text("实验性")
-                                .font(.system(size: 10, weight: .bold))
-                                .foregroundStyle(palette.amberAccent)
-                                .padding(.horizontal, 6)
-                                .padding(.vertical, 2)
-                                .background(palette.amberAccent.opacity(0.16), in: Capsule())
-                        }
-                        Text(viewModel.liveActivityManager.statusDescription)
-                            .font(.system(size: 12))
-                            .foregroundStyle(palette.textSecondary)
-                    }
-                }
+                    ),
+                    accentColor: palette.amberAccent
+                )
 
                 HStack(alignment: .top, spacing: 10) {
                     Image(systemName: "info.circle.fill")
@@ -554,14 +551,10 @@ public struct SettingsLyricsView: View {
                         .font(.system(size: 12))
                         .foregroundStyle(palette.textSecondary)
                 }
-                .padding(.vertical, 4)
-            } header: {
-                Text("实验性灵动岛歌词")
+                .padding(12)
+                .background(palette.surfaceVariant.opacity(0.65), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
             }
         }
-        .listStyle(.insetGrouped)
-        .navigationTitle("歌词与悬浮显示")
-        .navigationBarTitleDisplayMode(.inline)
         .onAppear {
             viewModel.liveActivityManager.refreshSystemAuthorizationStatus()
         }
@@ -635,21 +628,6 @@ public struct SettingsLyricsView: View {
         )
     }
 
-    private func offsetQuickStepButton(_ title: String, action: @escaping () -> Void) -> some View {
-        Button {
-            BreezeHaptics.selection()
-            action()
-        } label: {
-            Text(title)
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(palette.brandPrimary)
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 6)
-                .background(palette.brandPrimary.opacity(0.12), in: Capsule())
-        }
-        .buttonStyle(.plain)
-    }
-
     private func formattedOffsetMs(_ ms: Int64) -> String {
         if ms == 0 { return "0 ms" }
         return ms > 0 ? "+\(ms) ms" : "\(ms) ms"
@@ -665,6 +643,8 @@ public struct SettingsLyricsView: View {
 /// - 简洁原生 iOS 3 步主屏添加指南。
 public struct SettingsWidgetStudioView: View {
     @Environment(\.breezeThemePalette) private var palette
+    @Environment(\.breezeIsEnglishUI) private var isEnglish
+    @Environment(\.breezeSettingsEmbeddedInSplit) private var embeddedInSplit
     @Environment(\.colorScheme) private var systemColorScheme
     @Bindable public var viewModel: SettingsViewModel
 
@@ -680,30 +660,27 @@ public struct SettingsWidgetStudioView: View {
     public var body: some View {
         let cfg = viewModel.widgetConfig
 
-        List {
-            Section {
+        BreezeSettingsPageContainer(
+            title: breezeText("桌面小组件", "Home & Lock Widgets", isEnglish: isEnglish),
+            showsBackButton: !embeddedInSplit
+        ) {
+            BreezeSettingsSectionCard(
+                title: breezeText("实时交互预览（\(selectedSizeFamily.label)）", "Live Preview (\(selectedSizeFamily.gridSpec))", isEnglish: isEnglish),
+                symbolName: "square.grid.2x2.fill",
+                accentColor: palette.brandPrimary
+            ) {
                 VStack(spacing: 12) {
-                    // 规格切换与模拟壁纸明暗切换
                     HStack {
                         ScrollView(.horizontal, showsIndicators: false) {
-                            HStack(spacing: 6) {
+                            HStack(spacing: 8) {
                                 ForEach(BreezeWidgetSizeFamily.allCases, id: \.self) { family in
-                                    let active = selectedSizeFamily == family
-                                    Button {
-                                        BreezeHaptics.selection()
+                                    BreezeBorderlessChoicePill(
+                                        label: family.gridSpec,
+                                        isSelected: selectedSizeFamily == family,
+                                        accentColor: palette.brandPrimary
+                                    ) {
                                         selectedSizeFamily = family
-                                    } label: {
-                                        Text(family.gridSpec)
-                                            .font(.system(size: 12, weight: active ? .bold : .medium))
-                                            .foregroundStyle(active ? .white : palette.textSecondary)
-                                            .padding(.horizontal, 10)
-                                            .padding(.vertical, 5)
-                                            .background(
-                                                Capsule()
-                                                    .fill(active ? palette.brandPrimary : palette.surfaceVariant)
-                                            )
                                     }
-                                    .buttonStyle(.plain)
                                 }
                             }
                         }
@@ -713,16 +690,15 @@ public struct SettingsWidgetStudioView: View {
                             previewOnDarkWallpaper.toggle()
                         } label: {
                             Image(systemName: previewOnDarkWallpaper ? "moon.stars.fill" : "sun.max.fill")
-                                .font(.system(size: 13, weight: .semibold))
+                                .font(.system(size: 13.5, weight: .semibold))
                                 .foregroundStyle(previewOnDarkWallpaper ? palette.amberAccent : palette.brandPrimary)
-                                .frame(width: 30, height: 30)
+                                .frame(width: 32, height: 32)
                                 .background(palette.surfaceVariant, in: Circle())
                         }
                         .buttonStyle(.plain)
                         .accessibilityLabel("切换模拟壁纸明暗")
                     }
 
-                    // 模拟 iOS 桌面壁纸上的小组件实时预览
                     ZStack {
                         RoundedRectangle(cornerRadius: 22, style: .continuous)
                             .fill(
@@ -744,13 +720,13 @@ public struct SettingsWidgetStudioView: View {
                     }
                     .frame(minHeight: selectedSizeFamily == .large4x4 ? 255 : 185)
                 }
-                .padding(.vertical, 6)
-                .listRowInsets(EdgeInsets(top: 10, leading: 14, bottom: 10, trailing: 14))
-            } header: {
-                Text("实时交互预览（\(selectedSizeFamily.label)）")
             }
 
-            Section("5 款精选一键预设") {
+            BreezeSettingsSectionCard(
+                title: breezeText("5 款精选一键预设", "5 Curated Presets", isEnglish: isEnglish),
+                symbolName: "wand.and.stars",
+                accentColor: palette.brandPrimary
+            ) {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 10) {
                         ForEach(BreezeWidgetPreset.allPresets) { preset in
@@ -776,71 +752,74 @@ public struct SettingsWidgetStudioView: View {
                                         .foregroundStyle(palette.textSecondary)
                                         .lineLimit(1)
                                 }
-                                .frame(width: 132, alignment: .leading)
+                                .frame(width: 136, alignment: .leading)
                                 .padding(.horizontal, 12)
                                 .padding(.vertical, 10)
                                 .background(
                                     RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                        .fill(isMatched ? palette.brandPrimary.opacity(0.14) : palette.surfaceVariant)
-                                        .overlay(
-                                            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                                .strokeBorder(
-                                                    isMatched ? palette.brandPrimary : palette.divider,
-                                                    lineWidth: isMatched ? 1.2 : 0.7
-                                                )
-                                        )
+                                        .fill(isMatched ? palette.brandPrimary.opacity(0.18) : palette.surfaceVariant.opacity(0.8))
                                 )
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.95))
                         }
                     }
-                    .padding(.vertical, 4)
                 }
             }
 
-            Section("小组件外观自定义") {
-                Picker(
-                    "卡片风格",
-                    selection: Binding(
-                        get: { cfg.style },
-                        set: { style in
-                            BreezeHaptics.selection()
-                            viewModel.updateWidgetConfig { $0.style = style }
+            BreezeSettingsSectionCard(
+                title: breezeText("小组件外观自定义", "Widget Appearance", isEnglish: isEnglish),
+                symbolName: "slider.horizontal.3",
+                accentColor: palette.brandPrimary
+            ) {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(breezeText("卡片风格", "Card Style", isEnglish: isEnglish))
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(palette.textSecondary)
+                    BreezeFlowChipLayout(horizontalSpacing: 8, verticalSpacing: 8) {
+                        ForEach(BreezeWidgetStyle.allCases, id: \.self) { style in
+                            BreezeBorderlessChoicePill(
+                                label: style.shortLabel,
+                                isSelected: cfg.style == style,
+                                accentColor: palette.brandPrimary
+                            ) {
+                                viewModel.updateWidgetConfig { $0.style = style }
+                            }
                         }
-                    )
-                ) {
-                    ForEach(BreezeWidgetStyle.allCases, id: \.self) { style in
-                        Text(style.shortLabel).tag(style)
+                    }
+                    Text(cfg.style.subtitle)
+                        .font(.system(size: 12))
+                        .foregroundStyle(palette.textSecondary)
+                }
+
+                BreezeSettingsRowDivider()
+
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(breezeText("配色主题", "Widget Theme", isEnglish: isEnglish))
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(palette.textSecondary)
+                    BreezeFlowChipLayout(horizontalSpacing: 8, verticalSpacing: 8) {
+                        ForEach(BreezeWidgetThemeMode.allCases, id: \.self) { mode in
+                            BreezeBorderlessChoicePill(
+                                label: mode.label,
+                                isSelected: cfg.themeMode == mode,
+                                accentColor: palette.brandPrimary
+                            ) {
+                                viewModel.updateWidgetConfig { $0.themeMode = mode }
+                            }
+                        }
                     }
                 }
-                .pickerStyle(.segmented)
 
-                Text(cfg.style.subtitle)
-                    .font(.system(size: 12))
-                    .foregroundStyle(palette.textSecondary)
-
-                Picker(
-                    "配色主题",
-                    selection: Binding(
-                        get: { cfg.themeMode },
-                        set: { mode in
-                            BreezeHaptics.selection()
-                            viewModel.updateWidgetConfig { $0.themeMode = mode }
-                        }
-                    )
-                ) {
-                    ForEach(BreezeWidgetThemeMode.allCases, id: \.self) { mode in
-                        Text(mode.label).tag(mode)
-                    }
-                }
+                BreezeSettingsRowDivider()
 
                 VStack(alignment: .leading, spacing: 6) {
                     HStack {
-                        Text("卡片不透明度")
-                            .font(.system(size: 15, weight: .medium))
+                        Text(breezeText("卡片不透明度", "Card Opacity", isEnglish: isEnglish))
+                            .font(.system(size: 14.5, weight: .semibold))
+                            .foregroundStyle(palette.textPrimary)
                         Spacer()
                         Text("\(Int(round(cfg.sanitizedBackgroundAlpha * 100)))%")
-                            .font(.system(size: 13, weight: .semibold, design: .monospaced))
+                            .font(.system(size: 13, weight: .bold, design: .rounded).monospacedDigit())
                             .foregroundStyle(palette.brandPrimary)
                     }
                     Slider(
@@ -851,50 +830,45 @@ public struct SettingsWidgetStudioView: View {
                         in: Double(BreezeWidgetConfig.minBackgroundAlpha) ... Double(BreezeWidgetConfig.maxBackgroundAlpha),
                         step: 0.02
                     )
+                    .tint(palette.brandPrimary)
                 }
 
-                Toggle(
-                    "封面动态取色",
-                    isOn: Binding(
-                        get: { cfg.dynamicCoverColor },
-                        set: { v in viewModel.updateWidgetConfig { $0.dynamicCoverColor = v } }
-                    )
+                BreezeSettingsRowDivider()
+                BreezeSettingsToggleRow(
+                    title: breezeText("封面动态取色", "Dynamic Cover Tint", isEnglish: isEnglish),
+                    isOn: Binding(get: { cfg.dynamicCoverColor }, set: { v in viewModel.updateWidgetConfig { $0.dynamicCoverColor = v } }),
+                    accentColor: palette.brandPrimary
                 )
-
-                Toggle(
-                    "显示同步歌词",
-                    isOn: Binding(
-                        get: { cfg.showLyric },
-                        set: { v in viewModel.updateWidgetConfig { $0.showLyric = v } }
-                    )
+                BreezeSettingsRowDivider()
+                BreezeSettingsToggleRow(
+                    title: breezeText("显示同步歌词", "Show Synced Lyrics", isEnglish: isEnglish),
+                    isOn: Binding(get: { cfg.showLyric }, set: { v in viewModel.updateWidgetConfig { $0.showLyric = v } }),
+                    accentColor: palette.brandPrimary
                 )
-
-                Toggle(
-                    "显示无损 / Hi-Res 音质徽标",
-                    isOn: Binding(
-                        get: { cfg.showQualityBadge },
-                        set: { v in viewModel.updateWidgetConfig { $0.showQualityBadge = v } }
-                    )
+                BreezeSettingsRowDivider()
+                BreezeSettingsToggleRow(
+                    title: breezeText("显示无损 / Hi-Res 音质徽标", "Show Quality Badge", isEnglish: isEnglish),
+                    isOn: Binding(get: { cfg.showQualityBadge }, set: { v in viewModel.updateWidgetConfig { $0.showQualityBadge = v } }),
+                    accentColor: palette.brandPrimary
                 )
-
-                Toggle(
-                    "显示播放进度条",
-                    isOn: Binding(
-                        get: { cfg.showProgressBar },
-                        set: { v in viewModel.updateWidgetConfig { $0.showProgressBar = v } }
-                    )
+                BreezeSettingsRowDivider()
+                BreezeSettingsToggleRow(
+                    title: breezeText("显示播放进度条", "Show Progress Bar", isEnglish: isEnglish),
+                    isOn: Binding(get: { cfg.showProgressBar }, set: { v in viewModel.updateWidgetConfig { $0.showProgressBar = v } }),
+                    accentColor: palette.brandPrimary
                 )
             }
 
-            Section("iOS 主屏 / 锁屏添加 3 步指南") {
+            BreezeSettingsSectionCard(
+                title: breezeText("iOS 主屏 / 锁屏添加 3 步指南", "How to Add to Home Screen", isEnglish: isEnglish),
+                symbolName: "plus.square.on.square",
+                accentColor: palette.brandPrimary
+            ) {
                 guideStepRow(number: 1, title: "长按主屏幕空白区域", detail: "待桌面图标开始抖动后，轻点左上角「+」按钮（iOS 18 点击「编辑 → 添加小组件」）。")
                 guideStepRow(number: 2, title: "搜索「微风音乐」", detail: "左右滑动选择 2×2 海报方卡、4×2 杂志宽卡或 4×4 全景歌词台。")
                 guideStepRow(number: 3, title: "直接桌面交互控歌", detail: "支持 iOS 17+ 交互式小组件，直接在桌面轻点播放/暂停、切歌或收藏红心，无需打开 App。")
             }
         }
-        .listStyle(.insetGrouped)
-        .navigationTitle("桌面与锁屏小组件")
-        .navigationBarTitleDisplayMode(.inline)
         .onAppear {
             viewModel.reloadWidgetPreviewSnapshot()
         }
@@ -1234,6 +1208,8 @@ public struct SettingsWidgetStudioView: View {
 /// - 音量均衡与防削波保护。
 public struct SettingsAudioQualityView: View {
     @Environment(\.breezeThemePalette) private var palette
+    @Environment(\.breezeIsEnglishUI) private var isEnglish
+    @Environment(\.breezeSettingsEmbeddedInSplit) private var embeddedInSplit
     @Bindable public var viewModel: SettingsViewModel
 
     public init(viewModel: SettingsViewModel) {
@@ -1243,73 +1219,75 @@ public struct SettingsAudioQualityView: View {
     public var body: some View {
         let prefs = viewModel.playbackPreferences
 
-        List {
-            Section {
+        BreezeSettingsPageContainer(
+            title: breezeText("音质与音效", "Audio Quality & DSP", isEnglish: isEnglish),
+            showsBackButton: !embeddedInSplit
+        ) {
+            BreezeSettingsSectionCard(
+                title: breezeText("默认在线播放音质", "Default Streaming Quality", isEnglish: isEnglish),
+                symbolName: "hifispeaker.fill",
+                accentColor: palette.mintAccent
+            ) {
                 ForEach(AudioQuality.allCases, id: \.self) { quality in
-                    let isSelected = prefs.defaultOnlineQuality == quality
-                    Button {
-                        BreezeHaptics.selection()
+                    BreezeSettingsRadioCardRow(
+                        title: quality.label,
+                        subtitle: breezeText("参考码率 ~\(quality.nominalBitrateKbps) kbps · 缺档自动顺延", "~\(quality.nominalBitrateKbps) kbps · Auto fallback", isEnglish: isEnglish),
+                        isSelected: prefs.defaultOnlineQuality == quality,
+                        accentColor: palette.mintAccent
+                    ) {
                         viewModel.updatePlaybackPreferences { $0.defaultOnlineQuality = quality }
-                    } label: {
-                        HStack {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(quality.label)
-                                    .font(.system(size: 15, weight: .semibold))
-                                    .foregroundStyle(palette.textPrimary)
-                                Text("参考码率 ~\(quality.nominalBitrateKbps) kbps · 缺档自动顺延")
-                                    .font(.system(size: 12))
-                                    .foregroundStyle(palette.textSecondary)
-                            }
-                            Spacer()
-                            if isSelected {
-                                Image(systemName: "checkmark")
-                                    .font(.system(size: 14, weight: .bold))
-                                    .foregroundStyle(palette.brandPrimary)
-                            }
-                        }
-                        .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
                 }
-            } header: {
-                Text("默认在线播放音质")
             }
 
-            Section {
-                Toggle(
-                    "蜂窝移动网络自动省流",
+            BreezeSettingsSectionCard(
+                title: breezeText("移动网络省流策略", "Cellular Data Saver", isEnglish: isEnglish),
+                symbolName: "antenna.radiowaves.left.and.right",
+                accentColor: palette.mintAccent,
+                footerNote: breezeText(
+                    "通过系统 NWPathMonitor 实时感知 Wi-Fi 与蜂窝切换，无损曲目在已命中的磁盘缓存中仍可零流量播放。",
+                    "Detects Wi-Fi/Cellular switches via NWPathMonitor; cached lossless tracks play with zero data.",
+                    isEnglish: isEnglish
+                )
+            ) {
+                BreezeSettingsToggleRow(
+                    title: breezeText("蜂窝移动网络自动省流", "Limit Quality on Cellular", isEnglish: isEnglish),
                     isOn: Binding(
                         get: { prefs.cellularDataSaverEnabled },
                         set: { v in
                             BreezeHaptics.selection()
                             viewModel.updatePlaybackPreferences { $0.cellularDataSaverEnabled = v }
                         }
-                    )
+                    ),
+                    accentColor: palette.mintAccent
                 )
 
                 if prefs.cellularDataSaverEnabled {
-                    Picker(
-                        "蜂窝最高音质上限",
-                        selection: Binding(
-                            get: { prefs.cellularMaxQuality },
-                            set: { q in
-                                BreezeHaptics.selection()
-                                viewModel.updatePlaybackPreferences { $0.cellularMaxQuality = q }
+                    BreezeSettingsRowDivider()
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text(breezeText("蜂窝最高音质上限", "Cellular Max Quality", isEnglish: isEnglish))
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(palette.textSecondary)
+                        BreezeFlowChipLayout(horizontalSpacing: 8, verticalSpacing: 8) {
+                            ForEach([AudioQuality.standard, .high, .lossless], id: \.self) { q in
+                                BreezeBorderlessChoicePill(
+                                    label: q.label,
+                                    isSelected: prefs.cellularMaxQuality == q,
+                                    accentColor: palette.mintAccent
+                                ) {
+                                    viewModel.updatePlaybackPreferences { $0.cellularMaxQuality = q }
+                                }
                             }
-                        )
-                    ) {
-                        Text(AudioQuality.standard.label).tag(AudioQuality.standard)
-                        Text(AudioQuality.high.label).tag(AudioQuality.high)
-                        Text(AudioQuality.lossless.label).tag(AudioQuality.lossless)
+                        }
                     }
                 }
-            } header: {
-                Text("移动网络省流策略")
-            } footer: {
-                Text("通过系统 NWPathMonitor 实时感知 Wi-Fi 与蜂窝切换，无损曲目在已命中的磁盘缓存中仍可零流量播放。")
             }
 
-            Section("64-bit 声学调音工作台") {
+            BreezeSettingsSectionCard(
+                title: breezeText("64-bit 声学调音工作台", "64-bit Mastering DSP Studio", isEnglish: isEnglish),
+                symbolName: "slider.vertical.3",
+                accentColor: palette.mintAccent
+            ) {
                 Button {
                     BreezeHaptics.mediumImpact()
                     if let openStudio = viewModel.onOpenAudioEffectStudio {
@@ -1333,8 +1311,8 @@ public struct SettingsAudioQualityView: View {
                             )
 
                         VStack(alignment: .leading, spacing: 2) {
-                            Text("打开 64-bit 母带声学工作台")
-                                .font(.system(size: 15, weight: .semibold))
+                            Text(breezeText("打开 64-bit 母带声学工作台", "Open Mastering DSP Workbench", isEnglish: isEnglish))
+                                .font(.system(size: 14.5, weight: .bold))
                                 .foregroundStyle(palette.textPrimary)
                             Text("36 款官方预设 · 10 段参量 PEQ · 哈曼参考曲线 · 零失真硬限幅")
                                 .font(.system(size: 12))
@@ -1347,31 +1325,35 @@ public struct SettingsAudioQualityView: View {
                             .font(.system(size: 12, weight: .semibold))
                             .foregroundStyle(palette.textTertiary)
                     }
-                    .padding(.vertical, 4)
+                    .padding(12)
+                    .background(palette.surfaceVariant.opacity(0.65), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
                     .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.97))
 
-                Toggle(
-                    "音量响度均衡 (ReplayGain)",
+                BreezeSettingsRowDivider()
+
+                BreezeSettingsToggleRow(
+                    title: breezeText("音量响度均衡 (ReplayGain)", "Volume Normalization (ReplayGain)", isEnglish: isEnglish),
                     isOn: Binding(
                         get: { prefs.volumeNormalizationEnabled },
                         set: { v in viewModel.updatePlaybackPreferences { $0.volumeNormalizationEnabled = v } }
-                    )
+                    ),
+                    accentColor: palette.mintAccent
                 )
 
-                Toggle(
-                    "64-bit 防削波母带限幅",
+                BreezeSettingsRowDivider()
+
+                BreezeSettingsToggleRow(
+                    title: breezeText("64-bit 防削波母带限幅", "64-bit Anti-Clipping Limiter", isEnglish: isEnglish),
                     isOn: Binding(
                         get: { prefs.antiClipEnabled },
                         set: { v in viewModel.updatePlaybackPreferences { $0.antiClipEnabled = v } }
-                    )
+                    ),
+                    accentColor: palette.mintAccent
                 )
             }
         }
-        .listStyle(.insetGrouped)
-        .navigationTitle("音质与声学调音")
-        .navigationBarTitleDisplayMode(.inline)
     }
 }
 
@@ -1380,6 +1362,8 @@ public struct SettingsAudioQualityView: View {
 /// 播放行为、Crossfade、音频焦点共存与耳机外设控制设置页。
 public struct SettingsPlaybackControlView: View {
     @Environment(\.breezeThemePalette) private var palette
+    @Environment(\.breezeIsEnglishUI) private var isEnglish
+    @Environment(\.breezeSettingsEmbeddedInSplit) private var embeddedInSplit
     @Bindable public var viewModel: SettingsViewModel
 
     public init(viewModel: SettingsViewModel) {
@@ -1389,16 +1373,24 @@ public struct SettingsPlaybackControlView: View {
     public var body: some View {
         let prefs = viewModel.playbackPreferences
 
-        List {
-            Section {
+        BreezeSettingsPageContainer(
+            title: breezeText("播放与外设", "Playback & Peripherals", isEnglish: isEnglish),
+            showsBackButton: !embeddedInSplit
+        ) {
+            BreezeSettingsSectionCard(
+                title: breezeText("播放衔接与探索体验", "Transitions & Playback", isEnglish: isEnglish),
+                symbolName: "waveform.path",
+                accentColor: palette.coralAccent
+            ) {
                 VStack(alignment: .leading, spacing: 6) {
                     HStack {
-                        Text("Crossfade 跨曲淡入淡出")
-                            .font(.system(size: 15, weight: .medium))
+                        Text(breezeText("Crossfade 跨曲淡入淡出", "Crossfade Duration", isEnglish: isEnglish))
+                            .font(.system(size: 14.5, weight: .semibold))
+                            .foregroundStyle(palette.textPrimary)
                         Spacer()
-                        Text(prefs.crossfadeSeconds == 0 ? "关闭" : "\(prefs.crossfadeSeconds) 秒")
-                            .font(.system(size: 13, weight: .semibold, design: .monospaced))
-                            .foregroundStyle(palette.brandPrimary)
+                        Text(prefs.crossfadeSeconds == 0 ? breezeText("关闭", "Off", isEnglish: isEnglish) : "\(prefs.crossfadeSeconds) s")
+                            .font(.system(size: 13, weight: .bold, design: .rounded).monospacedDigit())
+                            .foregroundStyle(palette.coralAccent)
                     }
                     Slider(
                         value: Binding(
@@ -1410,85 +1402,55 @@ public struct SettingsPlaybackControlView: View {
                         in: 0 ... 12,
                         step: 1
                     )
+                    .tint(palette.coralAccent)
                 }
 
-                Toggle(
+                BreezeSettingsRowDivider()
+
+                BreezeSettingsToggleRow(
+                    title: breezeText("启动自动恢复上次播放进度", "Resume Playback on Launch", isEnglish: isEnglish),
+                    subtitle: isEnglish ? nil : "冷启动时预加载上次播放曲目与磁盘缓存窗口，实现零等待续播",
                     isOn: Binding(
                         get: { prefs.autoResumeOnLaunch },
                         set: { v in
                             BreezeHaptics.selection()
                             viewModel.updatePlaybackPreferences { $0.autoResumeOnLaunch = v }
                         }
-                    )
-                ) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("启动自动恢复上次播放进度")
-                            .font(.system(size: 15, weight: .medium))
-                        Text("冷启动时预加载上次播放曲目与磁盘缓存窗口，实现零等待续播")
-                            .font(.system(size: 12))
-                            .foregroundStyle(palette.textSecondary)
-                    }
-                }
+                    ),
+                    accentColor: palette.coralAccent
+                )
 
-                Toggle(
+                BreezeSettingsRowDivider()
+
+                BreezeSettingsToggleRow(
+                    title: breezeText("高潮速刷模式", "Chorus 30s Preview Mode", isEnglish: isEnglish),
+                    subtitle: isEnglish ? nil : "在发现歌单或私人 FM 浏览时直达歌曲副歌高潮片段",
                     isOn: Binding(
                         get: { prefs.climaxPreviewEnabled },
                         set: { v in
                             BreezeHaptics.selection()
                             viewModel.updatePlaybackPreferences { $0.climaxPreviewEnabled = v }
                         }
-                    )
-                ) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("高潮速刷模式")
-                            .font(.system(size: 15, weight: .medium))
-                        Text("在发现歌单或私人 FM 浏览时直达歌曲副歌高潮片段")
-                            .font(.system(size: 12))
-                            .foregroundStyle(palette.textSecondary)
-                    }
-                }
-            } header: {
-                Text("播放衔接与探索体验")
+                    ),
+                    accentColor: palette.coralAccent
+                )
             }
 
-            Section {
+            BreezeSettingsSectionCard(
+                title: breezeText("音频焦点共存模式 (AVAudioSession)", "Audio Focus & Mixing", isEnglish: isEnglish),
+                symbolName: "speaker.wave.3.fill",
+                accentColor: palette.coralAccent
+            ) {
                 ForEach(AudioFocusMode.allCases, id: \.self) { mode in
-                    let isSelected = prefs.audioFocusMode == mode
-                    Button {
-                        BreezeHaptics.selection()
+                    BreezeSettingsRadioCardRow(
+                        title: mode.label,
+                        subtitle: mode.subtitle,
+                        badgeText: mode.isExperimentalOnIOS ? breezeText("实验", "Beta", isEnglish: isEnglish) : nil,
+                        isSelected: prefs.audioFocusMode == mode,
+                        accentColor: palette.coralAccent
+                    ) {
                         viewModel.updatePlaybackPreferences { $0.audioFocusMode = mode }
-                    } label: {
-                        HStack(alignment: .top, spacing: 10) {
-                            VStack(alignment: .leading, spacing: 3) {
-                                HStack(spacing: 6) {
-                                    Text(mode.label)
-                                        .font(.system(size: 15, weight: .semibold))
-                                        .foregroundStyle(palette.textPrimary)
-                                    if mode.isExperimentalOnIOS {
-                                        Text("实验")
-                                            .font(.system(size: 10, weight: .bold))
-                                            .foregroundStyle(palette.amberAccent)
-                                            .padding(.horizontal, 6)
-                                            .padding(.vertical, 2)
-                                            .background(palette.amberAccent.opacity(0.16), in: Capsule())
-                                    }
-                                }
-                                Text(mode.subtitle)
-                                    .font(.system(size: 12))
-                                    .foregroundStyle(palette.textSecondary)
-                            }
-                            Spacer()
-                            if isSelected {
-                                Image(systemName: "checkmark")
-                                    .font(.system(size: 14, weight: .bold))
-                                    .foregroundStyle(palette.brandPrimary)
-                                    .padding(.top, 2)
-                            }
-                        }
-                        .padding(.vertical, 2)
-                        .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
                 }
 
                 if let limitation = prefs.audioFocusMode.iosLimitationNotice {
@@ -1500,39 +1462,35 @@ public struct SettingsPlaybackControlView: View {
                             .font(.system(size: 12, weight: .medium))
                             .foregroundStyle(palette.textSecondary)
                     }
-                    .padding(.vertical, 4)
+                    .padding(12)
+                    .background(palette.surfaceVariant.opacity(0.65), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                 }
-            } header: {
-                Text("音频焦点共存模式 (AVAudioSession)")
             }
 
-            Section {
-                Toggle(
+            BreezeSettingsSectionCard(
+                title: breezeText("耳机与外设控制", "Headphones & Remotes", isEnglish: isEnglish),
+                symbolName: "headphones",
+                accentColor: palette.coralAccent,
+                footerNote: breezeText(
+                    "蓝牙耳机单双击切歌、AirPods 摘戴检测与控制中心播控由 iOS 系统原生 MPRemoteCommandCenter 统一接管。",
+                    "Bluetooth remote controls, AirPods ear detection, and Control Center are handled natively via MPRemoteCommandCenter.",
+                    isEnglish: isEnglish
+                )
+            ) {
+                BreezeSettingsToggleRow(
+                    title: breezeText("耳机断开或拔出时自动暂停", "Pause on Headphone Disconnect", isEnglish: isEnglish),
+                    subtitle: isEnglish ? nil : "监听系统路由变更通知，断开蓝牙或有线耳机瞬间立即暂停防外放",
                     isOn: Binding(
                         get: { prefs.pauseOnHeadphoneUnplug },
                         set: { v in
                             BreezeHaptics.selection()
                             viewModel.updatePlaybackPreferences { $0.pauseOnHeadphoneUnplug = v }
                         }
-                    )
-                ) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("耳机断开或拔出时自动暂停")
-                            .font(.system(size: 15, weight: .medium))
-                        Text("监听系统路由变更通知，断开蓝牙或有线耳机瞬间立即暂停防外放")
-                            .font(.system(size: 12))
-                            .foregroundStyle(palette.textSecondary)
-                    }
-                }
-            } header: {
-                Text("耳机与外设控制")
-            } footer: {
-                Text("蓝牙耳机单双击切歌、AirPods 摘戴检测与控制中心播控由 iOS 系统原生 MPRemoteCommandCenter 统一接管。")
+                    ),
+                    accentColor: palette.coralAccent
+                )
             }
         }
-        .listStyle(.insetGrouped)
-        .navigationTitle("播放与外设控制")
-        .navigationBarTitleDisplayMode(.inline)
     }
 }
 
@@ -1546,6 +1504,8 @@ public struct SettingsPlaybackControlView: View {
 /// - 净盘重置端侧口味画像。
 public struct SettingsRecommendationPreferenceView: View {
     @Environment(\.breezeThemePalette) private var palette
+    @Environment(\.breezeIsEnglishUI) private var isEnglish
+    @Environment(\.breezeSettingsEmbeddedInSplit) private var embeddedInSplit
     @Bindable public var viewModel: SettingsViewModel
     @State private var showResetConfirmDialog: Bool = false
 
@@ -1557,138 +1517,144 @@ public struct SettingsRecommendationPreferenceView: View {
         let binding = viewModel.recommendationBinding
         let pref = binding.preference
 
-        List {
+        BreezeSettingsPageContainer(
+            title: breezeText("推荐偏好", "Recommendations", isEnglish: isEnglish),
+            showsBackButton: !embeddedInSplit
+        ) {
             // 口味画像概览
-            Section {
-                VStack(alignment: .leading, spacing: 10) {
-                    HStack {
-                        Label("端侧口味画像", systemImage: "sparkles")
-                            .font(.system(size: 15, weight: .bold))
-                            .foregroundStyle(palette.brandPrimary)
-                        Spacer()
-                        if let refresh = binding.onRefreshFromCloud {
-                            Button {
-                                BreezeHaptics.lightImpact()
-                                Task { await refresh() }
-                            } label: {
-                                if binding.isSyncingCloud {
-                                    ProgressView().controlSize(.small)
-                                } else {
-                                    Label("同步云端", systemImage: "arrow.triangle.2.circlepath")
-                                        .font(.system(size: 12, weight: .semibold))
-                                }
-                            }
-                            .buttonStyle(.borderless)
-                        }
-                    }
-
+            BreezeSettingsSectionCard(
+                title: breezeText("端侧口味画像", "On-Device Taste Profile", isEnglish: isEnglish),
+                symbolName: "sparkles",
+                accentColor: palette.mintAccent
+            ) {
+                HStack {
                     Text(binding.tasteSummaryText)
                         .font(.system(size: 13))
                         .foregroundStyle(palette.textSecondary)
-
-                    HStack(spacing: 10) {
-                        tasteMetricChip(label: "已学歌手", value: "\(binding.learnedArtistCount)")
-                        tasteMetricChip(label: "正向完播", value: "\(binding.positiveEventCount)")
-                        tasteMetricChip(label: "快速跳过", value: "\(binding.quickSkipCount)")
+                    Spacer(minLength: 8)
+                    if let refresh = binding.onRefreshFromCloud {
+                        Button {
+                            BreezeHaptics.lightImpact()
+                            Task { await refresh() }
+                        } label: {
+                            if binding.isSyncingCloud {
+                                ProgressView().controlSize(.small)
+                            } else {
+                                Label(breezeText("同步云端", "Sync", isEnglish: isEnglish), systemImage: "arrow.triangle.2.circlepath")
+                                    .font(.system(size: 12, weight: .bold))
+                                    .foregroundStyle(palette.mintAccent)
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 6)
+                                    .background(palette.mintAccent.opacity(0.14), in: Capsule())
+                            }
+                        }
+                        .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.93))
                     }
                 }
-                .padding(.vertical, 4)
+
+                HStack(spacing: 10) {
+                    tasteMetricChip(label: breezeText("已学歌手", "Artists", isEnglish: isEnglish), value: "\(binding.learnedArtistCount)")
+                    tasteMetricChip(label: breezeText("正向完播", "Completed", isEnglish: isEnglish), value: "\(binding.positiveEventCount)")
+                    tasteMetricChip(label: breezeText("快速跳过", "Skips", isEnglish: isEnglish), value: "\(binding.quickSkipCount)")
+                }
 
                 if let feedback = viewModel.recommendationFeedbackMessage, !feedback.isEmpty {
                     Text(feedback)
-                        .font(.system(size: 12, weight: .medium))
+                        .font(.system(size: 12, weight: .semibold))
                         .foregroundStyle(palette.brandPrimary)
                 }
             }
 
             // 推荐模式 & FM 续杯
-            Section("推荐模式与私人 FM") {
+            BreezeSettingsSectionCard(
+                title: breezeText("推荐模式与私人 FM", "Mode & Personal FM", isEnglish: isEnglish),
+                symbolName: "slider.horizontal.3",
+                accentColor: palette.mintAccent
+            ) {
                 ForEach(RecommendationMode.allCases, id: \.self) { mode in
-                    let isSelected = pref.mode == mode
-                    Button {
-                        BreezeHaptics.selection()
+                    BreezeSettingsRadioCardRow(
+                        title: mode.label,
+                        subtitle: mode.shortDesc,
+                        isSelected: pref.mode == mode,
+                        accentColor: palette.mintAccent
+                    ) {
                         viewModel.updateRecommendationMode(mode)
-                    } label: {
-                        HStack {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(mode.label)
-                                    .font(.system(size: 15, weight: .semibold))
-                                    .foregroundStyle(palette.textPrimary)
-                                Text(mode.shortDesc)
-                                    .font(.system(size: 12))
-                                    .foregroundStyle(palette.textSecondary)
-                            }
-                            Spacer()
-                            if isSelected {
-                                Image(systemName: "checkmark")
-                                    .font(.system(size: 14, weight: .bold))
-                                    .foregroundStyle(palette.brandPrimary)
-                            }
-                        }
-                        .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
                 }
 
-                Toggle(
-                    "私人 FM 队列末尾自动续杯",
+                BreezeSettingsRowDivider()
+
+                BreezeSettingsToggleRow(
+                    title: breezeText("私人 FM 队列末尾自动续杯", "Auto-Refill Personal FM Queue", isEnglish: isEnglish),
                     isOn: Binding(
                         get: { pref.autoRefillEnabled },
                         set: { v in
                             BreezeHaptics.selection()
                             viewModel.updateRecommendationAutoRefill(v)
                         }
-                    )
+                    ),
+                    accentColor: palette.mintAccent
                 )
             }
 
             // 6 语种权重
-            Section {
-                ForEach(SongLangTag.languageTags, id: \.self) { tag in
+            BreezeSettingsSectionCard(
+                title: breezeText("音乐语种权重", "Language Weights", isEnglish: isEnglish),
+                symbolName: "globe.asia.australia.fill",
+                accentColor: palette.mintAccent,
+                footerNote: breezeText(
+                    "至少保留 1 项未屏蔽的主语种，系统将依据权重动态调节猜你喜欢与每日推荐占比。",
+                    "Keep at least 1 unblocked language so recommendation pools stay active.",
+                    isEnglish: isEnglish
+                )
+            ) {
+                ForEach(Array(SongLangTag.languageTags.enumerated()), id: \.element) { idx, tag in
                     intensityRow(for: tag, current: pref.intensityFor(tag))
+                    if idx < SongLangTag.languageTags.count - 1 {
+                        BreezeSettingsRowDivider()
+                    }
                 }
-            } header: {
-                Text("音乐语种权重")
-            } footer: {
-                Text("至少保留 1 项未屏蔽的主语种，系统将依据权重动态调节猜你喜欢与每日推荐占比。")
             }
 
             // 4 内容形态权重
-            Section("内容形态过滤与权重") {
-                ForEach(SongLangTag.contentTags, id: \.self) { tag in
+            BreezeSettingsSectionCard(
+                title: breezeText("内容形态过滤与权重", "Content Type Weights", isEnglish: isEnglish),
+                symbolName: "line.3.horizontal.decrease.circle.fill",
+                accentColor: palette.mintAccent
+            ) {
+                ForEach(Array(SongLangTag.contentTags.enumerated()), id: \.element) { idx, tag in
                     intensityRow(for: tag, current: pref.intensityFor(tag))
+                    if idx < SongLangTag.contentTags.count - 1 {
+                        BreezeSettingsRowDivider()
+                    }
                 }
             }
 
             // 15 曲风偏好标签
-            Section {
+            BreezeSettingsSectionCard(
+                title: breezeText("偏好曲风标签（已选 \(pref.enabledStyleIds.count) 项）", "Preferred Genres (\(pref.enabledStyleIds.count))", isEnglish: isEnglish),
+                symbolName: "music.quarternote.3",
+                accentColor: palette.violetAccent
+            ) {
                 BreezeFlowChipLayout(horizontalSpacing: 8, verticalSpacing: 8) {
                     ForEach(StylePrefTag.allCases, id: \.self) { tag in
-                        let enabled = pref.enabledStyleIds.contains(tag.id)
-                        Button {
-                            BreezeHaptics.selection()
+                        BreezeBorderlessChoicePill(
+                            label: tag.label,
+                            isSelected: pref.enabledStyleIds.contains(tag.id),
+                            accentColor: palette.violetAccent
+                        ) {
                             viewModel.toggleStyleTag(tag)
-                        } label: {
-                            Text(tag.label)
-                                .font(.system(size: 13, weight: enabled ? .semibold : .medium))
-                                .foregroundStyle(enabled ? .white : palette.textPrimary)
-                                .padding(.horizontal, 12)
-                                .padding(.vertical, 7)
-                                .background(
-                                    Capsule()
-                                        .fill(enabled ? palette.brandPrimary : palette.surfaceVariant)
-                                )
                         }
-                        .buttonStyle(.plain)
                     }
                 }
-                .padding(.vertical, 6)
-            } header: {
-                Text("偏好曲风标签（已选 \(pref.enabledStyleIds.count) 项）")
             }
 
             // 屏蔽黑名单管理
-            Section("推荐屏蔽黑名单") {
+            BreezeSettingsSectionCard(
+                title: breezeText("推荐屏蔽黑名单", "Blocked Songs & Artists", isEnglish: isEnglish),
+                symbolName: "hand.raised.slash.fill",
+                accentColor: palette.coralAccent
+            ) {
                 if pref.blacklistedSongs.isEmpty && pref.blacklistedSingers.isEmpty {
                     Text("暂无屏蔽的歌曲或歌手。播放私人 FM 点击「不喜欢」后会自动加入此处管理。")
                         .font(.system(size: 13))
@@ -1698,7 +1664,8 @@ public struct SettingsRecommendationPreferenceView: View {
                         HStack {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(entry.name)
-                                    .font(.system(size: 14, weight: .medium))
+                                    .font(.system(size: 14, weight: .semibold))
+                                    .foregroundStyle(palette.textPrimary)
                                 Text("已屏蔽单曲")
                                     .font(.system(size: 11))
                                     .foregroundStyle(palette.textSecondary)
@@ -1708,8 +1675,12 @@ public struct SettingsRecommendationPreferenceView: View {
                                 BreezeHaptics.lightImpact()
                                 viewModel.removeBlacklistedSong(entry)
                             }
-                            .font(.system(size: 12, weight: .semibold))
-                            .buttonStyle(.borderless)
+                            .font(.system(size: 12, weight: .bold))
+                            .foregroundStyle(palette.coralAccent)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 5)
+                            .background(palette.coralAccent.opacity(0.14), in: Capsule())
+                            .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.92))
                         }
                     }
 
@@ -1717,7 +1688,8 @@ public struct SettingsRecommendationPreferenceView: View {
                         HStack {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(entry.name)
-                                    .font(.system(size: 14, weight: .medium))
+                                    .font(.system(size: 14, weight: .semibold))
+                                    .foregroundStyle(palette.textPrimary)
                                 Text("已屏蔽歌手")
                                     .font(.system(size: 11))
                                     .foregroundStyle(palette.textSecondary)
@@ -1727,29 +1699,38 @@ public struct SettingsRecommendationPreferenceView: View {
                                 BreezeHaptics.lightImpact()
                                 viewModel.removeBlacklistedSinger(entry)
                             }
-                            .font(.system(size: 12, weight: .semibold))
-                            .buttonStyle(.borderless)
+                            .font(.system(size: 12, weight: .bold))
+                            .foregroundStyle(palette.coralAccent)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 5)
+                            .background(palette.coralAccent.opacity(0.14), in: Capsule())
+                            .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.92))
                         }
                     }
                 }
             }
 
             // 净盘重置口味画像
-            Section {
-                Button(role: .destructive) {
+            BreezeSettingsSectionCard(
+                title: breezeText("画像重置", "Reset Profile", isEnglish: isEnglish),
+                symbolName: "arrow.counterclockwise.circle.fill",
+                accentColor: palette.coralAccent,
+                footerNote: "重置将清空端侧 BetaBandit 探索臂、歌手隐式信号与时段偏好缓存，不会影响已收藏歌单与红心歌曲。"
+            ) {
+                Button {
                     BreezeHaptics.warning()
                     showResetConfirmDialog = true
                 } label: {
-                    Label("净盘重置本地口味画像", systemImage: "arrow.counterclockwise.circle.fill")
-                        .font(.system(size: 15, weight: .semibold))
+                    Label(breezeText("净盘重置本地口味画像", "Reset On-Device Taste Profile", isEnglish: isEnglish), systemImage: "arrow.counterclockwise.circle.fill")
+                        .font(.system(size: 14.5, weight: .bold, design: .rounded))
+                        .foregroundStyle(palette.coralAccent)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 12)
+                        .background(palette.coralAccent.opacity(0.14), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                 }
-            } footer: {
-                Text("重置将清空端侧 BetaBandit 探索臂、歌手隐式信号与时段偏好缓存，不会影响已收藏歌单与红心歌曲。")
+                .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.96))
             }
         }
-        .listStyle(.insetGrouped)
-        .navigationTitle("推荐偏好与口味画像")
-        .navigationBarTitleDisplayMode(.inline)
         .confirmationDialog(
             "确认净盘重置本地口味画像？",
             isPresented: $showResetConfirmDialog,
@@ -1768,7 +1749,7 @@ public struct SettingsRecommendationPreferenceView: View {
     private func tasteMetricChip(label: String, value: String) -> some View {
         VStack(alignment: .leading, spacing: 2) {
             Text(value)
-                .font(.system(size: 15, weight: .bold, design: .rounded))
+                .font(.system(size: 15, weight: .bold, design: .rounded).monospacedDigit())
                 .foregroundStyle(palette.textPrimary)
             Text(label)
                 .font(.system(size: 11))
@@ -1777,31 +1758,25 @@ public struct SettingsRecommendationPreferenceView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, 10)
         .padding(.vertical, 8)
-        .background(palette.surfaceVariant, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .background(palette.surfaceVariant.opacity(0.8), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
     }
 
     private func intensityRow(for tag: SongLangTag, current: PreferenceIntensity) -> some View {
-        HStack {
+        VStack(alignment: .leading, spacing: 8) {
             Text(tag.label)
-                .font(.system(size: 14, weight: .medium))
+                .font(.system(size: 14, weight: .semibold))
                 .foregroundStyle(palette.textPrimary)
-            Spacer(minLength: 10)
-            Picker(
-                tag.label,
-                selection: Binding(
-                    get: { current },
-                    set: { newIntensity in
-                        BreezeHaptics.selection()
-                        viewModel.updateSongLangWeight(tag: tag, intensity: newIntensity)
-                    }
-                )
-            ) {
+            BreezeFlowChipLayout(horizontalSpacing: 6, verticalSpacing: 6) {
                 ForEach(PreferenceIntensity.allCases, id: \.self) { level in
-                    Text(level.label).tag(level)
+                    BreezeBorderlessChoicePill(
+                        label: level.label,
+                        isSelected: current == level,
+                        accentColor: level == .block ? palette.coralAccent : palette.mintAccent
+                    ) {
+                        viewModel.updateSongLangWeight(tag: tag, intensity: level)
+                    }
                 }
             }
-            .pickerStyle(.segmented)
-            .frame(maxWidth: 210)
         }
     }
 }

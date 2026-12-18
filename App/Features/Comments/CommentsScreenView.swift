@@ -420,6 +420,7 @@ public struct ResourceCommentsScreenView: View {
 private struct UnifiedThreeTierCommentsStage: View {
     @Environment(\.breezeIsDarkTheme) private var isDark
     @Environment(\.breezeAdaptiveLayout) private var adaptiveLayout
+    @Environment(\.dismiss) private var dismiss
 
     @Bindable var viewModel: CommentsViewModel
     let headerTag: String?
@@ -457,39 +458,92 @@ private struct UnifiedThreeTierCommentsStage: View {
 
     var body: some View {
         let pal = commentPalette
+        let sortTabs: [BreezeSlidingCategoryTabItem<CommentSortOrder>] = CommentSortOrder.allCases.map { order in
+            BreezeSlidingCategoryTabItem(key: order, label: order.label, accentColor: pal.accent)
+        }
+
         ZStack {
             CommentDynamicStageBackdrop(palette: pal)
 
             VStack(spacing: 0) {
-                // Sort & count header strip
+                // Open borderless custom header matching Android 3-layer dynamic cover comments
                 HStack(spacing: 10) {
-                    ForEach(CommentSortOrder.allCases, id: \.self) { order in
-                        let selected = viewModel.sortOrder == order
-                        Button {
-                            BreezeHaptics.selection()
-                            Task { await viewModel.switchSort(order) }
-                        } label: {
-                            Text(order.label)
-                                .breezeFont(.labelLarge)
-                                .foregroundStyle(selected ? pal.chipSelectedContent : pal.secondaryText)
-                                .padding(.horizontal, 14)
-                                .padding(.vertical, 7)
-                                .background(
-                                    selected ? pal.chipSelectedBg : pal.elevatedSlotBg,
-                                    in: Capsule()
-                                )
+                    Button {
+                        BreezeHaptics.lightImpact()
+                        dismiss()
+                    } label: {
+                        Image(systemName: "arrow.left")
+                            .font(.system(size: 18, weight: .semibold))
+                            .foregroundStyle(pal.primaryText)
+                            .frame(width: 38, height: 38, alignment: .leading)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.88))
+                    .accessibilityLabel("返回")
+
+                    BreezeLibraryArtworkView(
+                        urlString: viewModel.source.coverUrl,
+                        size: 34,
+                        cornerRadius: 8,
+                        targetPixelSize: 120
+                    )
+
+                    VStack(alignment: .leading, spacing: 1) {
+                        HStack(spacing: 5) {
+                            Text(viewModel.source.title)
+                                .breezeFont(.titleSmall)
+                                .foregroundStyle(pal.primaryText)
+                                .lineLimit(1)
+                            if let headerTag, !headerTag.isEmpty {
+                                Text(headerTag)
+                                    .font(.system(size: 9.5, weight: .bold))
+                                    .foregroundStyle(pal.tagContentColor)
+                                    .padding(.horizontal, 5)
+                                    .padding(.vertical, 1)
+                                    .background(pal.tagContainerBg, in: RoundedRectangle(cornerRadius: 4, style: .continuous))
+                            }
                         }
-                        .buttonStyle(.plain)
+                        if !viewModel.source.subtitle.isEmpty {
+                            Text(viewModel.source.subtitle)
+                                .breezeFont(.labelSmall)
+                                .foregroundStyle(pal.secondaryText)
+                                .lineLimit(1)
+                        }
                     }
 
-                    Spacer()
+                    Spacer(minLength: 6)
 
+                    Button {
+                        BreezeHaptics.lightImpact()
+                        Task { await viewModel.loadInitial(force: true) }
+                    } label: {
+                        Image(systemName: "arrow.clockwise")
+                            .font(.system(size: 16, weight: .semibold))
+                            .foregroundStyle(pal.accent)
+                            .frame(width: 36, height: 36)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.88))
+                    .accessibilityLabel("刷新评论")
+                }
+                .padding(.horizontal, adaptiveLayout.horizontalContentPadding)
+                .padding(.top, 8)
+                .padding(.bottom, 6)
+
+                // Open borderless sliding sort tabs + comment count
+                BreezeSlidingCategoryTabs(
+                    tabs: sortTabs,
+                    selectedKey: viewModel.sortOrder,
+                    onSelectTab: { order in
+                        Task { await viewModel.switchSort(order) }
+                    }
+                ) {
                     Text("共 \(formatCommentCount(max(viewModel.totalCount, viewModel.comments.count))) 条评论")
                         .breezeFont(.labelMedium)
                         .foregroundStyle(pal.secondaryText)
                 }
                 .padding(.horizontal, adaptiveLayout.horizontalContentPadding)
-                .padding(.vertical, 10)
+                .padding(.bottom, 4)
 
                 ScrollView {
                     LazyVStack(spacing: 12) {
@@ -583,49 +637,7 @@ private struct UnifiedThreeTierCommentsStage: View {
             }
         }
         .environment(\.breezeCommentThemePalette, pal)
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            ToolbarItem(placement: .principal) {
-                HStack(spacing: 8) {
-                    BreezeLibraryArtworkView(
-                        urlString: viewModel.source.coverUrl,
-                        size: 32,
-                        cornerRadius: 8,
-                        targetPixelSize: 120
-                    )
-                    VStack(alignment: .leading, spacing: 1) {
-                        HStack(spacing: 5) {
-                            Text(viewModel.source.title)
-                                .breezeFont(.titleSmall)
-                                .foregroundStyle(pal.primaryText)
-                                .lineLimit(1)
-                            if let headerTag, !headerTag.isEmpty {
-                                Text(headerTag)
-                                    .font(.system(size: 9.5, weight: .bold))
-                                    .foregroundStyle(pal.tagContentColor)
-                                    .padding(.horizontal, 5)
-                                    .padding(.vertical, 1)
-                                    .background(pal.tagContainerBg, in: RoundedRectangle(cornerRadius: 4, style: .continuous))
-                            }
-                        }
-                        if !viewModel.source.subtitle.isEmpty {
-                            Text(viewModel.source.subtitle)
-                                .breezeFont(.labelSmall)
-                                .foregroundStyle(pal.secondaryText)
-                                .lineLimit(1)
-                        }
-                    }
-                }
-            }
-            ToolbarItem(placement: .topBarTrailing) {
-                Button {
-                    Task { await viewModel.loadInitial(force: true) }
-                } label: {
-                    Image(systemName: "arrow.clockwise")
-                        .foregroundStyle(pal.accent)
-                }
-            }
-        }
+        .toolbar(.hidden, for: .navigationBar)
         .task(id: viewModel.source.coverUrl) {
             if extractedMesh == nil && !viewModel.source.coverUrl.isEmpty {
                 let normalized = KugouSongParser.imageUrl(viewModel.source.coverUrl, size: 150)
@@ -931,10 +943,6 @@ public struct CommentFloorSheet: View {
                             }
                             .padding(14)
                             .background(palette.cardBg, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 20, style: .continuous)
-                                    .strokeBorder(palette.ownerCardBorder, lineWidth: 0.8)
-                            )
 
                             Text("全部回复 (\(max(rootComment.replyCount, floorReplies.count)))")
                                 .breezeFont(.labelLarge)
@@ -1650,10 +1658,6 @@ private struct CommentAttachmentsStrip: View {
                                 cornerRadius: 12,
                                 fallbackSymbol: "photo",
                                 targetPixelSize: 220
-                            )
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                    .strokeBorder(palette.imageBorderColor, lineWidth: 0.7)
                             )
                             if att.kind == .gif || att.kind == .sticker {
                                 Text(att.kind == .gif ? "GIF" : "贴纸")

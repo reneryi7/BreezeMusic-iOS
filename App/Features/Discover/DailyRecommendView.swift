@@ -21,6 +21,7 @@ public struct DailyRecommendView: View {
     @State private var isScrolled: Bool = false
     @State private var refreshSpinCount: Int = 0
     @State private var collectedNotice: String?
+    @State private var showHistoryDatePopup: Bool = false
 
     private static let topAnchorId = "daily_recommend_top_anchor"
     private static let scrollCoordinateSpaceName = "daily_recommend_scroll_space"
@@ -111,6 +112,42 @@ public struct DailyRecommendView: View {
             }
         }
         .toolbar(.hidden, for: .navigationBar)
+        .breezeAnchoredPopupOverlay(
+            isPresented: $showHistoryDatePopup,
+            width: 224,
+            anchor: .topTrailing,
+            edgeInsets: EdgeInsets(top: 54, leading: 16, bottom: 16, trailing: 52)
+        ) { dismissPopup in
+            ScrollView(.vertical, showsIndicators: false) {
+                VStack(spacing: 2) {
+                    BreezePopupMenuItemRow(
+                        title: "\(DiscoverFormatters.formatDailyHistoryOption(entry: nil).buttonLabel)（今日推荐）",
+                        dotColor: palette.coralAccent,
+                        accentColor: palette.coralAccent,
+                        isSelected: viewModel.selectedDailyHistory == nil
+                    ) {
+                        BreezeHaptics.selection()
+                        dismissPopup()
+                        Task { await viewModel.selectDailyHistory(nil) }
+                    }
+
+                    ForEach(viewModel.dailyHistoryEntries) { entry in
+                        let formatted = DiscoverFormatters.formatDailyHistoryOption(entry: entry)
+                        BreezePopupMenuItemRow(
+                            title: formatted.buttonLabel,
+                            dotColor: palette.brandPrimary,
+                            accentColor: palette.coralAccent,
+                            isSelected: viewModel.selectedDailyHistory?.id == entry.id
+                        ) {
+                            BreezeHaptics.selection()
+                            dismissPopup()
+                            Task { await viewModel.selectDailyHistory(entry) }
+                        }
+                    }
+                }
+            }
+            .frame(maxHeight: 280)
+        }
         .task {
             viewModel.bootstrapIfNeeded()
             let needsDailyLoad = viewModel.dailyRecommendSongs.isEmpty
@@ -131,7 +168,7 @@ public struct DailyRecommendView: View {
         }
     }
 
-    // MARK: - Top Navigation Bar
+    // MARK: - Top Navigation Bar (Borderless Android Parity)
 
     private var topHeaderBar: some View {
         HStack(spacing: 10) {
@@ -143,18 +180,18 @@ public struct DailyRecommendView: View {
                     dismiss()
                 }
             } label: {
-                Image(systemName: "chevron.left")
-                    .font(.system(size: 17, weight: .bold))
+                Image(systemName: "arrow.left")
+                    .font(.system(size: 18, weight: .semibold))
                     .foregroundStyle(palette.textPrimary)
-                    .frame(width: 38, height: 38)
-                    .background(palette.elevatedCardSurface.opacity(0.85), in: Circle())
+                    .frame(width: 38, height: 38, alignment: .leading)
+                    .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.88))
             .accessibilityLabel("返回")
 
             VStack(alignment: .leading, spacing: 1) {
                 Text(isHistoryMode ? "历史日推" : "每日推荐")
-                    .font(.system(size: 18, weight: .heavy))
+                    .font(.system(size: 19, weight: .heavy, design: .rounded))
                     .foregroundStyle(palette.textPrimary)
                     .lineLimit(1)
                 if isHistoryMode {
@@ -178,27 +215,16 @@ public struct DailyRecommendView: View {
                     await performRefresh()
                 }
             } label: {
-                ZStack {
-                    Circle()
-                        .fill(palette.coralAccent.opacity(palette.isDark ? 0.16 : 0.11))
-                        .frame(width: 36, height: 36)
-                    if isBusy {
-                        ProgressView()
-                            .tint(palette.coralAccent)
-                            .scaleEffect(0.76)
-                    } else {
-                        Image(systemName: "arrow.clockwise")
-                            .font(.system(size: 14.5, weight: .bold))
-                            .foregroundStyle(palette.coralAccent)
-                            .rotationEffect(.degrees(Double(refreshSpinCount) * 360))
-                            .animation(
-                                BreezeMotion.resolved(BreezeMotion.expressiveMicro, reducedMotion: reducedMotion),
-                                value: refreshSpinCount
-                            )
-                    }
-                }
+                BreezeFluidRefreshIcon(
+                    tint: palette.coralAccent,
+                    isRefreshing: isBusy,
+                    spinTrigger: refreshSpinCount,
+                    size: 19
+                )
+                .frame(width: 36, height: 36)
+                .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.88))
             .disabled(isBusy)
             .accessibilityLabel("刷新每日推荐")
         }
@@ -214,41 +240,15 @@ public struct DailyRecommendView: View {
 
     private var dateHistoryMenuButton: some View {
         let activeLabel = DiscoverFormatters.formatDailyHistoryOption(entry: viewModel.selectedDailyHistory)
-        return Menu {
-            Button {
-                BreezeHaptics.selection()
-                Task { await viewModel.selectDailyHistory(nil) }
-            } label: {
-                HStack {
-                    Text("\(DiscoverFormatters.formatDailyHistoryOption(entry: nil).buttonLabel)（今日推荐）")
-                    if viewModel.selectedDailyHistory == nil {
-                        Image(systemName: "checkmark")
-                    }
-                }
-            }
-
-            Divider()
-
-            ForEach(viewModel.dailyHistoryEntries) { entry in
-                let formatted = DiscoverFormatters.formatDailyHistoryOption(entry: entry)
-                Button {
-                    BreezeHaptics.selection()
-                    Task { await viewModel.selectDailyHistory(entry) }
-                } label: {
-                    HStack {
-                        Text(formatted.buttonLabel)
-                        if viewModel.selectedDailyHistory?.id == entry.id {
-                            Image(systemName: "checkmark")
-                        }
-                    }
-                }
-            }
+        return Button {
+            BreezeHaptics.selection()
+            showHistoryDatePopup.toggle()
         } label: {
             HStack(spacing: 5) {
                 Image(systemName: "calendar")
                     .font(.system(size: 12, weight: .bold))
                 Text(activeLabel.dateText)
-                    .font(.system(size: 12, weight: .bold).monospacedDigit())
+                    .font(.system(size: 12, weight: .bold, design: .rounded).monospacedDigit())
                 if !activeLabel.tagText.isEmpty {
                     Text(activeLabel.tagText)
                         .font(.system(size: 11, weight: .semibold))
@@ -256,6 +256,7 @@ public struct DailyRecommendView: View {
                 }
                 Image(systemName: "chevron.down")
                     .font(.system(size: 9.5, weight: .bold))
+                    .rotationEffect(.degrees(showHistoryDatePopup ? 180 : 0))
             }
             .foregroundStyle(isHistoryMode ? .white : palette.coralAccent)
             .padding(.horizontal, 11)
@@ -267,6 +268,7 @@ public struct DailyRecommendView: View {
                 in: Capsule()
             )
         }
+        .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.93))
         .accessibilityLabel("切换日推历史日期")
     }
 
@@ -751,22 +753,14 @@ public struct DailyRecommendView: View {
                 .accessibilityLabel("定位当前播放歌曲")
             }
 
-            if isScrolled {
-                Button {
-                    BreezeHaptics.selection()
-                    withAnimation(BreezeMotion.resolved(BreezeMotion.categoryContent, reducedMotion: reducedMotion)) {
-                        proxy.scrollTo(Self.topAnchorId, anchor: .top)
-                    }
-                } label: {
-                    Image(systemName: "arrow.up")
-                        .font(.system(size: 15, weight: .bold))
-                        .foregroundStyle(palette.textPrimary)
-                        .frame(width: 42, height: 42)
-                        .background(.ultraThinMaterial, in: Circle())
-                        .shadow(color: Color.black.opacity(0.14), radius: 8, x: 0, y: 4)
+            BreezeFloatingScrollToTopButton(
+                isVisible: isScrolled,
+                accentColor: palette.coralAccent
+            ) {
+                BreezeHaptics.selection()
+                withAnimation(BreezeMotion.resolved(BreezeMotion.categoryContent, reducedMotion: reducedMotion)) {
+                    proxy.scrollTo(Self.topAnchorId, anchor: .top)
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel("回到顶部")
             }
         }
         .padding(.trailing, 18)

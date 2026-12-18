@@ -153,6 +153,7 @@ public final class SettingsViewModel {
     // MARK: - Injected Services & Sub-ViewModels
 
     @ObservationIgnored public let themeManager: BreezeThemeManager
+    @ObservationIgnored public let languageManager: BreezeLanguageManager
     @ObservationIgnored public let pipEngine: PipFloatingLyricEngine
     @ObservationIgnored public let liveActivityManager: LiveActivityLyricsManager
     @ObservationIgnored public let vipScheduler: VipBackgroundScheduler
@@ -178,6 +179,7 @@ public final class SettingsViewModel {
 
     public init(
         themeManager: BreezeThemeManager? = nil,
+        languageManager: BreezeLanguageManager? = nil,
         pipEngine: PipFloatingLyricEngine? = nil,
         liveActivityManager: LiveActivityLyricsManager? = nil,
         vipScheduler: VipBackgroundScheduler? = nil,
@@ -191,6 +193,7 @@ public final class SettingsViewModel {
         )
     ) {
         self.themeManager = themeManager ?? .shared
+        self.languageManager = languageManager ?? .shared
         self.pipEngine = pipEngine ?? .shared
         self.liveActivityManager = liveActivityManager ?? .shared
         self.vipScheduler = vipScheduler ?? .shared
@@ -714,16 +717,19 @@ public final class SettingsViewModel {
     }
 }
 
-// MARK: - SettingsRootView (iPhone NavigationStack + iPad Landscape NavigationSplitView)
+// MARK: - SettingsRootView (1:1 Android Borderless Stage Hub + iPad Split Master-Detail)
 
-/// 微风音乐设置中心入口：
-/// - iPhone 及 iPad 竖屏/分屏：采用原生 `NavigationStack` + `List(.insetGrouped)` + 顶部 `.searchable` 同义词实时搜索；
-/// - iPad 横屏宽屏 (`useMasterDetailSettings`)：自动切换为 `NavigationSplitView` 左右 Master-Detail 分栏；
-/// - 严格执行下载合规门控：关闭下载权限时自动从主页分组与搜索结果中彻底隐藏「下载管理」与「最近下载记录」；
-/// - 车载互联直接桥接手机端驾驶模式与蓝牙路由，无冗余平台碎片化引导项。
+/// 微风音乐设置中心入口（1:1 复刻 Android `SettingsScreen.kt` 无边框画布美学）：
+/// - 彻底移除原生 `List(.insetGrouped)` 与纯黑/系统灰表单底色，统一采用 `BreezeStageBackground`（幽邃微蓝 / 水彩浸润）；
+/// - 顶部无圆底纯箭头返回 + 内联无边框搜索框（支持中英文同义词检索）；
+/// - 3 大分组 × 22pt 无边框不透明浮卡 + 浅色半透方底彩色线图标 + 右侧主题彩色实时状态摘要；
+/// - iPad 横屏宽屏自动切换为统一画布下的 Master-Detail 双栏布局。
 public struct SettingsRootView: View {
     @Environment(\.breezeThemePalette) private var palette
+    @Environment(\.breezeIsDarkTheme) private var isDark
+    @Environment(\.breezeIsEnglishUI) private var isEnglish
     @Environment(\.breezeAdaptiveLayout) private var adaptiveLayout
+    @Environment(\.dismiss) private var dismiss
 
     @Bindable public var viewModel: SettingsViewModel
     public var onDismiss: (() -> Void)?
@@ -749,7 +755,7 @@ public struct SettingsRootView: View {
                 iPhoneSettingsContentView
             }
         }
-        .toolbar(.visible, for: .navigationBar)
+        .toolbar(.hidden, for: .navigationBar)
         .sheet(item: $viewModel.presentingUpdateInfo) { updateInfo in
             AppUpdateReleaseSheetView(updateInfo: updateInfo)
                 .presentationDetents([.medium, .large])
@@ -762,7 +768,7 @@ public struct SettingsRootView: View {
                     .foregroundStyle(.white)
                     .padding(.horizontal, 16)
                     .padding(.vertical, 10)
-                    .background(Color.black.opacity(0.82), in: Capsule())
+                    .background(Color.black.opacity(0.84), in: Capsule())
                     .padding(.horizontal, 24)
                     .padding(.bottom, 26)
                     .transition(.opacity.combined(with: .move(edge: .bottom)))
@@ -782,92 +788,196 @@ public struct SettingsRootView: View {
         }
     }
 
-    // MARK: - iPhone / Compact Layout (Flat inside Host `NavigationStack`, Zero Nested Stacks)
+    // MARK: - iPhone / Compact Layout (Borderless BreezeStageBackground + Inline Search)
 
     private var iPhoneSettingsContentView: some View {
-        settingsListContent(isMasterSidebar: false)
-            .navigationTitle("设置")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                if showsTrailingDismissButton, let onDismiss {
-                    ToolbarItem(placement: .topBarTrailing) {
-                        Button("完成") {
-                            BreezeHaptics.lightImpact()
-                            onDismiss()
-                        }
-                        .fontWeight(.semibold)
-                        .accessibilityIdentifier("breeze.settings.done")
-                    }
+        BreezeStageBackground {
+            VStack(spacing: 0) {
+                settingsRootTopBar(isSplitMaster: false)
+
+                inlineSettingsSearchBar
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, 12)
+
+                ScrollView(.vertical, showsIndicators: false) {
+                    settingsCardsContent(isMasterSidebar: false)
+                        .padding(.horizontal, 16)
+                        .padding(.top, 2)
+                        .padding(.bottom, 34)
                 }
             }
-            .searchable(
-                text: $viewModel.searchQuery,
-                placement: .navigationBarDrawer(displayMode: .always),
-                prompt: "搜索设置项"
-            )
-            .navigationDestination(item: $activePhoneSubPage) { target in
-                destinationView(for: target)
-            }
+        }
+        .navigationDestination(item: $activePhoneSubPage) { target in
+            destinationView(for: target)
+                .environment(\.breezeSettingsEmbeddedInSplit, false)
+        }
     }
 
-    // MARK: - iPad Landscape Master-Detail (Flat Two-Pane inside Host `NavigationStack`)
+    // MARK: - iPad Landscape Master-Detail (Unified Borderless BreezeStageBackground Two-Pane)
 
     private var iPadMasterDetailView: some View {
-        HStack(spacing: 0) {
-            settingsListContent(isMasterSidebar: true)
-                .frame(width: 340)
+        BreezeStageBackground {
+            VStack(spacing: 0) {
+                settingsRootTopBar(isSplitMaster: true)
 
-            Rectangle()
-                .fill(palette.divider)
-                .frame(width: 0.75)
-                .ignoresSafeArea(edges: .vertical)
+                HStack(spacing: 0) {
+                    VStack(spacing: 10) {
+                        inlineSettingsSearchBar
+                            .padding(.horizontal, 16)
 
-            Group {
-                if let activeDetailTarget = viewModel.detailSubPagePath.last {
-                    VStack(spacing: 0) {
-                        HStack(spacing: 8) {
-                            Button {
-                                BreezeHaptics.lightImpact()
-                                viewModel.detailSubPagePath.removeAll()
-                            } label: {
-                                Label("返回\(activeDetailTarget.parentCategory.title)", systemImage: "chevron.backward")
-                                    .font(.system(size: 14, weight: .semibold))
-                                    .foregroundStyle(palette.brandPrimary)
-                            }
-                            .buttonStyle(.plain)
-                            Spacer()
+                        ScrollView(.vertical, showsIndicators: false) {
+                            settingsCardsContent(isMasterSidebar: true)
+                                .padding(.horizontal, 16)
+                                .padding(.top, 2)
+                                .padding(.bottom, 28)
                         }
-                        .padding(.horizontal, 18)
-                        .padding(.vertical, 10)
-                        .background(palette.elevatedCardSurface.opacity(0.65))
+                    }
+                    .frame(width: 356)
 
-                        destinationView(for: activeDetailTarget)
+                    Rectangle()
+                        .fill(palette.divider.opacity(0.55))
+                        .frame(width: 0.65)
+                        .padding(.vertical, 8)
+
+                    Group {
+                        if let activeDetailTarget = viewModel.detailSubPagePath.last {
+                            VStack(spacing: 0) {
+                                HStack(spacing: 8) {
+                                    Button {
+                                        BreezeHaptics.lightImpact()
+                                        viewModel.detailSubPagePath.removeAll()
+                                    } label: {
+                                        HStack(spacing: 6) {
+                                            Image(systemName: "arrow.left")
+                                                .font(.system(size: 14, weight: .bold))
+                                            Text(breezeText(
+                                                "返回\(activeDetailTarget.parentCategory.title)",
+                                                "Back to \(activeDetailTarget.parentCategory.localizedTitle(isEnglish: true))",
+                                                isEnglish: isEnglish
+                                            ))
+                                            .font(.system(size: 13.5, weight: .semibold))
+                                        }
+                                        .foregroundStyle(palette.brandPrimary)
+                                    }
+                                    .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.92))
+                                    Spacer()
+                                }
+                                .padding(.horizontal, 18)
+                                .padding(.top, 4)
+                                .padding(.bottom, 6)
+
+                                destinationView(for: activeDetailTarget)
+                                    .environment(\.breezeSettingsEmbeddedInSplit, true)
+                            }
+                        } else {
+                            categoryDestinationView(for: resolvedDetailCategory())
+                                .environment(\.breezeSettingsEmbeddedInSplit, true)
+                        }
                     }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+            }
+        }
+    }
+
+    // MARK: - Borderless Top Bar & Inline Search Field (1:1 Android SettingsScreen.kt)
+
+    private func settingsRootTopBar(isSplitMaster: Bool) -> some View {
+        HStack(spacing: 10) {
+            Button {
+                BreezeHaptics.lightImpact()
+                if let onDismiss {
+                    onDismiss()
                 } else {
-                    categoryDestinationView(for: resolvedDetailCategory())
+                    dismiss()
                 }
+            } label: {
+                Image(systemName: "arrow.left")
+                    .font(.system(size: 19, weight: .semibold))
+                    .foregroundStyle(palette.textPrimary)
+                    .frame(width: 40, height: 40, alignment: .leading)
+                    .contentShape(Rectangle())
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-        }
-        .navigationTitle("设置")
-        .navigationBarTitleDisplayMode(.inline)
-        .searchable(
-            text: $viewModel.searchQuery,
-            placement: .navigationBarDrawer(displayMode: .always),
-            prompt: "搜索设置项"
-        )
-        .toolbar {
+            .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.88))
+            .accessibilityLabel(breezeText("返回", "Back", isEnglish: isEnglish))
+            .accessibilityIdentifier("breeze.settings.close")
+
+            Text(breezeText("设置", "Settings", isEnglish: isEnglish))
+                .font(.system(size: 21, weight: .heavy, design: .rounded))
+                .foregroundStyle(palette.textPrimary)
+
+            Spacer(minLength: 8)
+
             if showsTrailingDismissButton, let onDismiss {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button("关闭") {
-                        BreezeHaptics.lightImpact()
-                        onDismiss()
-                    }
-                    .fontWeight(.semibold)
-                    .accessibilityIdentifier("breeze.settings.close")
+                Button {
+                    BreezeHaptics.lightImpact()
+                    onDismiss()
+                } label: {
+                    Text(breezeText(isSplitMaster ? "关闭" : "完成", "Done", isEnglish: isEnglish))
+                        .font(.system(size: 14.5, weight: .semibold, design: .rounded))
+                        .foregroundStyle(palette.brandPrimary)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                        .background(palette.brandPrimary.opacity(isDark ? 0.16 : 0.10), in: Capsule())
                 }
+                .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.92))
+                .accessibilityIdentifier("breeze.settings.done")
             }
         }
+        .padding(.horizontal, 16)
+        .padding(.top, 8)
+        .padding(.bottom, 10)
+    }
+
+    private var inlineSettingsSearchBar: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "magnifyingglass")
+                .font(.system(size: 15, weight: .medium))
+                .foregroundStyle(palette.textSecondary)
+
+            TextField(
+                "",
+                text: $viewModel.searchQuery,
+                prompt: Text(
+                    breezeText(
+                        "搜索设置，如 黑胶、音质、定时、蓝牙延迟...",
+                        "Search settings: vinyl, EQ, timer, language...",
+                        isEnglish: isEnglish
+                    )
+                )
+                .foregroundStyle(palette.textTertiary)
+            )
+            .font(.system(size: 14.5))
+            .foregroundStyle(palette.textPrimary)
+            .textInputAutocapitalization(.never)
+            .autocorrectionDisabled()
+
+            if !viewModel.searchQuery.isEmpty {
+                Button {
+                    BreezeHaptics.lightImpact()
+                    viewModel.searchQuery = ""
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.system(size: 16))
+                        .foregroundStyle(palette.textTertiary)
+                        .frame(width: 28, height: 28)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(breezeText("清除搜索", "Clear search", isEnglish: isEnglish))
+            }
+        }
+        .padding(.horizontal, 14)
+        .frame(height: 46)
+        .background(
+            RoundedRectangle(cornerRadius: 23, style: .continuous)
+                .fill(palette.cardSurface)
+        )
+        .shadow(
+            color: isDark ? Color.clear : Color(rgbHex: 0x0F1D33, alpha: 0.04),
+            radius: 10,
+            x: 0,
+            y: 3
+        )
     }
 
     private func resolvedDetailCategory() -> SettingsCategory {
@@ -880,181 +990,268 @@ public struct SettingsRootView: View {
         return .appearance
     }
 
-    // MARK: - Shared Categorized List + Live Search Results
+    // MARK: - Borderless Grouped Cards & Live Search Results (1:1 Android SettingsGroupedCard)
 
     @ViewBuilder
-    private func settingsListContent(isMasterSidebar: Bool) -> some View {
+    private func settingsCardsContent(isMasterSidebar: Bool) -> some View {
         let trimmedQuery = viewModel.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
 
-        List {
-            if !trimmedQuery.isEmpty {
-                searchResultsSection(entries: viewModel.filteredSearchEntries, isMasterSidebar: isMasterSidebar)
-            } else {
+        if !trimmedQuery.isEmpty {
+            searchResultsCards(entries: viewModel.filteredSearchEntries, isMasterSidebar: isMasterSidebar)
+        } else {
+            VStack(alignment: .leading, spacing: 18) {
                 ForEach(SettingsGroup.allCases) { group in
                     let categories = SettingsCategory.visibleCategories(
                         in: group,
                         musicDownloadEnabled: viewModel.isMusicDownloadEnabled
                     )
-                    Section {
-                        ForEach(categories) { category in
-                            categoryRowButton(category: category, isMasterSidebar: isMasterSidebar)
+                    if !categories.isEmpty {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text(group.localizedTitle(isEnglish: isEnglish))
+                                .font(.system(size: 13, weight: .bold))
+                                .foregroundStyle(palette.textSecondary)
+                                .padding(.leading, 6)
+
+                            VStack(spacing: 0) {
+                                ForEach(Array(categories.enumerated()), id: \.element.id) { idx, category in
+                                    categoryRowButton(category: category, isMasterSidebar: isMasterSidebar)
+                                    if idx < categories.count - 1 {
+                                        BreezeSettingsRowDivider(leadingInset: 64)
+                                            .padding(.trailing, 14)
+                                    }
+                                }
+                            }
+                            .background(
+                                RoundedRectangle(cornerRadius: 22, style: .continuous)
+                                    .fill(palette.cardSurface)
+                            )
+                            .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+                            .shadow(
+                                color: isDark ? Color.clear : Color(rgbHex: 0x0F1D33, alpha: 0.045),
+                                radius: 12,
+                                x: 0,
+                                y: 4
+                            )
                         }
-                    } header: {
-                        Text(group.title)
                     }
                 }
             }
         }
-        .listStyle(.insetGrouped)
-        .scrollContentBackground(.automatic)
     }
 
     @ViewBuilder
-    private func searchResultsSection(entries: [SettingsSearchEntry], isMasterSidebar: Bool) -> some View {
+    private func searchResultsCards(entries: [SettingsSearchEntry], isMasterSidebar: Bool) -> some View {
         if entries.isEmpty {
-            Section {
-                VStack(spacing: 8) {
-                    Image(systemName: "magnifyingglass")
-                        .font(.system(size: 26, weight: .light))
-                        .foregroundStyle(palette.textTertiary)
-                    Text("未找到匹配的设置项")
-                        .font(.system(size: 14, weight: .medium))
-                        .foregroundStyle(palette.textSecondary)
-                    Text("可尝试搜索「黑胶」「小组件」「灵动岛」「蓝牙」「缓存」「隐私」「更新」")
-                        .font(.system(size: 12))
-                        .foregroundStyle(palette.textTertiary)
-                        .multilineTextAlignment(.center)
-                }
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 28)
+            VStack(spacing: 10) {
+                Image(systemName: "magnifyingglass")
+                    .font(.system(size: 28, weight: .light))
+                    .foregroundStyle(palette.textTertiary)
+                Text(breezeText("未找到匹配的设置项", "No Matching Settings", isEnglish: isEnglish))
+                    .font(.system(size: 14.5, weight: .semibold))
+                    .foregroundStyle(palette.textSecondary)
+                Text(breezeText("可尝试搜索「语言」「黑胶」「小组件」「蓝牙」「缓存」「隐私」「更新」", "Try searching language, vinyl, widget, EQ, cache, privacy...", isEnglish: isEnglish))
+                    .font(.system(size: 12))
+                    .foregroundStyle(palette.textTertiary)
+                    .multilineTextAlignment(.center)
             }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 36)
+            .padding(.horizontal, 20)
+            .background(
+                RoundedRectangle(cornerRadius: 22, style: .continuous)
+                    .fill(palette.cardSurface)
+            )
         } else {
-            Section("匹配结果（\(entries.count)）") {
-                ForEach(entries) { entry in
-                    Button {
-                        BreezeHaptics.selection()
-                        navigate(to: entry.target, isMasterSidebar: isMasterSidebar)
-                    } label: {
-                        HStack(spacing: 12) {
-                            categoryIconBadge(for: entry.category)
+            VStack(alignment: .leading, spacing: 8) {
+                Text(breezeText("匹配结果（\(entries.count)）", "Matches (\(entries.count))", isEnglish: isEnglish))
+                    .font(.system(size: 13, weight: .bold))
+                    .foregroundStyle(palette.textSecondary)
+                    .padding(.leading, 6)
 
-                            VStack(alignment: .leading, spacing: 3) {
-                                Text(entry.title)
-                                    .font(.system(size: 15, weight: .semibold))
-                                    .foregroundStyle(palette.textPrimary)
-                                Text(entry.subtitle)
-                                    .font(.system(size: 12))
-                                    .foregroundStyle(palette.textSecondary)
-                                    .lineLimit(2)
-                                Text(entry.breadcrumb)
-                                    .font(.system(size: 11, weight: .medium))
-                                    .foregroundStyle(palette.brandPrimary)
+                VStack(spacing: 0) {
+                    ForEach(Array(entries.enumerated()), id: \.element.id) { idx, entry in
+                        let accent = iconAccentColor(for: entry.category)
+                        Button {
+                            BreezeHaptics.selection()
+                            navigate(to: entry.target, isMasterSidebar: isMasterSidebar)
+                        } label: {
+                            HStack(spacing: 12) {
+                                categoryIconBadge(for: entry.category)
+
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text(entry.title)
+                                        .font(.system(size: 14.5, weight: .bold))
+                                        .foregroundStyle(palette.textPrimary)
+                                        .lineLimit(1)
+                                    Text(entry.subtitle)
+                                        .font(.system(size: 11.8))
+                                        .foregroundStyle(palette.textSecondary)
+                                        .lineLimit(1)
+                                    Text(entry.breadcrumb)
+                                        .font(.system(size: 11, weight: .semibold))
+                                        .foregroundStyle(accent)
+                                        .lineLimit(1)
+                                }
+
+                                Spacer(minLength: 6)
+
+                                Image(systemName: "chevron.right")
+                                    .font(.system(size: 12, weight: .semibold))
+                                    .foregroundStyle(palette.textTertiary)
                             }
-
-                            Spacer(minLength: 6)
-
-                            Image(systemName: "chevron.right")
-                                .font(.system(size: 12, weight: .semibold))
-                                .foregroundStyle(palette.textTertiary)
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 12)
+                            .contentShape(Rectangle())
                         }
-                        .padding(.vertical, 3)
-                        .contentShape(Rectangle())
+                        .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.985))
+
+                        if idx < entries.count - 1 {
+                            BreezeSettingsRowDivider(leadingInset: 62)
+                                .padding(.trailing, 14)
+                        }
                     }
-                    .buttonStyle(.plain)
                 }
+                .background(
+                    RoundedRectangle(cornerRadius: 22, style: .continuous)
+                        .fill(palette.cardSurface)
+                )
+                .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
             }
         }
     }
 
     private func categoryRowButton(category: SettingsCategory, isMasterSidebar: Bool) -> some View {
         let isSelected = isMasterSidebar && resolvedDetailCategory() == category
+        let accent = iconAccentColor(for: category)
 
         return Button {
             BreezeHaptics.selection()
             navigate(to: .category(category), isMasterSidebar: isMasterSidebar)
         } label: {
-            HStack(spacing: 12) {
+            HStack(spacing: 14) {
                 categoryIconBadge(for: category)
 
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(category.title)
-                        .font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(isSelected ? palette.brandPrimary : palette.textPrimary)
-                    Text(category.subtitle)
-                        .font(.system(size: 12))
-                        .foregroundStyle(palette.textSecondary)
+                VStack(alignment: .leading, spacing: 2.5) {
+                    Text(category.localizedTitle(isEnglish: isEnglish))
+                        .font(.system(size: 15, weight: .bold))
+                        .foregroundStyle(isSelected ? accent : palette.textPrimary)
                         .lineLimit(1)
+
+                    if !isEnglish {
+                        Text(category.subtitle)
+                            .font(.system(size: 11.8))
+                            .foregroundStyle(palette.textSecondary)
+                            .lineLimit(1)
+                    }
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
 
-                Spacer(minLength: 6)
-
-                if let trailingValue = trailingBadgeText(for: category) {
+                if let trailingValue = trailingBadgeText(for: category), !trailingValue.isEmpty {
                     Text(trailingValue)
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(palette.textTertiary)
+                        .font(.system(size: 12.2, weight: .semibold, design: .rounded).monospacedDigit())
+                        .foregroundStyle(accent)
                         .lineLimit(1)
+                        .frame(maxWidth: isEnglish ? 124 : 108, alignment: .trailing)
                 }
 
-                if !isMasterSidebar {
-                    Image(systemName: "chevron.right")
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(palette.textTertiary)
-                }
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(palette.textTertiary.opacity(0.75))
             }
-            .padding(.vertical, 3)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 12.5)
+            .background(isSelected ? accent.opacity(isDark ? 0.16 : 0.10) : Color.clear)
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.985))
         .accessibilityIdentifier("breeze.settings.category.\(category.rawValue)")
-        .listRowBackground(
-            isSelected
-                ? palette.brandPrimary.opacity(palette.isDark ? 0.16 : 0.10)
-                : nil
-        )
     }
 
+    /// Soft tinted rounded-square icon badge (1:1 Android `SettingsGroupedMenuRow`: 14% tint fill + colored icon).
     private func categoryIconBadge(for category: SettingsCategory) -> some View {
         let tint = iconAccentColor(for: category)
         return Image(systemName: category.symbolName)
-            .font(.system(size: 15, weight: .semibold))
-            .foregroundStyle(.white)
-            .frame(width: 30, height: 30)
-            .background(tint.gradient, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .font(.system(size: 17, weight: .semibold))
+            .foregroundStyle(tint)
+            .frame(width: 36, height: 36)
+            .background(
+                tint.opacity(isDark ? 0.18 : 0.13),
+                in: RoundedRectangle(cornerRadius: 10, style: .continuous)
+            )
     }
 
     private func iconAccentColor(for category: SettingsCategory) -> Color {
         switch category {
-        case .appearance: return palette.brandPrimary
-        case .lyrics: return palette.cyanAccent
-        case .widgets: return palette.violetAccent
-        case .recommendation: return palette.roseAccent
+        case .appearance: return palette.violetAccent
+        case .lyrics: return palette.mintAccent
+        case .widgets: return palette.brandPrimary
         case .audioQuality: return palette.mintAccent
-        case .playbackControl: return palette.brandPrimaryDark
-        case .carInterconnect: return palette.amberAccent
-        case .storage: return Color(rgbHex: 0x3B82F6)
+        case .playbackControl: return palette.coralAccent
+        case .recommendation: return palette.cyanAccent
+        case .carInterconnect: return palette.cyanAccent
+        case .storage: return palette.amberAccent
         case .download: return palette.mintAccent
-        case .permissions: return Color(rgbHex: 0x10B981)
+        case .permissions: return palette.mintAccent
         case .vipGuardian: return palette.vipGold
-        case .about: return Color(rgbHex: 0x64748B)
+        case .about: return palette.brandPrimary
         }
     }
 
     private func trailingBadgeText(for category: SettingsCategory) -> String? {
         switch category {
         case .appearance:
-            return viewModel.themeManager.themeMode.label
+            let coverShort: String = switch viewModel.themeManager.coverStyle {
+            case .vinyl: breezeText("黑胶", "Vinyl", isEnglish: isEnglish)
+            case .square: breezeText("方封", "Square", isEnglish: isEnglish)
+            case .immersive: breezeText("沉浸", "Immersive", isEnglish: isEnglish)
+            }
+            let themeShort: String = switch viewModel.themeManager.themeMode {
+            case .darkAbyss: breezeText("幽邃微蓝", "Abyss", isEnglish: isEnglish)
+            case .lightWatercolor: breezeText("水彩浸润", "Light", isEnglish: isEnglish)
+            case .followSystem: breezeText("跟随系统", "System", isEnglish: isEnglish)
+            }
+            return "\(themeShort) · \(coverShort)"
+        case .lyrics:
+            let alignShort: String = switch viewModel.lyricPreferences.alignment {
+            case .left: breezeText("居左", "Left", isEnglish: isEnglish)
+            case .center: breezeText("居中", "Center", isEnglish: isEnglish)
+            case .right: breezeText("居右", "Right", isEnglish: isEnglish)
+            }
+            return "\(Int(viewModel.lyricPreferences.fontSize))pt · \(alignShort)"
+        case .widgets:
+            return viewModel.widgetConfig.style.shortLabel
         case .audioQuality:
             return viewModel.playbackPreferences.defaultOnlineQuality.shortBadge
+        case .playbackControl:
+            return viewModel.playbackPreferences.audioFocusMode.label
+        case .recommendation:
+            let pref = viewModel.recommendationBinding.preference
+            let blockedCount = pref.blacklistedSongs.count + pref.blacklistedSingers.count
+            if blockedCount > 0 {
+                return breezeText("\(pref.mode.label) · 屏蔽\(blockedCount)", "\(pref.mode.label) · -\(blockedCount)", isEnglish: isEnglish)
+            }
+            return pref.mode.label
+        case .carInterconnect:
+            let activeName = viewModel.carInterconnectViewModel.carState.activeCarDeviceName.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !activeName.isEmpty {
+                return activeName
+            }
+            return breezeText("座舱就绪", "Cabin Ready", isEnglish: isEnglish)
         case .storage:
+            if viewModel.cacheStats.totalBytes > 0 {
+                return LocalMusicQueryEngine.formatBytes(viewModel.cacheStats.totalBytes)
+            }
             return viewModel.audioCacheLimit.label
+        case .download:
+            return viewModel.downloadSnapshot.config.defaultDownloadQuality.shortBadge
         case .permissions:
             return "\(viewModel.permissions.enabledCount)/\(viewModel.permissions.totalCount)"
         case .vipGuardian:
-            return viewModel.vipScheduler.isTodayAlreadyCompleted ? "今日已签" : "待签到"
+            return viewModel.vipScheduler.isTodayAlreadyCompleted
+                ? breezeText("今日已签", "Claimed", isEnglish: isEnglish)
+                : breezeText("待签到", "Pending", isEnglish: isEnglish)
         case .about:
             return "v\(BreezeBuildInfo.appVersion)"
-        default:
-            return nil
         }
     }
 

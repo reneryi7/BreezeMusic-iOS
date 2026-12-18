@@ -136,6 +136,7 @@ public struct BreezeAudioMatchIcon: View {
 /// 搜索页与发现页共用的无边框听歌识曲圆形入口按钮。
 public struct BreezeAudioMatchEntryButton: View {
     @Environment(\.breezeThemePalette) private var palette
+    @Environment(\.breezeIsDarkTheme) private var isDark
 
     public var containerSize: CGFloat
     public var iconSize: CGFloat
@@ -163,8 +164,14 @@ public struct BreezeAudioMatchEntryButton: View {
                     .frame(width: iconSize, height: iconSize)
             }
             .frame(width: containerSize, height: containerSize)
+            .shadow(
+                color: isDark ? Color.clear : Color(rgbHex: 0x0F1D33, alpha: 0.055),
+                radius: 10,
+                x: 0,
+                y: 3
+            )
         }
-        .buttonStyle(.plain)
+        .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.92))
         .accessibilityLabel("听歌识曲")
         .accessibilityHint("轻点立即聆听周围旋律并识别歌曲")
     }
@@ -284,16 +291,16 @@ public struct AudioRecognizeView: View {
                 BreezeHaptics.warning()
             }
         }
-        .sheet(isPresented: $showHistorySheet) {
+        .breezeAdaptiveBottomSheetOverlay(isPresented: $showHistorySheet, maxCardWidth: 460) { dismissSheet in
             RecognizedHistoryDrawerSheet(
                 records: viewModel.recentHistory,
                 currentSong: currentSong,
                 onSongClick: { song, list in
-                    showHistorySheet = false
+                    dismissSheet()
                     onSongClick(song, list)
                 },
                 onMoreClick: { song in
-                    showHistorySheet = false
+                    dismissSheet()
                     onSongMoreClick(song)
                 },
                 onRemove: { record in
@@ -301,14 +308,13 @@ public struct AudioRecognizeView: View {
                 },
                 onClearAll: {
                     viewModel.clearHistory()
-                }
+                },
+                onClose: dismissSheet
             )
-            .presentationDetents([.medium, .large])
-            .presentationDragIndicator(.visible)
         }
     }
 
-    // MARK: - Top Navigation Header
+    // MARK: - Top Navigation Header (Borderless Minimal)
 
     private var topNavigationHeader: some View {
         HStack(spacing: 10) {
@@ -321,25 +327,19 @@ public struct AudioRecognizeView: View {
                     dismiss()
                 }
             } label: {
-                Image(systemName: "chevron.left")
-                    .font(.system(size: 17, weight: .bold))
+                Image(systemName: "arrow.left")
+                    .font(.system(size: 18, weight: .semibold))
                     .foregroundStyle(palette.textPrimary)
-                    .frame(width: 40, height: 40)
-                    .background(palette.cardSurface.opacity(0.85), in: Circle())
+                    .frame(width: 40, height: 40, alignment: .leading)
+                    .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.88))
             .accessibilityLabel("返回")
 
-            VStack(alignment: .leading, spacing: 2) {
-                Text("听歌识曲")
-                    .breezeFont(.titleLarge)
-                    .foregroundStyle(palette.textPrimary)
-                Text("免登录端侧声纹直连 · 音频仅驻留内存零落盘")
-                    .breezeFont(.labelSmall)
-                    .foregroundStyle(palette.textSecondary)
-                    .lineLimit(1)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
+            Text("听歌识曲")
+                .font(.system(size: 20, weight: .heavy, design: .rounded))
+                .foregroundStyle(palette.textPrimary)
+                .frame(maxWidth: .infinity, alignment: .leading)
 
             Button {
                 BreezeHaptics.lightImpact()
@@ -347,18 +347,18 @@ public struct AudioRecognizeView: View {
             } label: {
                 HStack(spacing: 4) {
                     Image(systemName: "clock.arrow.circlepath")
-                        .font(.system(size: 14, weight: .bold))
+                        .font(.system(size: 15, weight: .semibold))
                     if !viewModel.recentHistory.isEmpty {
                         Text("\(viewModel.recentHistory.count)")
-                            .font(.caption2.bold().monospacedDigit())
+                            .font(.system(size: 12, weight: .bold, design: .rounded).monospacedDigit())
                     }
                 }
-                .foregroundStyle(palette.brandPrimary)
-                .padding(.horizontal, 11)
-                .frame(height: 38)
-                .background(palette.cardSurface, in: Capsule())
+                .foregroundStyle(palette.textPrimary)
+                .padding(.horizontal, 10)
+                .frame(height: 36)
+                .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.90))
             .accessibilityLabel("最近识曲历史")
 
             Button {
@@ -367,16 +367,16 @@ public struct AudioRecognizeView: View {
                 onOpenSearch()
             } label: {
                 Image(systemName: "magnifyingglass")
-                    .font(.system(size: 16, weight: .bold))
-                    .foregroundStyle(palette.brandPrimary)
-                    .frame(width: 38, height: 38)
-                    .background(palette.cardSurface, in: Circle())
+                    .font(.system(size: 17, weight: .semibold))
+                    .foregroundStyle(palette.textPrimary)
+                    .frame(width: 36, height: 36)
+                    .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.90))
             .accessibilityLabel("文字搜歌")
         }
         .padding(.horizontal, 16)
-        .padding(.vertical, 10)
+        .padding(.vertical, 8)
     }
 
     // MARK: - Responsive Stages
@@ -1143,7 +1143,6 @@ private struct RecognizedHistoryRowView: View {
 
 private struct RecognizedHistoryDrawerSheet: View {
     @Environment(\.breezeThemePalette) private var palette
-    @Environment(\.dismiss) private var dismiss
 
     let records: [RecognizedSongRecord]
     let currentSong: Song?
@@ -1151,58 +1150,84 @@ private struct RecognizedHistoryDrawerSheet: View {
     let onMoreClick: (Song) -> Void
     let onRemove: (RecognizedSongRecord) -> Void
     let onClearAll: () -> Void
+    let onClose: () -> Void
 
     var body: some View {
-        NavigationStack {
-            Group {
-                if records.isEmpty {
-                    ContentUnavailableView(
-                        "暂无识曲记录",
-                        systemImage: "waveform.and.magnifyingglass",
-                        description: Text("成功识别的歌曲会自动保存在本机（上限 20 条，零云端上传）。")
-                    )
-                } else {
-                    let allSongs = records.map(\.song)
-                    List {
-                        Section {
-                            ForEach(records) { record in
-                                let playing = currentSong?.id == record.song.id
-                                RecognizedHistoryRowView(
-                                    record: record,
-                                    isPlaying: playing,
-                                    onTap: { onSongClick(record.song, allSongs) },
-                                    onMore: { onMoreClick(record.song) },
-                                    onDelete: { onRemove(record) }
-                                )
-                                .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 4, trailing: 16))
-                                .listRowBackground(Color.clear)
-                                .listRowSeparator(.hidden)
-                            }
-                        } footer: {
-                            Text("全部识曲记录仅存储于当前设备沙盒，不会上传至任何服务器。")
-                        }
+        VStack(spacing: 12) {
+            HStack {
+                Text("最近识曲 (\(records.count)/20)")
+                    .font(.system(size: 17, weight: .heavy, design: .rounded).monospacedDigit())
+                    .foregroundStyle(palette.textPrimary)
+
+                Spacer()
+
+                if !records.isEmpty {
+                    Button {
+                        BreezeHaptics.lightImpact()
+                        onClearAll()
+                    } label: {
+                        Text("清空")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(palette.coralAccent)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 5)
+                            .background(palette.coralAccent.opacity(0.12), in: Capsule())
                     }
-                    .listStyle(.plain)
-                    .scrollContentBackground(.hidden)
+                    .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.93))
                 }
+
+                Button {
+                    BreezeHaptics.lightImpact()
+                    onClose()
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 13.5, weight: .bold))
+                        .foregroundStyle(palette.textSecondary)
+                        .frame(width: 30, height: 30)
+                        .background(palette.surfaceVariant, in: Circle())
+                }
+                .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.90))
             }
-            .background(palette.background)
-            .navigationTitle("最近识曲 (\(records.count)/20)")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    if !records.isEmpty {
-                        Button("清空", role: .destructive) {
-                            onClearAll()
+            .padding(.top, 2)
+
+            if records.isEmpty {
+                VStack(spacing: 10) {
+                    Image(systemName: "waveform.and.magnifyingglass")
+                        .font(.system(size: 34, weight: .light))
+                        .foregroundStyle(palette.textTertiary)
+                    Text("暂无识曲记录")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(palette.textSecondary)
+                    Text("成功识别的歌曲会自动保存在本机（上限 20 条，零云端上传）。")
+                        .font(.system(size: 12))
+                        .foregroundStyle(palette.textTertiary)
+                        .multilineTextAlignment(.center)
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 36)
+            } else {
+                let allSongs = records.map(\.song)
+                ScrollView(.vertical, showsIndicators: false) {
+                    LazyVStack(spacing: 8) {
+                        ForEach(records) { record in
+                            let playing = currentSong?.id == record.song.id
+                            RecognizedHistoryRowView(
+                                record: record,
+                                isPlaying: playing,
+                                onTap: { onSongClick(record.song, allSongs) },
+                                onMore: { onMoreClick(record.song) },
+                                onDelete: { onRemove(record) }
+                            )
                         }
+
+                        Text("全部识曲记录仅存储于当前设备沙盒，不会上传至任何服务器。")
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(palette.textTertiary)
+                            .padding(.top, 8)
+                            .padding(.bottom, 6)
                     }
                 }
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button("完成") {
-                        dismiss()
-                    }
-                    .fontWeight(.semibold)
-                }
+                .frame(maxHeight: 420)
             }
         }
     }

@@ -307,6 +307,7 @@ public final class ArtistDetailViewModel {
 public struct ArtistDetailView: View {
     @Environment(\.breezeThemePalette) private var palette
     @Environment(\.breezeAdaptiveLayout) private var adaptiveLayout
+    @Environment(\.dismiss) private var dismiss
 
     @Bindable public var viewModel: ArtistDetailViewModel
     public let currentPlayingSong: Song?
@@ -321,6 +322,9 @@ public struct ArtistDetailView: View {
     public let onDownloadSong: ((Song) -> Void)?
 
     @State private var actionSheetSong: Song?
+    @State private var showSortPopup: Bool = false
+
+    private static let artistTopAnchorId = "artist_detail_top_anchor"
 
     public init(
         viewModel: ArtistDetailViewModel,
@@ -350,40 +354,107 @@ public struct ArtistDetailView: View {
 
     public var body: some View {
         BreezeStageBackground {
-            if adaptiveLayout.useTwoPaneDetailLayout {
-                HStack(alignment: .top, spacing: 20) {
-                    ScrollView {
-                        artistHeroCard(centered: true)
-                            .padding(.bottom, 100)
+            VStack(spacing: 0) {
+                HStack(spacing: 10) {
+                    Button {
+                        BreezeHaptics.lightImpact()
+                        dismiss()
+                    } label: {
+                        Image(systemName: "arrow.left")
+                            .font(.system(size: 18, weight: .semibold))
+                            .foregroundStyle(palette.textPrimary)
+                            .frame(width: 38, height: 38, alignment: .leading)
+                            .contentShape(Rectangle())
                     }
-                    .frame(width: 320)
+                    .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.88))
+                    .accessibilityLabel("返回")
 
-                    VStack(spacing: 12) {
-                        tabPicker
-                        artistTabContent
-                    }
-                    .frame(maxWidth: .infinity)
+                    Text(viewModel.artist?.name ?? "歌手详情")
+                        .font(.system(size: 19, weight: .heavy, design: .rounded))
+                        .foregroundStyle(palette.textPrimary)
+                        .lineLimit(1)
+
+                    Spacer()
                 }
                 .padding(.horizontal, adaptiveLayout.horizontalContentPadding)
                 .padding(.top, 8)
-            } else {
-                ScrollView {
-                    LazyVStack(spacing: 12) {
-                        artistHeroCard(centered: false)
-                        tabPicker
-                        artistTabContentInline
+                .padding(.bottom, 6)
+
+                if adaptiveLayout.useTwoPaneDetailLayout {
+                    HStack(alignment: .top, spacing: 20) {
+                        ScrollView {
+                            artistHeroCard(centered: true)
+                                .padding(.bottom, 100)
+                        }
+                        .frame(width: 320)
+
+                        VStack(spacing: 10) {
+                            tabPicker
+                            artistTabContent
+                        }
+                        .frame(maxWidth: .infinity)
                     }
                     .padding(.horizontal, adaptiveLayout.horizontalContentPadding)
-                    .padding(.top, 8)
-                    .padding(.bottom, 120)
-                }
-                .refreshable {
-                    await viewModel.loadInitial()
+                    .padding(.top, 4)
+                } else {
+                    ScrollViewReader { proxy in
+                        ZStack(alignment: .bottomTrailing) {
+                            ScrollView {
+                                LazyVStack(spacing: 12) {
+                                    Color.clear
+                                        .frame(height: 1)
+                                        .id(Self.artistTopAnchorId)
+                                    artistHeroCard(centered: false)
+                                    tabPicker
+                                    artistTabContentInline
+                                }
+                                .padding(.horizontal, adaptiveLayout.horizontalContentPadding)
+                                .padding(.top, 4)
+                                .padding(.bottom, 120)
+                            }
+                            .refreshable {
+                                await viewModel.loadInitial()
+                            }
+                            .simultaneousGesture(artistTabSwipeGesture)
+
+                            BreezeFloatingScrollToTopButton(
+                                isVisible: viewModel.filteredSongs.count > 10,
+                                accentColor: palette.brandPrimary
+                            ) {
+                                BreezeHaptics.selection()
+                                withAnimation(BreezeMotion.categoryContent) {
+                                    proxy.scrollTo(Self.artistTopAnchorId, anchor: .top)
+                                }
+                            }
+                            .padding(.trailing, 18)
+                            .padding(.bottom, 98)
+                        }
+                    }
                 }
             }
         }
-        .navigationTitle(viewModel.artist?.name ?? "歌手详情")
-        .navigationBarTitleDisplayMode(.inline)
+        .toolbar(.hidden, for: .navigationBar)
+        .breezeAnchoredPopupOverlay(
+            isPresented: $showSortPopup,
+            width: 170,
+            anchor: .topTrailing,
+            edgeInsets: EdgeInsets(top: 230, leading: 16, bottom: 16, trailing: 16)
+        ) { dismissPopup in
+            VStack(spacing: 2) {
+                ForEach(ArtistSongSortOrder.allCases) { order in
+                    BreezePopupMenuItemRow(
+                        title: order.label,
+                        dotColor: palette.brandPrimary,
+                        accentColor: palette.brandPrimary,
+                        isSelected: viewModel.sortOrder == order
+                    ) {
+                        BreezeHaptics.selection()
+                        dismissPopup()
+                        Task { await viewModel.switchSortOrder(order) }
+                    }
+                }
+            }
+        }
         .task(id: viewModel.artistId) {
             if viewModel.songs.isEmpty && viewModel.albums.isEmpty {
                 await viewModel.loadInitial()
@@ -532,12 +603,35 @@ public struct ArtistDetailView: View {
     }
 
     private var tabPicker: some View {
-        Picker("歌手页面分类", selection: $viewModel.selectedTab) {
-            ForEach(ArtistDetailTab.allCases) { tab in
-                Text(tab.label).tag(tab)
-            }
+        let tabs: [BreezeSlidingCategoryTabItem<ArtistDetailTab>] = ArtistDetailTab.allCases.map { tab in
+            BreezeSlidingCategoryTabItem(key: tab, label: tab.label, accentColor: palette.brandPrimary)
         }
-        .pickerStyle(.segmented)
+        return BreezeSlidingCategoryTabs(
+            tabs: tabs,
+            selectedKey: viewModel.selectedTab,
+            onSelectTab: { tab in
+                withAnimation(BreezeMotion.categoryContent) {
+                    viewModel.selectedTab = tab
+                }
+            }
+        )
+    }
+
+    private var artistTabSwipeGesture: some Gesture {
+        DragGesture(minimumDistance: 36)
+            .onEnded { value in
+                let dx = value.translation.width
+                let dy = value.translation.height
+                guard abs(dx) > 54, abs(dx) > abs(dy) * 1.45 else { return }
+                let tabs = ArtistDetailTab.allCases
+                guard let idx = tabs.firstIndex(of: viewModel.selectedTab) else { return }
+                let nextIdx = dx < 0 ? min(idx + 1, tabs.count - 1) : max(idx - 1, 0)
+                guard nextIdx != idx else { return }
+                BreezeHaptics.selection()
+                withAnimation(BreezeMotion.categoryContent) {
+                    viewModel.selectedTab = tabs[nextIdx]
+                }
+            }
     }
 
     private var artistTabContent: some View {
@@ -580,17 +674,9 @@ public struct ArtistDetailView: View {
             .padding(.vertical, 8)
             .background(palette.elevatedCardSurface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
 
-            Menu {
-                ForEach(ArtistSongSortOrder.allCases) { order in
-                    Button {
-                        Task { await viewModel.switchSortOrder(order) }
-                    } label: {
-                        HStack {
-                            Text(order.label)
-                            if viewModel.sortOrder == order { Image(systemName: "checkmark") }
-                        }
-                    }
-                }
+            Button {
+                BreezeHaptics.selection()
+                showSortPopup.toggle()
             } label: {
                 Label(viewModel.sortOrder.label, systemImage: "arrow.up.arrow.down")
                     .breezeFont(.labelMedium)
@@ -599,6 +685,7 @@ public struct ArtistDetailView: View {
                     .padding(.vertical, 8)
                     .background(palette.elevatedCardSurface, in: Capsule())
             }
+            .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.93))
         }
 
         if (viewModel.isLoading || viewModel.isReloadingSongs) && viewModel.filteredSongs.isEmpty {
@@ -818,6 +905,7 @@ public final class AlbumDetailViewModel {
 public struct AlbumDetailView: View {
     @Environment(\.breezeThemePalette) private var palette
     @Environment(\.breezeAdaptiveLayout) private var adaptiveLayout
+    @Environment(\.dismiss) private var dismiss
 
     @Bindable public var viewModel: AlbumDetailViewModel
     public let currentPlayingSong: Song?
@@ -861,43 +949,69 @@ public struct AlbumDetailView: View {
 
     public var body: some View {
         BreezeStageBackground {
-            if adaptiveLayout.useTwoPaneDetailLayout {
-                HStack(alignment: .top, spacing: 20) {
-                    ScrollView {
-                        albumHeroCard(centered: true)
-                            .padding(.bottom, 100)
+            VStack(spacing: 0) {
+                HStack(spacing: 10) {
+                    Button {
+                        BreezeHaptics.lightImpact()
+                        dismiss()
+                    } label: {
+                        Image(systemName: "arrow.left")
+                            .font(.system(size: 18, weight: .semibold))
+                            .foregroundStyle(palette.textPrimary)
+                            .frame(width: 38, height: 38, alignment: .leading)
+                            .contentShape(Rectangle())
                     }
-                    .frame(width: 330)
+                    .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.88))
+                    .accessibilityLabel("返回")
 
-                    ScrollView {
-                        LazyVStack(spacing: 10) {
-                            albumSearchBar
-                            albumTrackRows
-                        }
-                        .padding(.bottom, 110)
-                    }
-                    .frame(maxWidth: .infinity)
+                    Text(viewModel.album?.name ?? "专辑详情")
+                        .font(.system(size: 19, weight: .heavy, design: .rounded))
+                        .foregroundStyle(palette.textPrimary)
+                        .lineLimit(1)
+
+                    Spacer()
                 }
                 .padding(.horizontal, adaptiveLayout.horizontalContentPadding)
                 .padding(.top, 8)
-            } else {
-                ScrollView {
-                    LazyVStack(spacing: 12) {
-                        albumHeroCard(centered: false)
-                        albumSearchBar
-                        albumTrackRows
+                .padding(.bottom, 6)
+
+                if adaptiveLayout.useTwoPaneDetailLayout {
+                    HStack(alignment: .top, spacing: 20) {
+                        ScrollView {
+                            albumHeroCard(centered: true)
+                                .padding(.bottom, 100)
+                        }
+                        .frame(width: 330)
+
+                        ScrollView {
+                            LazyVStack(spacing: 10) {
+                                albumSearchBar
+                                albumTrackRows
+                            }
+                            .padding(.bottom, 110)
+                        }
+                        .frame(maxWidth: .infinity)
                     }
                     .padding(.horizontal, adaptiveLayout.horizontalContentPadding)
-                    .padding(.top, 8)
-                    .padding(.bottom, 120)
-                }
-                .refreshable {
-                    await viewModel.loadAlbum()
+                    .padding(.top, 4)
+                } else {
+                    ScrollView {
+                        LazyVStack(spacing: 12) {
+                            albumHeroCard(centered: false)
+                            albumSearchBar
+                            albumTrackRows
+                        }
+                        .padding(.horizontal, adaptiveLayout.horizontalContentPadding)
+                        .padding(.top, 4)
+                        .padding(.bottom, 120)
+                    }
+                    .refreshable {
+                        await viewModel.loadAlbum()
+                    }
                 }
             }
         }
-        .navigationTitle(viewModel.album?.name ?? "专辑详情")
-        .navigationBarTitleDisplayMode(.inline)
+        .toolbar(.hidden, for: .navigationBar)
         .task(id: viewModel.albumId) {
             if viewModel.songs.isEmpty {
                 await viewModel.loadAlbum()

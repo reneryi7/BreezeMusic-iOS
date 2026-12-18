@@ -17,6 +17,8 @@ import SwiftUI
 ///   - iPad 宽屏自动启用双栏综合排版与双列网格。
 public struct SearchScreenView: View {
     @Environment(\.breezeThemePalette) private var palette
+    @Environment(\.breezeIsDarkTheme) private var isDark
+    @Environment(\.breezeIsEnglishUI) private var isEnglish
     @Environment(\.breezeAdaptiveLayout) private var adaptiveLayout
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -97,7 +99,7 @@ public struct SearchScreenView: View {
         )
     }
 
-    // MARK: - Top Search Bar + Breeze Audio Match Button
+    // MARK: - Top Search Bar + Breeze Audio Match Button (1:1 Android Borderless Capsule)
 
     private var topSearchHeader: some View {
         HStack(spacing: 10) {
@@ -107,25 +109,21 @@ public struct SearchScreenView: View {
                     isSearchFieldFocused = false
                     onBack()
                 } label: {
-                    Image(systemName: "chevron.backward")
-                        .font(.system(size: 16, weight: .semibold))
+                    Image(systemName: "arrow.left")
+                        .font(.system(size: 18, weight: .semibold))
                         .foregroundStyle(palette.textPrimary)
-                        .frame(width: 40, height: 40)
-                        .background(palette.cardSurface, in: Circle())
-                        .overlay(
-                            Circle()
-                                .strokeBorder(palette.divider, lineWidth: 0.7)
-                        )
+                        .frame(width: 36, height: 44, alignment: .leading)
+                        .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel("返回")
+                .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.88))
+                .accessibilityLabel(breezeText("返回", "Back", isEnglish: isEnglish))
                 .accessibilityIdentifier("breeze.search.back")
             }
 
-            HStack(spacing: 8) {
+            HStack(spacing: 10) {
                 Image(systemName: "magnifyingglass")
-                    .font(.system(size: 15, weight: .medium))
-                    .foregroundStyle(isSearchFieldFocused ? palette.brandPrimary : palette.textSecondary)
+                    .font(.system(size: 16.5, weight: .semibold))
+                    .foregroundStyle(palette.brandPrimary)
 
                 TextField(
                     "",
@@ -133,8 +131,14 @@ public struct SearchScreenView: View {
                         get: { viewModel.query },
                         set: { viewModel.onQueryChange($0) }
                     ),
-                    prompt: Text("搜索歌曲、歌手、专辑、歌词或粘贴分享链接")
-                        .foregroundStyle(palette.textTertiary)
+                    prompt: Text(
+                        breezeText(
+                            "搜索歌曲、歌手、专辑、歌词或酷狗链接...",
+                            "Search songs, artists, albums, lyrics...",
+                            isEnglish: isEnglish
+                        )
+                    )
+                    .foregroundStyle(palette.textTertiary)
                 )
                 .font(.system(size: 15))
                 .foregroundStyle(palette.textPrimary)
@@ -157,24 +161,23 @@ public struct SearchScreenView: View {
                             .frame(width: 28, height: 28)
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel("清除搜索内容")
+                    .accessibilityLabel(breezeText("清除搜索内容", "Clear search", isEnglish: isEnglish))
                 }
             }
-            .padding(.horizontal, 14)
-            .frame(height: 44)
+            .padding(.horizontal, 16)
+            .frame(height: 50)
             .background(
                 Capsule(style: .continuous)
                     .fill(palette.cardSurface)
             )
-            .overlay(
-                Capsule(style: .continuous)
-                    .strokeBorder(
-                        isSearchFieldFocused ? palette.brandPrimary.opacity(0.62) : palette.outlineVariant,
-                        lineWidth: isSearchFieldFocused ? 1.2 : 0.8
-                    )
+            .shadow(
+                color: isDark ? Color.clear : Color(rgbHex: 0x0F1D33, alpha: 0.055),
+                radius: 10,
+                x: 0,
+                y: 3
             )
 
-            BreezeAudioMatchEntryButton(containerSize: 44, iconSize: 22) {
+            BreezeAudioMatchEntryButton(containerSize: 50, iconSize: 24) {
                 isSearchFieldFocused = false
                 onOpenAudioRecognize()
             }
@@ -235,10 +238,6 @@ public struct SearchScreenView: View {
             .background(
                 RoundedRectangle(cornerRadius: 16, style: .continuous)
                     .fill(palette.elevatedCardSurface)
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 16, style: .continuous)
-                            .strokeBorder(palette.brandPrimary.opacity(0.28), lineWidth: 0.9)
-                    )
             )
 
         case .resolving:
@@ -291,10 +290,6 @@ public struct SearchScreenView: View {
             .background(
                 RoundedRectangle(cornerRadius: 16, style: .continuous)
                     .fill(palette.elevatedCardSurface)
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 16, style: .continuous)
-                            .strokeBorder(palette.mintAccent.opacity(0.32), lineWidth: 0.9)
-                    )
             )
 
         case .resolvedPlaylist(_, let playlistItem, let fallbackSongs):
@@ -330,10 +325,6 @@ public struct SearchScreenView: View {
             .background(
                 RoundedRectangle(cornerRadius: 16, style: .continuous)
                     .fill(palette.elevatedCardSurface)
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 16, style: .continuous)
-                            .strokeBorder(palette.mintAccent.opacity(0.32), lineWidth: 0.9)
-                    )
             )
 
         case .failed(let message):
@@ -355,48 +346,42 @@ public struct SearchScreenView: View {
         }
     }
 
-    // MARK: - Search Tab Bar (6 Tabs)
+    // MARK: - Search Tab Bar (1:1 Android Open Underline 5 Tabs: 综合 / 单曲 / 歌手 / 专辑 / 歌单)
 
     private var searchTabBar: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 8) {
-                ForEach(SearchViewModel.orderedTabs, id: \.self) { tab in
-                    let isSelected = viewModel.selectedTab == tab
-                    Button {
-                        BreezeHaptics.selection()
-                        isSearchFieldFocused = false
-                        withAnimation(BreezeMotion.resolved(BreezeMotion.categoryContent, reducedMotion: reduceMotion)) {
-                            viewModel.selectTab(tab)
-                        }
-                    } label: {
-                        HStack(spacing: 5) {
-                            if tab == .lyric {
-                                Image(systemName: "text.quote")
-                                    .font(.system(size: 11, weight: .semibold))
-                            }
-                            Text(tab == .lyric ? "歌词搜歌" : tab.label)
-                                .font(.system(size: 14, weight: isSelected ? .semibold : .medium))
-                        }
-                        .foregroundStyle(isSelected ? .white : palette.textSecondary)
-                        .padding(.horizontal, 15)
-                        .padding(.vertical, 8)
-                        .background(
-                            Capsule(style: .continuous)
-                                .fill(isSelected ? palette.brandPrimary : palette.cardSurface)
-                        )
-                        .overlay(
-                            Capsule(style: .continuous)
-                                .strokeBorder(
-                                    isSelected ? Color.clear : palette.divider,
-                                    lineWidth: 0.7
-                                )
-                        )
-                    }
-                    .buttonStyle(.plain)
+        let tabs: [BreezeSlidingCategoryTabItem<SearchTab>] = SearchViewModel.orderedTabs.map { tab in
+            BreezeSlidingCategoryTabItem(
+                key: tab,
+                label: localizedSearchTabTitle(tab),
+                accentColor: palette.brandPrimary
+            )
+        }
+        let activeTab: SearchTab = SearchViewModel.orderedTabs.contains(viewModel.selectedTab)
+            ? viewModel.selectedTab
+            : .complex
+
+        return BreezeSlidingCategoryTabs(
+            tabs: tabs,
+            selectedKey: activeTab,
+            scrollable: true,
+            onSelectTab: { tab in
+                isSearchFieldFocused = false
+                withAnimation(BreezeMotion.resolved(BreezeMotion.categoryContent, reducedMotion: reduceMotion)) {
+                    viewModel.selectTab(tab)
                 }
             }
-            .padding(.horizontal, adaptiveLayout.horizontalContentPadding)
-            .padding(.vertical, 4)
+        )
+        .padding(.horizontal, adaptiveLayout.horizontalContentPadding)
+    }
+
+    private func localizedSearchTabTitle(_ tab: SearchTab) -> String {
+        switch tab {
+        case .complex: return breezeText("综合", "All", isEnglish: isEnglish)
+        case .song: return breezeText("单曲", "Songs", isEnglish: isEnglish)
+        case .artist: return breezeText("歌手", "Artists", isEnglish: isEnglish)
+        case .album: return breezeText("专辑", "Albums", isEnglish: isEnglish)
+        case .playlist: return breezeText("歌单", "Playlists", isEnglish: isEnglish)
+        case .lyric: return breezeText("歌词", "Lyrics", isEnglish: isEnglish)
         }
     }
 
@@ -437,8 +422,8 @@ public struct SearchScreenView: View {
     private var searchHistorySection: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
-                Label("搜索历史", systemImage: "clock.arrow.circlepath")
-                    .font(.system(size: 15, weight: .semibold))
+                Text(breezeText("搜索历史", "Search History", isEnglish: isEnglish))
+                    .font(.system(size: 16, weight: .heavy, design: .rounded))
                     .foregroundStyle(palette.textPrimary)
 
                 Spacer()
@@ -449,21 +434,24 @@ public struct SearchScreenView: View {
                         viewModel.clearHistory()
                     }
                 } label: {
-                    Label("清空", systemImage: "trash")
-                        .font(.system(size: 12, weight: .medium))
+                    Image(systemName: "trash")
+                        .font(.system(size: 15, weight: .medium))
                         .foregroundStyle(palette.textSecondary)
+                        .frame(width: 32, height: 32)
+                        .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.90))
+                .accessibilityLabel(breezeText("清空搜索历史", "Clear Search History", isEnglish: isEnglish))
             }
 
-            BreezeFlowChipLayout(horizontalSpacing: 8, verticalSpacing: 8) {
+            BreezeFlowChipLayout(horizontalSpacing: 10, verticalSpacing: 10) {
                 ForEach(viewModel.searchHistory, id: \.self) { keyword in
-                    HStack(spacing: 4) {
+                    HStack(spacing: 6) {
                         Button {
                             triggerSearch(keyword)
                         } label: {
                             Text(keyword)
-                                .font(.system(size: 13, weight: .medium))
+                                .font(.system(size: 13.5, weight: .medium))
                                 .foregroundStyle(palette.textPrimary)
                                 .lineLimit(1)
                         }
@@ -476,20 +464,22 @@ public struct SearchScreenView: View {
                             }
                         } label: {
                             Image(systemName: "xmark")
-                                .font(.system(size: 9, weight: .bold))
+                                .font(.system(size: 9.5, weight: .semibold))
                                 .foregroundStyle(palette.textTertiary)
                                 .frame(width: 18, height: 18)
                         }
                         .buttonStyle(.plain)
                         .accessibilityLabel("删除历史 \(keyword)")
                     }
-                    .padding(.leading, 12)
-                    .padding(.trailing, 6)
-                    .padding(.vertical, 6)
-                    .background(palette.cardSurface, in: Capsule())
-                    .overlay(
-                        Capsule()
-                            .strokeBorder(palette.divider, lineWidth: 0.7)
+                    .padding(.leading, 14)
+                    .padding(.trailing, 8)
+                    .padding(.vertical, 8)
+                    .background(palette.cardSurface, in: Capsule(style: .continuous))
+                    .shadow(
+                        color: isDark ? Color.clear : Color(rgbHex: 0x0F1D33, alpha: 0.045),
+                        radius: 8,
+                        x: 0,
+                        y: 2
                     )
                 }
             }
@@ -499,14 +489,9 @@ public struct SearchScreenView: View {
     private var hotKeywordsSection: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
-                HStack(spacing: 6) {
-                    Image(systemName: "flame.fill")
-                        .font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(palette.coralAccent)
-                    Text("酷狗热搜榜")
-                        .font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(palette.textPrimary)
-                }
+                Text(breezeText("热门搜索", "Trending Searches", isEnglish: isEnglish))
+                    .font(.system(size: 16, weight: .heavy, design: .rounded))
+                    .foregroundStyle(palette.textPrimary)
 
                 Spacer()
 
@@ -515,116 +500,72 @@ public struct SearchScreenView: View {
                     viewModel.loadHotKeywords(force: true)
                 } label: {
                     Image(systemName: "arrow.clockwise")
-                        .font(.system(size: 13, weight: .medium))
+                        .font(.system(size: 13.5, weight: .medium))
                         .foregroundStyle(palette.textSecondary)
                         .frame(width: 30, height: 30)
+                        .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel("刷新热搜榜")
+                .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.90))
+                .accessibilityLabel(breezeText("刷新热门搜索", "Refresh Trending", isEnglish: isEnglish))
             }
 
             if viewModel.hotKeywords.isEmpty {
                 VStack(spacing: 10) {
                     ProgressView()
                         .tint(palette.brandPrimary)
-                    Text("正在加载热搜风向标...")
+                    Text(breezeText("正在同步热门搜索...", "Syncing trending searches...", isEnglish: isEnglish))
                         .font(.system(size: 13))
                         .foregroundStyle(palette.textSecondary)
                 }
                 .frame(maxWidth: .infinity)
-                .padding(.vertical, 36)
+                .padding(.vertical, 32)
                 .background(
-                    RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    RoundedRectangle(cornerRadius: 20, style: .continuous)
                         .fill(palette.cardSurface)
                 )
             } else {
-                let columns: [GridItem] = adaptiveLayout.useTwoColumnSongOrCardGrid
-                    ? [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)]
-                    : [GridItem(.flexible())]
-
-                LazyVGrid(columns: columns, spacing: 10) {
+                // 1:1 Android FlowRow borderless capsule tag cloud (Top 3 carry brand-tinted rank numbers)
+                BreezeFlowChipLayout(horizontalSpacing: 10, verticalSpacing: 10) {
                     ForEach(Array(viewModel.hotKeywords.enumerated()), id: \.element.id) { index, item in
-                        hotKeywordRow(rank: index + 1, item: item)
+                        hotKeywordTagPill(rank: index + 1, item: item)
                     }
                 }
             }
         }
     }
 
-    private func hotKeywordRow(rank: Int, item: SearchHotKeyword) -> some View {
+    private func hotKeywordTagPill(rank: Int, item: SearchHotKeyword) -> some View {
         let isTopThree = rank <= 3
-        let rankColor: Color = switch rank {
-        case 1: palette.coralAccent
-        case 2: palette.amberAccent
-        case 3: palette.brandPrimary
-        default: palette.textTertiary
-        }
 
         return Button {
             triggerSearch(item.keyword)
         } label: {
-            HStack(spacing: 12) {
-                Text("\(rank)")
-                    .font(.system(size: isTopThree ? 16 : 14, weight: .bold, design: .rounded))
-                    .foregroundStyle(rankColor)
-                    .frame(width: 24, alignment: .center)
-
-                VStack(alignment: .leading, spacing: 3) {
-                    HStack(spacing: 6) {
-                        Text(item.keyword)
-                            .font(.system(size: 15, weight: isTopThree ? .semibold : .medium))
-                            .foregroundStyle(palette.textPrimary)
-                            .lineLimit(1)
-
-                        if !item.badge.isEmpty {
-                            Text(item.badge)
-                                .font(.system(size: 10, weight: .bold))
-                                .foregroundStyle(.white)
-                                .padding(.horizontal, 6)
-                                .padding(.vertical, 2)
-                                .background(badgeTintColor(for: item.badge), in: Capsule())
-                        }
-                    }
-
-                    if !item.reason.isEmpty {
-                        Text(item.reason)
-                            .font(.system(size: 12))
-                            .foregroundStyle(palette.textSecondary)
-                            .lineLimit(1)
-                    }
+            HStack(spacing: 6) {
+                if isTopThree {
+                    Text("\(rank)")
+                        .font(.system(size: 13, weight: .heavy, design: .rounded).monospacedDigit())
+                        .foregroundStyle(palette.brandPrimary)
                 }
 
-                Spacer(minLength: 4)
-
-                Image(systemName: "arrow.up.left")
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(palette.textTertiary)
+                Text(item.keyword)
+                    .font(.system(size: 13.5, weight: isTopThree ? .semibold : .medium))
+                    .foregroundStyle(palette.textPrimary)
+                    .lineLimit(1)
             }
             .padding(.horizontal, 14)
-            .padding(.vertical, 12)
+            .padding(.vertical, 9)
             .background(
-                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                Capsule(style: .continuous)
                     .fill(palette.cardSurface)
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 16, style: .continuous)
-                            .strokeBorder(
-                                isTopThree ? rankColor.opacity(0.20) : palette.divider,
-                                lineWidth: 0.7
-                            )
-                    )
+            )
+            .shadow(
+                color: isDark ? Color.clear : Color(rgbHex: 0x0F1D33, alpha: 0.045),
+                radius: 8,
+                x: 0,
+                y: 2
             )
         }
-        .buttonStyle(.plain)
-    }
-
-    private func badgeTintColor(for badge: String) -> Color {
-        if badge.contains("爆") || badge.contains("热") {
-            return palette.coralAccent
-        }
-        if badge.contains("新") {
-            return palette.mintAccent
-        }
-        return palette.brandPrimary
+        .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.94))
     }
 
     // MARK: - Live Debounced Suggestions List
@@ -720,20 +661,38 @@ public struct SearchScreenView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
-            switch viewModel.selectedTab {
-            case .complex:
-                complexResultScrollView
-            case .song:
-                songResultScrollView
-            case .playlist:
-                playlistResultScrollView
-            case .album:
-                albumResultScrollView
-            case .artist:
-                artistResultScrollView
-            case .lyric:
-                lyricResultScrollView
+            Group {
+                switch viewModel.selectedTab {
+                case .complex:
+                    complexResultScrollView
+                case .song:
+                    songResultScrollView
+                case .playlist:
+                    playlistResultScrollView
+                case .album:
+                    albumResultScrollView
+                case .artist:
+                    artistResultScrollView
+                case .lyric:
+                    lyricResultScrollView
+                }
             }
+            .simultaneousGesture(
+                DragGesture(minimumDistance: 36)
+                    .onEnded { value in
+                        let dx = value.translation.width
+                        let dy = value.translation.height
+                        guard abs(dx) > 54, abs(dx) > abs(dy) * 1.45 else { return }
+                        let tabs = SearchViewModel.orderedTabs
+                        guard let idx = tabs.firstIndex(of: viewModel.selectedTab) else { return }
+                        let nextIdx = dx < 0 ? min(idx + 1, tabs.count - 1) : max(idx - 1, 0)
+                        guard nextIdx != idx else { return }
+                        BreezeHaptics.selection()
+                        withAnimation(BreezeMotion.resolved(BreezeMotion.categoryContent, reducedMotion: reduceMotion)) {
+                            viewModel.selectTab(tabs[nextIdx])
+                        }
+                    }
+            )
         }
     }
 
@@ -1106,10 +1065,6 @@ public struct SearchScreenView: View {
         .background(
             RoundedRectangle(cornerRadius: 16, style: .continuous)
                 .fill(palette.cardSurface)
-                .overlay(
-                    RoundedRectangle(cornerRadius: 16, style: .continuous)
-                        .strokeBorder(palette.divider, lineWidth: 0.7)
-                )
         )
         .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
     }
@@ -1167,15 +1122,7 @@ public struct SearchScreenView: View {
                     qualityPill(for: song)
 
                     if song.isVip {
-                        Text("VIP")
-                            .font(.system(size: 9, weight: .bold))
-                            .foregroundStyle(palette.vipGold)
-                            .padding(.horizontal, 4)
-                            .padding(.vertical, 1)
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 4, style: .continuous)
-                                    .strokeBorder(palette.vipGold.opacity(0.7), lineWidth: 0.7)
-                            )
+                        BreezeMicroQualityBadge(text: "VIP", color: palette.vipGold, isDark: isDark)
                     }
 
                     Text(songSubtitle(song))
@@ -1189,7 +1136,7 @@ public struct SearchScreenView: View {
 
             if song.durationMs > 0 {
                 Text(formatDuration(song.durationMs))
-                    .font(.system(size: 11, design: .monospaced))
+                    .font(.system(size: 11.5, weight: .medium, design: .rounded).monospacedDigit())
                     .foregroundStyle(palette.textTertiary)
             }
 
@@ -1247,10 +1194,6 @@ public struct SearchScreenView: View {
         .background(
             RoundedRectangle(cornerRadius: 16, style: .continuous)
                 .fill(palette.cardSurface)
-                .overlay(
-                    RoundedRectangle(cornerRadius: 16, style: .continuous)
-                        .strokeBorder(palette.divider, lineWidth: 0.7)
-                )
         )
     }
 
@@ -1297,10 +1240,6 @@ public struct SearchScreenView: View {
             .background(
                 RoundedRectangle(cornerRadius: 16, style: .continuous)
                     .fill(palette.cardSurface)
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 16, style: .continuous)
-                            .strokeBorder(palette.divider, lineWidth: 0.7)
-                    )
             )
         }
         .buttonStyle(.plain)
@@ -1347,10 +1286,6 @@ public struct SearchScreenView: View {
             .background(
                 RoundedRectangle(cornerRadius: 16, style: .continuous)
                     .fill(palette.cardSurface)
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 16, style: .continuous)
-                            .strokeBorder(palette.divider, lineWidth: 0.7)
-                    )
             )
         }
         .buttonStyle(.plain)
@@ -1396,10 +1331,6 @@ public struct SearchScreenView: View {
             .background(
                 RoundedRectangle(cornerRadius: 16, style: .continuous)
                     .fill(palette.cardSurface)
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 16, style: .continuous)
-                            .strokeBorder(palette.divider, lineWidth: 0.7)
-                    )
             )
         }
         .buttonStyle(.plain)
@@ -1517,16 +1448,8 @@ public struct SearchScreenView: View {
     private func qualityPill(for song: Song) -> some View {
         let badge = WidgetPlaybackSnapshot.resolveSongQualityBadge(song)
         if !badge.isEmpty {
-            let color: Color = (badge == "Hi-Res") ? palette.amberAccent : palette.mintAccent
-            Text(badge)
-                .font(.system(size: 9, weight: .bold))
-                .foregroundStyle(color)
-                .padding(.horizontal, 4)
-                .padding(.vertical, 1)
-                .overlay(
-                    RoundedRectangle(cornerRadius: 4, style: .continuous)
-                        .strokeBorder(color.opacity(0.65), lineWidth: 0.7)
-                )
+            let color: Color = (badge == "Hi-Res") ? palette.amberAccent : palette.brandPrimary
+            BreezeMicroQualityBadge(text: badge, color: color, isDark: isDark)
         }
     }
 

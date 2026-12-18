@@ -654,6 +654,7 @@ public final class LocalAndCloudMusicViewModel {
 public struct LocalAndCloudMusicView: View {
     @Environment(\.breezeThemePalette) private var palette
     @Environment(\.breezeAdaptiveLayout) private var adaptiveLayout
+    @Environment(\.dismiss) private var dismiss
 
     @Bindable public var viewModel: LocalAndCloudMusicViewModel
     public let currentPlayingSong: Song?
@@ -696,17 +697,112 @@ public struct LocalAndCloudMusicView: View {
     public var body: some View {
         BreezeStageBackground {
             ZStack(alignment: .bottom) {
-                VStack(spacing: 10) {
-                    if showSearchBar {
-                        searchFieldRow
-                            .padding(.horizontal, adaptiveLayout.horizontalContentPadding)
-                            .padding(.top, 4)
-                    }
+                VStack(spacing: 0) {
+                    HStack(spacing: 10) {
+                        Button {
+                            BreezeHaptics.lightImpact()
+                            dismiss()
+                        } label: {
+                            Image(systemName: "arrow.left")
+                                .font(.system(size: 18, weight: .semibold))
+                                .foregroundStyle(palette.textPrimary)
+                                .frame(width: 38, height: 38, alignment: .leading)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.88))
+                        .accessibilityLabel("返回")
 
-                    if viewModel.activeTab == .local {
-                        localMusicTabBody
-                    } else {
-                        cloudDiskTabBody
+                        Spacer()
+
+                        borderlessTopSegmentSwitcher
+
+                        Spacer()
+
+                        Button {
+                            BreezeHaptics.lightImpact()
+                            withAnimation(BreezeMotion.categoryContent) {
+                                showSearchBar.toggle()
+                                if !showSearchBar { viewModel.searchQuery = "" }
+                            }
+                        } label: {
+                            Image(systemName: showSearchBar ? "xmark" : "magnifyingglass")
+                                .font(.system(size: 16, weight: .semibold))
+                                .foregroundStyle(palette.textPrimary)
+                                .frame(width: 34, height: 34)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.90))
+
+                        Menu {
+                            Section("默认首开页面") {
+                                ForEach(LocalCloudDefaultTab.allCases, id: \.self) { tab in
+                                    Button {
+                                        viewModel.defaultTab = tab
+                                        BreezeHaptics.selection()
+                                    } label: {
+                                        HStack {
+                                            Text("默认进入\(tab.label)")
+                                            if viewModel.defaultTab == tab { Image(systemName: "checkmark") }
+                                        }
+                                    }
+                                }
+                            }
+
+                            if viewModel.activeTab == .local {
+                                Section("本地扫描与导入") {
+                                    Button("扫描「文件 / 微风音乐」目录", systemImage: "arrow.clockwise") {
+                                        Task { await viewModel.scanSharedDocuments() }
+                                    }
+                                    Button("添加外部音乐目录 (Bookmark)", systemImage: "folder.badge.plus") {
+                                        triggerFileImporter(.externalMusicFolder)
+                                    }
+                                    Button("添加独立 .lrc / .krc 歌词目录", systemImage: "captions.bubble") {
+                                        triggerFileImporter(.externalLyricFolder)
+                                    }
+                                    Button("导入单个或多个音频文件", systemImage: "doc.badge.plus") {
+                                        triggerFileImporter(.singleAudioFiles)
+                                    }
+                                    Button("重新增量扫描全部目录", systemImage: "arrow.triangle.2.circlepath") {
+                                        Task { await viewModel.rescanAllLocalFolders() }
+                                    }
+                                }
+                            } else {
+                                Section("云盘管理") {
+                                    Button("从本地曲库上传至云盘", systemImage: "icloud.and.arrow.up") {
+                                        showLocalUploadPickerSheet = true
+                                    }
+                                    Button("从系统「文件」App 上传", systemImage: "folder") {
+                                        triggerFileImporter(.cloudUploadAudioFiles)
+                                    }
+                                    Button("刷新云盘列表", systemImage: "arrow.clockwise") {
+                                        Task { await viewModel.loadCloudDisk(force: true) }
+                                    }
+                                }
+                            }
+                        } label: {
+                            Image(systemName: "ellipsis")
+                                .font(.system(size: 16.5, weight: .semibold))
+                                .foregroundStyle(palette.textPrimary)
+                                .frame(width: 34, height: 34)
+                                .contentShape(Rectangle())
+                        }
+                    }
+                    .padding(.horizontal, adaptiveLayout.horizontalContentPadding)
+                    .padding(.top, 8)
+                    .padding(.bottom, 6)
+
+                    VStack(spacing: 10) {
+                        if showSearchBar {
+                            searchFieldRow
+                                .padding(.horizontal, adaptiveLayout.horizontalContentPadding)
+                                .padding(.top, 4)
+                        }
+
+                        if viewModel.activeTab == .local {
+                            localMusicTabBody
+                        } else {
+                            cloudDiskTabBody
+                        }
                     }
                 }
 
@@ -721,72 +817,7 @@ public struct LocalAndCloudMusicView: View {
                 }
             }
         }
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            ToolbarItem(placement: .principal) {
-                borderlessTopSegmentSwitcher
-            }
-            ToolbarItemGroup(placement: .topBarTrailing) {
-                Button {
-                    withAnimation(BreezeMotion.categoryContent) {
-                        showSearchBar.toggle()
-                        if !showSearchBar { viewModel.searchQuery = "" }
-                    }
-                } label: {
-                    Image(systemName: showSearchBar ? "xmark.circle" : "magnifyingglass")
-                }
-
-                Menu {
-                    Section("默认首开页面") {
-                        ForEach(LocalCloudDefaultTab.allCases, id: \.self) { tab in
-                            Button {
-                                viewModel.defaultTab = tab
-                                BreezeHaptics.selection()
-                            } label: {
-                                HStack {
-                                    Text("默认进入\(tab.label)")
-                                    if viewModel.defaultTab == tab { Image(systemName: "checkmark") }
-                                }
-                            }
-                        }
-                    }
-
-                    if viewModel.activeTab == .local {
-                        Section("本地扫描与导入") {
-                            Button("扫描「文件 / 微风音乐」目录", systemImage: "arrow.clockwise") {
-                                Task { await viewModel.scanSharedDocuments() }
-                            }
-                            Button("添加外部音乐目录 (Bookmark)", systemImage: "folder.badge.plus") {
-                                triggerFileImporter(.externalMusicFolder)
-                            }
-                            Button("添加独立 .lrc / .krc 歌词目录", systemImage: "captions.bubble") {
-                                triggerFileImporter(.externalLyricFolder)
-                            }
-                            Button("导入单个或多个音频文件", systemImage: "doc.badge.plus") {
-                                triggerFileImporter(.singleAudioFiles)
-                            }
-                            Button("重新增量扫描全部目录", systemImage: "arrow.triangle.2.circlepath") {
-                                Task { await viewModel.rescanAllLocalFolders() }
-                            }
-                        }
-                    } else {
-                        Section("云盘管理") {
-                            Button("从本地曲库上传至云盘", systemImage: "icloud.and.arrow.up") {
-                                showLocalUploadPickerSheet = true
-                            }
-                            Button("从系统「文件」App 上传", systemImage: "folder") {
-                                triggerFileImporter(.cloudUploadAudioFiles)
-                            }
-                            Button("刷新云盘列表", systemImage: "arrow.clockwise") {
-                                Task { await viewModel.loadCloudDisk(force: true) }
-                            }
-                        }
-                    }
-                } label: {
-                    Image(systemName: "ellipsis.circle")
-                }
-            }
-        }
+        .toolbar(.hidden, for: .navigationBar)
         .task {
             await viewModel.hydrate()
         }
@@ -1005,12 +1036,19 @@ public struct LocalAndCloudMusicView: View {
                         Spacer()
                     }
                 } else {
-                    Picker("本地分类", selection: $viewModel.localPrimaryTab) {
-                        ForEach(LocalPrimaryTab.allCases, id: \.self) { tab in
-                            Text(tab.label).tag(tab)
-                        }
+                    let localTabs: [BreezeSlidingCategoryTabItem<LocalPrimaryTab>] = LocalPrimaryTab.allCases.map { tab in
+                        BreezeSlidingCategoryTabItem(key: tab, label: tab.label, accentColor: palette.cyanAccent)
                     }
-                    .pickerStyle(.segmented)
+                    BreezeSlidingCategoryTabs(
+                        tabs: localTabs,
+                        selectedKey: viewModel.localPrimaryTab,
+                        scrollable: true,
+                        onSelectTab: { tab in
+                            withAnimation(BreezeMotion.categoryContent) {
+                                viewModel.localPrimaryTab = tab
+                            }
+                        }
+                    )
                 }
 
                 // Quality filter chips & sort / multi-select tools

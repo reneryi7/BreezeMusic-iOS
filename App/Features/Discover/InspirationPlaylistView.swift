@@ -18,12 +18,14 @@ public struct InspirationPlaylistView: View {
     public var onPlaySongs: (Song, [Song], String) -> Void
     public var onSongMoreClick: (Song) -> Void
 
-    @Namespace private var tabUnderlineNamespace
     @State private var hasAppliedInitialRoute: Bool = false
     @State private var refreshSpinCount: Int = 0
     @State private var showPlaylistTagDrawer: Bool = false
     @State private var showSceneCategoryDrawer: Bool = false
     @State private var showSceneSubTagDrawer: Bool = false
+    @State private var showFeaturedSortPopup: Bool = false
+    @State private var showSceneSortPopup: Bool = false
+    @State private var showSoundEffectsInsideFeatured: Bool = false
     @State private var activeThemeForSheet: ThemePlaylistItem?
     @State private var activeThemeSongs: [Song] = []
     @State private var activeThemeLoading: Bool = false
@@ -144,11 +146,27 @@ public struct InspirationPlaylistView: View {
                             case .scenes:
                                 scenesTabContent
                             case .soundEffects:
-                                soundEffectsTabContent
+                                featuredTabContent
                             }
                         }
                         .padding(.bottom, 110)
                     }
+                    .simultaneousGesture(
+                        DragGesture(minimumDistance: 36)
+                            .onEnded { value in
+                                let dx = value.translation.width
+                                let dy = value.translation.height
+                                guard abs(dx) > 54, abs(dx) > abs(dy) * 1.45 else { return }
+                                let nextTab: InspirationCurationTab = dx < 0 ? .scenes : .featured
+                                guard nextTab != primarySelectedTab else { return }
+                                BreezeHaptics.selection()
+                                withAnimation(BreezeMotion.resolved(BreezeMotion.categoryContent, reducedMotion: reducedMotion)) {
+                                    showSoundEffectsInsideFeatured = false
+                                    viewModel.inspirationTab = nextTab
+                                }
+                                Task { await ensureTabDataLoaded(nextTab) }
+                            }
+                    )
                     .refreshable {
                         await forceRefreshActiveTab()
                     }
@@ -161,6 +179,50 @@ public struct InspirationPlaylistView: View {
             }
         }
         .toolbar(.hidden, for: .navigationBar)
+        .breezeAnchoredPopupOverlay(
+            isPresented: $showFeaturedSortPopup,
+            width: 170,
+            anchor: .topTrailing,
+            edgeInsets: EdgeInsets(top: 158, leading: 16, bottom: 16, trailing: 16)
+        ) { dismissPopup in
+            VStack(spacing: 2) {
+                ForEach(InspirationPlaylistSort.allCases) { sortOption in
+                    BreezePopupMenuItemRow(
+                        title: sortOption.label,
+                        dotColor: palette.brandPrimary,
+                        accentColor: palette.brandPrimary,
+                        isSelected: viewModel.selectedPlaylistSort == sortOption
+                    ) {
+                        BreezeHaptics.selection()
+                        dismissPopup()
+                        Task { await viewModel.selectPlaylistSort(sortOption) }
+                    }
+                }
+            }
+        }
+        .breezeAnchoredPopupOverlay(
+            isPresented: $showSceneSortPopup,
+            width: 170,
+            anchor: .topTrailing,
+            edgeInsets: EdgeInsets(top: 230, leading: 16, bottom: 16, trailing: 16)
+        ) { dismissPopup in
+            VStack(spacing: 2) {
+                ForEach(InspirationSceneSort.allCases) { sortOption in
+                    BreezePopupMenuItemRow(
+                        title: sortOption.label,
+                        dotColor: palette.mintAccent,
+                        accentColor: palette.mintAccent,
+                        isSelected: viewModel.selectedSceneSort == sortOption
+                    ) {
+                        BreezeHaptics.selection()
+                        dismissPopup()
+                        withAnimation(BreezeMotion.resolved(BreezeMotion.expressiveMicro, reducedMotion: reducedMotion)) {
+                            viewModel.selectSceneSort(sortOption)
+                        }
+                    }
+                }
+            }
+        }
         .task {
             await bootstrapInspirationState()
         }
@@ -186,7 +248,11 @@ public struct InspirationPlaylistView: View {
         }
     }
 
-    // MARK: - Top Navigation & 3-Tab Switcher
+    // MARK: - Top Navigation & 2-Tab Switcher (1:1 Android: 精选 / 场景)
+
+    private var primarySelectedTab: InspirationCurationTab {
+        viewModel.inspirationTab == .scenes ? .scenes : .featured
+    }
 
     private var topNavigationBar: some View {
         HStack(spacing: 10) {
@@ -198,22 +264,22 @@ public struct InspirationPlaylistView: View {
                     dismiss()
                 }
             } label: {
-                Image(systemName: "chevron.left")
-                    .font(.system(size: 17, weight: .bold))
+                Image(systemName: "arrow.left")
+                    .font(.system(size: 18, weight: .semibold))
                     .foregroundStyle(palette.textPrimary)
-                    .frame(width: 38, height: 38)
-                    .background(palette.elevatedCardSurface.opacity(0.86), in: Circle())
+                    .frame(width: 38, height: 38, alignment: .leading)
+                    .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.88))
             .accessibilityLabel("返回")
 
             HStack(alignment: .firstTextBaseline, spacing: 6) {
                 Text("灵感歌单")
-                    .font(.system(size: 18.5, weight: .heavy))
+                    .font(.system(size: 19, weight: .heavy, design: .rounded))
                     .foregroundStyle(palette.textPrimary)
                     .lineLimit(1)
 
-                Text("/ \(dynamicTopSubtitle)")
+                Text("/ \(showSoundEffectsInsideFeatured && primarySelectedTab == .featured ? "高品音效" : dynamicTopSubtitle)")
                     .font(.system(size: 12.5, weight: .bold))
                     .foregroundStyle(activeTabAccent)
                     .lineLimit(1)
@@ -226,102 +292,64 @@ public struct InspirationPlaylistView: View {
                 refreshSpinCount += 1
                 Task { await forceRefreshActiveTab() }
             } label: {
-                ZStack {
-                    Circle()
-                        .fill(activeTabAccent.opacity(palette.isDark ? 0.16 : 0.11))
-                        .frame(width: 36, height: 36)
-                    if isActiveTabLoading {
-                        ProgressView()
-                            .tint(activeTabAccent)
-                            .scaleEffect(0.75)
-                    } else {
-                        Image(systemName: "arrow.clockwise")
-                            .font(.system(size: 14.5, weight: .bold))
-                            .foregroundStyle(activeTabAccent)
-                            .rotationEffect(.degrees(Double(refreshSpinCount) * 360))
-                            .animation(
-                                BreezeMotion.resolved(BreezeMotion.expressiveMicro, reducedMotion: reducedMotion),
-                                value: refreshSpinCount
-                            )
-                    }
-                }
+                BreezeFluidRefreshIcon(
+                    tint: activeTabAccent,
+                    isRefreshing: isActiveTabLoading,
+                    spinTrigger: refreshSpinCount,
+                    size: 19
+                )
+                .frame(width: 36, height: 36)
+                .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.88))
             .disabled(isActiveTabLoading)
             .accessibilityLabel("刷新灵感歌单")
         }
         .padding(.horizontal, adaptiveLayout.horizontalContentPadding)
         .padding(.top, 8)
-        .padding(.bottom, 6)
+        .padding(.bottom, 4)
     }
 
     private var topTabSwitcherBar: some View {
-        HStack(spacing: 22) {
-            ForEach(InspirationCurationTab.allCases) { tab in
-                let isSelected = viewModel.inspirationTab == tab
-                let accent = tabAccentColor(for: tab)
-                Button {
-                    BreezeHaptics.selection()
-                    withAnimation(BreezeMotion.resolved(BreezeMotion.expressiveMicro, reducedMotion: reducedMotion)) {
-                        viewModel.inspirationTab = tab
-                    }
-                    Task { await ensureTabDataLoaded(tab) }
-                } label: {
-                    VStack(spacing: 6) {
-                        HStack(spacing: 5) {
-                            Image(systemName: iconName(for: tab))
-                                .font(.system(size: 12.5, weight: .bold))
-                            Text(tab.label)
-                                .font(.system(size: isSelected ? 16 : 15, weight: isSelected ? .heavy : .semibold))
-                        }
-                        .foregroundStyle(isSelected ? palette.textPrimary : palette.textSecondary)
+        let tabs: [BreezeSlidingCategoryTabItem<InspirationCurationTab>] = [
+            BreezeSlidingCategoryTabItem(key: .featured, label: "精选", accentColor: palette.brandPrimary),
+            BreezeSlidingCategoryTabItem(key: .scenes, label: "场景", accentColor: palette.mintAccent)
+        ]
 
-                        ZStack {
-                            Capsule()
-                                .fill(Color.clear)
-                                .frame(width: 24, height: 3)
-                            if isSelected {
-                                Capsule()
-                                    .fill(accent)
-                                    .frame(width: 24, height: 3)
-                                    .matchedGeometryEffect(id: "inspiration_tab_indicator", in: tabUnderlineNamespace)
-                            }
-                        }
-                    }
-                    .padding(.vertical, 4)
+        return BreezeSlidingCategoryTabs(
+            tabs: tabs,
+            selectedKey: primarySelectedTab,
+            onSelectTab: { tab in
+                withAnimation(BreezeMotion.resolved(BreezeMotion.categoryContent, reducedMotion: reducedMotion)) {
+                    showSoundEffectsInsideFeatured = false
+                    viewModel.inspirationTab = tab
                 }
-                .buttonStyle(.plain)
+                Task { await ensureTabDataLoaded(tab) }
             }
-            Spacer()
-        }
+        )
         .padding(.horizontal, adaptiveLayout.horizontalContentPadding)
-        .padding(.bottom, 6)
     }
 
-    private func iconName(for tab: InspirationCurationTab) -> String {
-        switch tab {
-        case .featured: return "sparkles"
-        case .scenes: return "sun.haze.fill"
-        case .soundEffects: return "waveform.circle.fill"
-        }
-    }
-
-    // MARK: - 1. Featured Tab (精选分栏)
+    // MARK: - 1. Featured Tab (精选分栏，内置 主题策划 / 高品音效 收纳入口)
 
     @ViewBuilder
     private var featuredTabContent: some View {
         featuredChannelBar
             .padding(.top, 2)
 
-        featuredContextAndSortRow
-            .padding(.horizontal, adaptiveLayout.horizontalContentPadding)
-
-        if viewModel.featuredSubMode == .theme {
-            featuredThemeGridSection
-                .padding(.horizontal, adaptiveLayout.horizontalContentPadding)
+        if showSoundEffectsInsideFeatured {
+            soundEffectsTabContent
         } else {
-            featuredSpecialGridSection
+            featuredContextAndSortRow
                 .padding(.horizontal, adaptiveLayout.horizontalContentPadding)
+
+            if viewModel.featuredSubMode == .theme {
+                featuredThemeGridSection
+                    .padding(.horizontal, adaptiveLayout.horizontalContentPadding)
+            } else {
+                featuredSpecialGridSection
+                    .padding(.horizontal, adaptiveLayout.horizontalContentPadding)
+            }
         }
     }
 
@@ -345,34 +373,47 @@ public struct InspirationPlaylistView: View {
                 LazyHStack(spacing: 8) {
                     channelChip(
                         title: "推荐",
-                        isSelected: viewModel.featuredSubMode == .special && viewModel.selectedPlaylistTagId == 0,
+                        isSelected: !showSoundEffectsInsideFeatured && viewModel.featuredSubMode == .special && viewModel.selectedPlaylistTagId == 0,
                         accent: palette.brandPrimary
                     ) {
+                        showSoundEffectsInsideFeatured = false
                         Task { await viewModel.selectPlaylistTag(0, recordRecent: false) }
                     }
 
                     channelChip(
                         title: "主题策划",
-                        isSelected: viewModel.featuredSubMode == .theme,
+                        isSelected: !showSoundEffectsInsideFeatured && viewModel.featuredSubMode == .theme,
                         accent: palette.amberAccent
                     ) {
+                        showSoundEffectsInsideFeatured = false
                         Task { await viewModel.selectFeaturedSubMode(.theme) }
                     }
 
                     channelChip(
+                        title: "高品音效",
+                        isSelected: showSoundEffectsInsideFeatured,
+                        accent: palette.violetAccent
+                    ) {
+                        showSoundEffectsInsideFeatured = true
+                        Task { await ensureTabDataLoaded(.soundEffects) }
+                    }
+
+                    channelChip(
                         title: "Hi-Res",
-                        isSelected: viewModel.featuredSubMode == .special && viewModel.selectedPlaylistTagId == 11292,
+                        isSelected: !showSoundEffectsInsideFeatured && viewModel.featuredSubMode == .special && viewModel.selectedPlaylistTagId == 11292,
                         accent: palette.vipGold
                     ) {
+                        showSoundEffectsInsideFeatured = false
                         Task { await viewModel.selectPlaylistTag(11292, recordRecent: false) }
                     }
 
                     if let activeExtra = activeTagNotInQuick {
                         channelChip(
                             title: activeExtra.name,
-                            isSelected: true,
+                            isSelected: !showSoundEffectsInsideFeatured,
                             accent: palette.brandPrimary
                         ) {
+                            showSoundEffectsInsideFeatured = false
                             Task { await viewModel.selectPlaylistTag(activeExtra.id, recordRecent: false) }
                         }
                     }
@@ -380,9 +421,10 @@ public struct InspirationPlaylistView: View {
                     ForEach(quickTags) { tag in
                         channelChip(
                             title: tag.name,
-                            isSelected: viewModel.featuredSubMode == .special && viewModel.selectedPlaylistTagId == tag.id,
+                            isSelected: !showSoundEffectsInsideFeatured && viewModel.featuredSubMode == .special && viewModel.selectedPlaylistTagId == tag.id,
                             accent: palette.brandPrimary
                         ) {
+                            showSoundEffectsInsideFeatured = false
                             Task { await viewModel.selectPlaylistTag(tag.id) }
                         }
                     }
@@ -446,26 +488,16 @@ public struct InspirationPlaylistView: View {
             Spacer()
 
             if viewModel.featuredSubMode == .special {
-                Menu {
-                    ForEach(InspirationPlaylistSort.allCases) { sortOption in
-                        Button {
-                            BreezeHaptics.selection()
-                            Task { await viewModel.selectPlaylistSort(sortOption) }
-                        } label: {
-                            HStack {
-                                Text(sortOption.label)
-                                if viewModel.selectedPlaylistSort == sortOption {
-                                    Image(systemName: "checkmark")
-                                }
-                            }
-                        }
-                    }
+                Button {
+                    BreezeHaptics.selection()
+                    showFeaturedSortPopup.toggle()
                 } label: {
                     sortMenuPillLabel(
                         title: viewModel.selectedPlaylistSort.label,
                         accent: palette.brandPrimary
                     )
                 }
+                .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.93))
                 .accessibilityLabel("歌单排序方式")
             }
         }
@@ -660,8 +692,16 @@ public struct InspirationPlaylistView: View {
                                 .padding(.bottom, 7)
 
                                 if isSelected {
-                                    RoundedRectangle(cornerRadius: 16, style: .continuous)
-                                        .strokeBorder(palette.mintAccent, lineWidth: 2.2)
+                                    VStack {
+                                        HStack {
+                                            Spacer()
+                                            Image(systemName: "checkmark.circle.fill")
+                                                .font(.system(size: 14, weight: .bold))
+                                                .foregroundStyle(palette.mintAccent)
+                                                .padding(6)
+                                        }
+                                        Spacer()
+                                    }
                                 }
                             }
                             .frame(width: 116, height: 68)
@@ -768,28 +808,16 @@ public struct InspirationPlaylistView: View {
             Spacer()
 
             // 0ms 本地瞬时重排：共享 (sceneId, tagId) 缓存池，零网络往返
-            Menu {
-                ForEach(InspirationSceneSort.allCases) { sortOption in
-                    Button {
-                        BreezeHaptics.selection()
-                        withAnimation(BreezeMotion.resolved(BreezeMotion.expressiveMicro, reducedMotion: reducedMotion)) {
-                            viewModel.selectSceneSort(sortOption)
-                        }
-                    } label: {
-                        HStack {
-                            Text(sortOption.label)
-                            if viewModel.selectedSceneSort == sortOption {
-                                Image(systemName: "checkmark")
-                            }
-                        }
-                    }
-                }
+            Button {
+                BreezeHaptics.selection()
+                showSceneSortPopup.toggle()
             } label: {
                 sortMenuPillLabel(
                     title: viewModel.selectedSceneSort.label,
                     accent: palette.mintAccent
                 )
             }
+            .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.93))
             .accessibilityLabel("场景歌单即时排序")
         }
     }
@@ -1065,8 +1093,16 @@ public struct InspirationPlaylistView: View {
                                     .padding(9)
 
                                     if isSelected {
-                                        RoundedRectangle(cornerRadius: 16, style: .continuous)
-                                            .strokeBorder(palette.mintAccent, lineWidth: 2.5)
+                                        VStack {
+                                            HStack {
+                                                Spacer()
+                                                Image(systemName: "checkmark.circle.fill")
+                                                    .font(.system(size: 16, weight: .bold))
+                                                    .foregroundStyle(palette.mintAccent)
+                                                    .padding(8)
+                                            }
+                                            Spacer()
+                                        }
                                     }
                                 }
                             }
@@ -1407,12 +1443,18 @@ public struct InspirationPlaylistView: View {
         viewModel.bootstrapIfNeeded()
         if !hasAppliedInitialRoute {
             hasAppliedInitialRoute = true
-            viewModel.inspirationTab = initialTab
+            if initialTab == .soundEffects {
+                viewModel.inspirationTab = .featured
+                showSoundEffectsInsideFeatured = true
+            } else {
+                viewModel.inspirationTab = initialTab
+                showSoundEffectsInsideFeatured = false
+            }
             if !initialSceneId.isEmpty {
                 viewModel.selectedSceneId = initialSceneId
             }
         }
-        await ensureTabDataLoaded(viewModel.inspirationTab)
+        await ensureTabDataLoaded(showSoundEffectsInsideFeatured ? .soundEffects : viewModel.inspirationTab)
     }
 
     private func ensureTabDataLoaded(_ tab: InspirationCurationTab) async {

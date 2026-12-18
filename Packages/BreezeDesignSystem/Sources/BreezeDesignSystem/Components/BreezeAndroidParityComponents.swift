@@ -1729,3 +1729,464 @@ public struct BreezeCompactToggleStyle: ToggleStyle {
         }
     }
 }
+
+// MARK: - 13. Borderless Android-Parity Settings Components (Zero Native InsetGrouped Chrome)
+
+/// Full-canvas settings page scaffold backed by `BreezeStageBackground` with a borderless back header.
+/// Automatically omits the back button when embedded inside iPad Landscape Master-Detail split view.
+public struct BreezeSettingsPageContainer<Trailing: View, Content: View>: View {
+    @Environment(\.breezeThemePalette) private var palette
+    @Environment(\.dismiss) private var dismiss
+
+    private let title: String
+    private let subtitle: String?
+    private let showsBackButton: Bool
+    private let backAccessibilityIdentifier: String?
+    private let onBack: (() -> Void)?
+    private let trailing: () -> Trailing
+    private let content: () -> Content
+
+    public init(
+        title: String,
+        subtitle: String? = nil,
+        showsBackButton: Bool = true,
+        backAccessibilityIdentifier: String? = nil,
+        onBack: (() -> Void)? = nil,
+        @ViewBuilder trailing: @escaping () -> Trailing,
+        @ViewBuilder content: @escaping () -> Content
+    ) {
+        self.title = title
+        self.subtitle = subtitle
+        self.showsBackButton = showsBackButton
+        self.backAccessibilityIdentifier = backAccessibilityIdentifier
+        self.onBack = onBack
+        self.trailing = trailing
+        self.content = content
+    }
+
+    public var body: some View {
+        BreezeStageBackground {
+            VStack(spacing: 0) {
+                HStack(spacing: 10) {
+                    if showsBackButton {
+                        Button {
+                            BreezeHaptics.lightImpact()
+                            if let onBack {
+                                onBack()
+                            } else {
+                                dismiss()
+                            }
+                        } label: {
+                            Image(systemName: "arrow.left")
+                                .font(.system(size: 18, weight: .semibold))
+                                .foregroundStyle(palette.textPrimary)
+                                .frame(width: 40, height: 40, alignment: .leading)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(BreezeSoftPressButtonStyle(pressScale: 0.88))
+                        .accessibilityLabel("返回")
+                        .modifier(OptionalAccessibilityIdentifierModifier(identifier: backAccessibilityIdentifier))
+                    }
+
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(title)
+                            .font(.system(size: 20, weight: .heavy, design: .rounded))
+                            .foregroundStyle(palette.textPrimary)
+                            .lineLimit(1)
+                        if let subtitle, !subtitle.isEmpty {
+                            Text(subtitle)
+                                .font(.system(size: 12, weight: .medium))
+                                .foregroundStyle(palette.textSecondary)
+                                .lineLimit(1)
+                        }
+                    }
+
+                    Spacer(minLength: 8)
+
+                    trailing()
+                }
+                .padding(.horizontal, 16)
+                .padding(.top, 8)
+                .padding(.bottom, 10)
+
+                ScrollView(.vertical, showsIndicators: false) {
+                    VStack(alignment: .leading, spacing: 14) {
+                        content()
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.top, 4)
+                    .padding(.bottom, 34)
+                }
+            }
+        }
+        .toolbar(.hidden, for: .navigationBar)
+    }
+}
+
+public extension BreezeSettingsPageContainer where Trailing == EmptyView {
+    init(
+        title: String,
+        subtitle: String? = nil,
+        showsBackButton: Bool = true,
+        backAccessibilityIdentifier: String? = nil,
+        onBack: (() -> Void)? = nil,
+        @ViewBuilder content: @escaping () -> Content
+    ) {
+        self.init(
+            title: title,
+            subtitle: subtitle,
+            showsBackButton: showsBackButton,
+            backAccessibilityIdentifier: backAccessibilityIdentifier,
+            onBack: onBack,
+            trailing: { EmptyView() },
+            content: content
+        )
+    }
+}
+
+private struct OptionalAccessibilityIdentifierModifier: ViewModifier {
+    let identifier: String?
+    func body(content: Content) -> some View {
+        if let identifier, !identifier.isEmpty {
+            content.accessibilityIdentifier(identifier)
+        } else {
+            content
+        }
+    }
+}
+
+/// 22pt borderless floating card with Android's colored vertical accent bar + symbol section header.
+public struct BreezeSettingsSectionCard<Content: View>: View {
+    @Environment(\.breezeThemePalette) private var palette
+    @Environment(\.breezeIsDarkTheme) private var isDark
+
+    private let title: String
+    private let symbolName: String
+    private let accentColor: Color
+    private let footerNote: String?
+    private let content: () -> Content
+
+    public init(
+        title: String,
+        symbolName: String,
+        accentColor: Color,
+        footerNote: String? = nil,
+        @ViewBuilder content: @escaping () -> Content
+    ) {
+        self.title = title
+        self.symbolName = symbolName
+        self.accentColor = accentColor
+        self.footerNote = footerNote
+        self.content = content
+    }
+
+    public var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 8) {
+                Capsule(style: .continuous)
+                    .fill(accentColor)
+                    .frame(width: 3.5, height: 16)
+
+                Image(systemName: symbolName)
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(accentColor)
+
+                Text(title)
+                    .font(.system(size: 15, weight: .heavy, design: .rounded))
+                    .foregroundStyle(palette.textPrimary)
+                    .lineLimit(1)
+            }
+
+            VStack(alignment: .leading, spacing: 10) {
+                content()
+            }
+
+            if let footerNote, !footerNote.isEmpty {
+                Text(footerNote)
+                    .font(.system(size: 11.5, weight: .regular))
+                    .foregroundStyle(palette.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.top, 2)
+            }
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: 22, style: .continuous)
+                .fill(palette.cardSurface)
+        )
+        .shadow(
+            color: isDark ? Color.clear : Color(rgbHex: 0x0F1D33, alpha: 0.045),
+            radius: 12,
+            x: 0,
+            y: 4
+        )
+    }
+}
+
+/// Borderless radio selection card row matching Android `04b_android_settings_appearance.png`.
+public struct BreezeSettingsRadioCardRow<Leading: View>: View {
+    @Environment(\.breezeThemePalette) private var palette
+    @Environment(\.breezeIsDarkTheme) private var isDark
+
+    private let title: String
+    private let subtitle: String?
+    private let badgeText: String?
+    private let isSelected: Bool
+    private let accentColor: Color
+    private let leading: () -> Leading
+    private let onSelect: () -> Void
+
+    public init(
+        title: String,
+        subtitle: String? = nil,
+        badgeText: String? = nil,
+        isSelected: Bool,
+        accentColor: Color,
+        @ViewBuilder leading: @escaping () -> Leading,
+        onSelect: @escaping () -> Void
+    ) {
+        self.title = title
+        self.subtitle = subtitle
+        self.badgeText = badgeText
+        self.isSelected = isSelected
+        self.accentColor = accentColor
+        self.leading = leading
+        self.onSelect = onSelect
+    }
+
+    public var body: some View {
+        Button {
+            BreezeHaptics.selection()
+            onSelect()
+        } label: {
+            HStack(spacing: 12) {
+                leading()
+
+                VStack(alignment: .leading, spacing: 2.5) {
+                    HStack(spacing: 6) {
+                        Text(title)
+                            .font(.system(size: 14.5, weight: isSelected ? .bold : .semibold, design: .rounded))
+                            .foregroundStyle(isSelected ? accentColor : palette.textPrimary)
+                            .lineLimit(1)
+
+                        if let badgeText, !badgeText.isEmpty {
+                            Text(badgeText)
+                                .font(.system(size: 10, weight: .bold))
+                                .foregroundStyle(palette.amberAccent)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(palette.amberAccent.opacity(0.16), in: Capsule())
+                        }
+                    }
+
+                    if let subtitle, !subtitle.isEmpty {
+                        Text(subtitle)
+                            .font(.system(size: 12, weight: .regular))
+                            .foregroundStyle(palette.textSecondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+                ZStack {
+                    Circle()
+                        .stroke(isSelected ? accentColor : palette.textTertiary.opacity(0.65), lineWidth: 2)
+                        .frame(width: 20, height: 20)
+
+                    if isSelected {
+                        Circle()
+                            .fill(accentColor)
+                            .frame(width: 10, height: 10)
+                    }
+                }
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 12)
+            .background(
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .fill(
+                        isSelected
+                            ? accentColor.opacity(isDark ? 0.20 : 0.12)
+                            : Color.clear
+                    )
+            )
+            .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        }
+        .buttonStyle(BreezeSoftPressButtonStyle(pressScale: 0.975))
+    }
+}
+
+public extension BreezeSettingsRadioCardRow where Leading == EmptyView {
+    init(
+        title: String,
+        subtitle: String? = nil,
+        badgeText: String? = nil,
+        isSelected: Bool,
+        accentColor: Color,
+        onSelect: @escaping () -> Void
+    ) {
+        self.init(
+            title: title,
+            subtitle: subtitle,
+            badgeText: badgeText,
+            isSelected: isSelected,
+            accentColor: accentColor,
+            leading: { EmptyView() },
+            onSelect: onSelect
+        )
+    }
+}
+
+/// Borderless tonal choice pill matching Android `ConceptBorderlessChoicePill` (zero outer stroke).
+public struct BreezeBorderlessChoicePill: View {
+    @Environment(\.breezeThemePalette) private var palette
+    @Environment(\.breezeIsDarkTheme) private var isDark
+
+    private let label: String
+    private let isSelected: Bool
+    private let accentColor: Color
+    private let leadingSymbol: String?
+    private let onTap: () -> Void
+
+    public init(
+        label: String,
+        isSelected: Bool,
+        accentColor: Color,
+        leadingSymbol: String? = nil,
+        onTap: @escaping () -> Void
+    ) {
+        self.label = label
+        self.isSelected = isSelected
+        self.accentColor = accentColor
+        self.leadingSymbol = leadingSymbol
+        self.onTap = onTap
+    }
+
+    public var body: some View {
+        Button {
+            BreezeHaptics.selection()
+            onTap()
+        } label: {
+            HStack(spacing: 5.5) {
+                if let leadingSymbol {
+                    Image(systemName: leadingSymbol)
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .foregroundStyle(isSelected ? accentColor : palette.textSecondary)
+                } else if isSelected {
+                    Circle()
+                        .fill(accentColor)
+                        .frame(width: 5.5, height: 5.5)
+                }
+
+                Text(label)
+                    .font(.system(size: 12.5, weight: isSelected ? .heavy : .semibold, design: .rounded))
+                    .foregroundStyle(isSelected ? accentColor : palette.textSecondary)
+                    .lineLimit(1)
+            }
+            .padding(.horizontal, 13)
+            .padding(.vertical, 8)
+            .background(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .fill(
+                        isSelected
+                            ? accentColor.opacity(isDark ? 0.22 : 0.14)
+                            : palette.surfaceVariant.opacity(isDark ? 0.85 : 0.72)
+                    )
+            )
+        }
+        .buttonStyle(BreezeSoftPressButtonStyle(pressScale: 0.93))
+    }
+}
+
+/// Borderless toggle row using `BreezeCompactToggleStyle` (matches Android `SettingToggleRow`).
+public struct BreezeSettingsToggleRow: View {
+    @Environment(\.breezeThemePalette) private var palette
+
+    private let title: String
+    private let subtitle: String?
+    private let badgeText: String?
+    @Binding private var isOn: Bool
+    private let accentColor: Color
+    private let isDisabled: Bool
+
+    public init(
+        title: String,
+        subtitle: String? = nil,
+        badgeText: String? = nil,
+        isOn: Binding<Bool>,
+        accentColor: Color,
+        isDisabled: Bool = false
+    ) {
+        self.title = title
+        self.subtitle = subtitle
+        self.badgeText = badgeText
+        self._isOn = isOn
+        self.accentColor = accentColor
+        self.isDisabled = isDisabled
+    }
+
+    public var body: some View {
+        HStack(alignment: .center, spacing: 12) {
+            VStack(alignment: .leading, spacing: 2.5) {
+                HStack(spacing: 6) {
+                    Text(title)
+                        .font(.system(size: 14.5, weight: .semibold))
+                        .foregroundStyle(palette.textPrimary)
+                    if let badgeText, !badgeText.isEmpty {
+                        Text(badgeText)
+                            .font(.system(size: 10, weight: .bold))
+                            .foregroundStyle(palette.amberAccent)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(palette.amberAccent.opacity(0.16), in: Capsule())
+                    }
+                }
+                if let subtitle, !subtitle.isEmpty {
+                    Text(subtitle)
+                        .font(.system(size: 12))
+                        .foregroundStyle(palette.textSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+
+            Toggle("", isOn: $isOn)
+                .labelsHidden()
+                .toggleStyle(BreezeCompactToggleStyle(onColor: accentColor))
+                .disabled(isDisabled)
+        }
+        .padding(.vertical, 2)
+        .opacity(isDisabled ? 0.55 : 1.0)
+    }
+}
+
+/// Subtle borderless row divider matching Android `SettingsGroupedDivider`.
+public struct BreezeSettingsRowDivider: View {
+    @Environment(\.breezeThemePalette) private var palette
+    private let leadingInset: CGFloat
+
+    public init(leadingInset: CGFloat = 0) {
+        self.leadingInset = leadingInset
+    }
+
+    public var body: some View {
+        Rectangle()
+            .fill(palette.divider.opacity(0.65))
+            .frame(height: 0.6)
+            .padding(.leading, leadingInset)
+    }
+}
+
+/// Environment key indicating whether a settings detail page is embedded inside iPad Master-Detail split view
+/// (when true, child pages suppress their own back arrow so the outer split header handles navigation).
+private struct BreezeSettingsEmbeddedInSplitKey: EnvironmentKey {
+    static let defaultValue: Bool = false
+}
+
+public extension EnvironmentValues {
+    var breezeSettingsEmbeddedInSplit: Bool {
+        get { self[BreezeSettingsEmbeddedInSplitKey.self] }
+        set { self[BreezeSettingsEmbeddedInSplitKey.self] = newValue }
+    }
+}
