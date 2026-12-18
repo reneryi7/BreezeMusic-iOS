@@ -582,133 +582,135 @@ public struct PortraitLyricPreviewStrip: View {
         let themeColors = LyricThemeColorPair.resolve(theme: prefs.highlightTheme, roles: roles, meshColors: meshColors)
         let shouldTick = state.isPlaying && !state.lyricData.isEmpty && scenePhase == .active && !reduceMotion
 
-        TimelineView(.animation(paused: !shouldTick)) { _ in
-            let rawPos = state.isPlaying ? bindings.actions.livePositionMsProvider() : state.positionMs
-            let effectivePos = max(0, rawPos + state.effectiveLyricOffsetMs)
-            let lyricData = state.lyricData
-            let activeIdx = lyricData.isEmpty ? -1 : lyricData.lineIndex(at: effectivePos)
-            let interludeP: Float = lyricData.isEmpty
-                ? -1
-                : lyricData.interludeProgress(at: effectivePos, currentIndex: activeIdx, minGapMs: 5_000)
-            let isInterlude = interludeP >= 0
+        Button {
+            BreezeHaptics.selection()
+            onTapOpenFullLyrics()
+        } label: {
+            TimelineView(.animation(paused: !shouldTick)) { _ in
+                let rawPos = state.isPlaying ? bindings.actions.livePositionMsProvider() : state.positionMs
+                let effectivePos = max(0, rawPos + state.effectiveLyricOffsetMs)
+                let lyricData = state.lyricData
+                let activeIdx = lyricData.isEmpty ? -1 : lyricData.lineIndex(at: effectivePos)
+                let interludeP: Float = lyricData.isEmpty
+                    ? -1
+                    : lyricData.interludeProgress(at: effectivePos, currentIndex: activeIdx, minGapMs: 5_000)
+                let isInterlude = interludeP >= 0
 
-            VStack(alignment: .leading, spacing: isLarge ? 6 : 4) {
-                if lyricData.isEmpty {
-                    Text(breezeText("轻触展开全屏歌词", "Tap for full lyrics", isEnglish: isEnglish))
-                        .font(.system(size: primaryFontSize, weight: .bold, design: .rounded))
-                        .foregroundStyle(primaryInk)
-                        .multilineTextAlignment(.leading)
-                        .lineLimit(2)
-                        .truncationMode(.tail)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-
-                    if let song = state.currentSong,
-                       !song.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                        Text(breezeText("《\(song.title)》", song.title, isEnglish: isEnglish))
-                            .font(.system(size: secondaryFontSize, weight: .medium, design: .rounded))
-                            .foregroundStyle(secondaryInk)
+                VStack(alignment: .leading, spacing: isLarge ? 6 : 4) {
+                    if lyricData.isEmpty {
+                        Text(breezeText("轻触展开全屏歌词", "Tap for full lyrics", isEnglish: isEnglish))
+                            .font(.system(size: primaryFontSize, weight: .bold, design: .rounded))
+                            .foregroundStyle(primaryInk)
                             .multilineTextAlignment(.leading)
-                            .lineLimit(1)
+                            .lineLimit(2)
                             .truncationMode(.tail)
                             .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                } else if isInterlude {
-                    LyricInterludeDotsView(
-                        progress: Double(interludeP),
-                        alignment: .left,
-                        primaryColor: primaryInk,
-                        secondaryColor: roles.controlAccent,
-                        dotSize: isLarge ? 11.5 : 9.5,
-                        isActive: true
-                    )
 
-                    let upcomingLine: LyricLine? = {
-                        if activeIdx < 0 {
-                            return lyricData.lines.first
+                        if let song = state.currentSong,
+                           !song.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                            Text(breezeText("《\(song.title)》", song.title, isEnglish: isEnglish))
+                                .font(.system(size: secondaryFontSize, weight: .medium, design: .rounded))
+                                .foregroundStyle(secondaryInk)
+                                .multilineTextAlignment(.leading)
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                                .frame(maxWidth: .infinity, alignment: .leading)
                         }
-                        if (activeIdx + 1) < lyricData.lines.count {
-                            return lyricData.lines[activeIdx + 1]
+                    } else if isInterlude {
+                        LyricInterludeDotsView(
+                            progress: Double(interludeP),
+                            alignment: .left,
+                            primaryColor: primaryInk,
+                            secondaryColor: roles.controlAccent,
+                            dotSize: isLarge ? 11.5 : 9.5,
+                            isActive: true
+                        )
+
+                        let upcomingLine: LyricLine? = {
+                            if activeIdx < 0 {
+                                return lyricData.lines.first
+                            }
+                            if (activeIdx + 1) < lyricData.lines.count {
+                                return lyricData.lines[activeIdx + 1]
+                            }
+                            return nil
+                        }()
+                        if let nextLine = upcomingLine, !nextLine.text.isEmpty {
+                            Text(nextLine.text)
+                                .font(.system(size: secondaryFontSize, weight: .medium, design: .rounded))
+                                .foregroundStyle(secondaryInk.opacity(0.76))
+                                .multilineTextAlignment(.leading)
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                                .frame(maxWidth: .infinity, alignment: .leading)
                         }
-                        return nil
-                    }()
-                    if let nextLine = upcomingLine, !nextLine.text.isEmpty {
-                        Text(nextLine.text)
-                            .font(.system(size: secondaryFontSize, weight: .medium, design: .rounded))
-                            .foregroundStyle(secondaryInk.opacity(0.76))
-                            .multilineTextAlignment(.leading)
-                            .lineLimit(1)
-                            .truncationMode(.tail)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                } else if activeIdx >= 0 && activeIdx < lyricData.lines.count {
-                    let line = lyricData.lines[activeIdx]
-                    let nextStart = (activeIdx + 1) < lyricData.lines.count ? lyricData.lines[activeIdx + 1].startTimeMs : nil
-                    let lineProg = Double(line.karaokeProgress(at: effectivePos, nextLineStartMs: nextStart))
-                    let previewColors = LyricThemeColorPair(
-                        primary: primaryInk,
-                        secondary: prefs.highlightTheme == .dynamicCover ? primaryInk : themeColors.primary,
-                        glow: themeColors.glow.opacity(0.32),
-                        unplayed: primaryInk.opacity(0.58),
-                        secondaryLine: secondaryInk
-                    )
+                    } else if activeIdx >= 0 && activeIdx < lyricData.lines.count {
+                        let line = lyricData.lines[activeIdx]
+                        let nextStart = (activeIdx + 1) < lyricData.lines.count ? lyricData.lines[activeIdx + 1].startTimeMs : nil
+                        let lineProg = Double(line.karaokeProgress(at: effectivePos, nextLineStartMs: nextStart))
+                        let previewColors = LyricThemeColorPair(
+                            primary: primaryInk,
+                            secondary: prefs.highlightTheme == .dynamicCover ? primaryInk : themeColors.primary,
+                            glow: themeColors.glow.opacity(0.32),
+                            unplayed: primaryInk.opacity(0.58),
+                            secondaryLine: secondaryInk
+                        )
 
-                    LrcLineSweepText(
-                        text: line.text,
-                        progress: prefs.wordByWord && !reduceMotion ? lineProg : 1.0,
-                        fontSize: primaryFontSize,
-                        fontWeight: .heavy,
-                        lineLimit: 2,
-                        textAlignment: .leading,
-                        frameAlignment: .leading,
-                        themeColors: previewColors
-                    )
+                        LrcLineSweepText(
+                            text: line.text,
+                            progress: prefs.wordByWord && !reduceMotion ? lineProg : 1.0,
+                            fontSize: primaryFontSize,
+                            fontWeight: .heavy,
+                            lineLimit: 2,
+                            textAlignment: .leading,
+                            frameAlignment: .leading,
+                            themeColors: previewColors
+                        )
 
-                    let trimmedTrans = line.translation?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                    if prefs.showTranslation && !trimmedTrans.isEmpty {
-                        Text(trimmedTrans)
-                            .font(.system(size: secondaryFontSize, weight: .medium, design: .rounded))
-                            .foregroundStyle(secondaryInk.opacity(0.76))
+                        let trimmedTrans = line.translation?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                        if prefs.showTranslation && !trimmedTrans.isEmpty {
+                            Text(trimmedTrans)
+                                .font(.system(size: secondaryFontSize, weight: .medium, design: .rounded))
+                                .foregroundStyle(secondaryInk.opacity(0.76))
+                                .multilineTextAlignment(.leading)
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        } else if (activeIdx + 1) < lyricData.lines.count {
+                            Text(lyricData.lines[activeIdx + 1].text)
+                                .font(.system(size: secondaryFontSize, weight: .medium, design: .rounded))
+                                .foregroundStyle(secondaryInk.opacity(0.76))
+                                .multilineTextAlignment(.leading)
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                    } else if let first = lyricData.lines.first {
+                        Text(first.text)
+                            .font(.system(size: primaryFontSize, weight: .bold, design: .rounded))
+                            .foregroundStyle(primaryInk)
                             .multilineTextAlignment(.leading)
-                            .lineLimit(1)
+                            .lineLimit(2)
                             .truncationMode(.tail)
                             .frame(maxWidth: .infinity, alignment: .leading)
-                    } else if (activeIdx + 1) < lyricData.lines.count {
-                        Text(lyricData.lines[activeIdx + 1].text)
-                            .font(.system(size: secondaryFontSize, weight: .medium, design: .rounded))
-                            .foregroundStyle(secondaryInk.opacity(0.76))
-                            .multilineTextAlignment(.leading)
-                            .lineLimit(1)
-                            .truncationMode(.tail)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                } else if let first = lyricData.lines.first {
-                    Text(first.text)
-                        .font(.system(size: primaryFontSize, weight: .bold, design: .rounded))
-                        .foregroundStyle(primaryInk)
-                        .multilineTextAlignment(.leading)
-                        .lineLimit(2)
-                        .truncationMode(.tail)
-                        .frame(maxWidth: .infinity, alignment: .leading)
 
-                    if lyricData.lines.count > 1 {
-                        Text(lyricData.lines[1].text)
-                            .font(.system(size: secondaryFontSize, weight: .medium, design: .rounded))
-                            .foregroundStyle(secondaryInk.opacity(0.76))
-                            .multilineTextAlignment(.leading)
-                            .lineLimit(1)
-                            .truncationMode(.tail)
-                            .frame(maxWidth: .infinity, alignment: .leading)
+                        if lyricData.lines.count > 1 {
+                            Text(lyricData.lines[1].text)
+                                .font(.system(size: secondaryFontSize, weight: .medium, design: .rounded))
+                                .foregroundStyle(secondaryInk.opacity(0.76))
+                                .multilineTextAlignment(.leading)
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
                     }
                 }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .frame(height: containerHeight, alignment: isInterlude ? .leading : .topLeading)
-            .contentShape(Rectangle())
-            .onTapGesture {
-                BreezeHaptics.selection()
-                onTapOpenFullLyrics()
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .frame(height: containerHeight, alignment: isInterlude ? .leading : .topLeading)
+                .contentShape(Rectangle())
             }
         }
+        .buttonStyle(.plain)
         .accessibilityElement(children: .combine)
         .accessibilityLabel(breezeText("实时歌词预览，轻点进入全屏歌词", "Live lyrics preview, tap for full screen", isEnglish: isEnglish))
         .accessibilityAddTraits(.isButton)

@@ -354,14 +354,12 @@ private struct BreezeRootShellContentView: View {
         let isDiscoverSelected = container.selectedTab == .discover
         let isLibrarySelected = container.selectedTab == .library
         let tabAnimation = BreezeMotion.resolved(BreezeMotion.coplanarTab, reducedMotion: reduceMotion)
-        let tabletRailLeadingInset: CGFloat = shouldShowTabletVerticalNavCapsule ? (isEnglish ? 80 : 68) : 0
 
         return GeometryReader { proxy in
             let w = max(proxy.size.width, 1)
             ZStack {
                 NavigationStack(path: $container.discoverPath) {
                     discoverHomeRoot(showSettingsButton: false)
-                        .safeAreaPadding(.leading, tabletRailLeadingInset)
                         .navigationDestination(for: BreezeRoute.self) { route in
                             destinationView(for: route)
                                 .toolbar(route.hidesSystemNavigationBar ? .hidden : .visible, for: .navigationBar)
@@ -376,7 +374,6 @@ private struct BreezeRootShellContentView: View {
 
                 NavigationStack(path: $container.libraryPath) {
                     libraryHomeRoot(showSearchAndSettings: true)
-                        .safeAreaPadding(.leading, tabletRailLeadingInset)
                         .navigationDestination(for: BreezeRoute.self) { route in
                             destinationView(for: route)
                                 .toolbar(route.hidesSystemNavigationBar ? .hidden : .visible, for: .navigationBar)

@@ -191,7 +191,14 @@ public struct DiscoverHomeView: View {
                         // 7. 灵感歌单（移至页面最下方，严格对齐安卓顺序）
                         inspirationPreviewGallerySection
                     }
-                    .padding(.horizontal, adaptiveLayout.horizontalContentPadding)
+                    .padding(
+                        .leading,
+                        adaptiveLayout.horizontalContentPadding
+                            + ((adaptiveLayout.isLargeScreenDevice && adaptiveLayout.navigationMode != .dualPaneHome)
+                                ? (isEnglish ? 78 : 66)
+                                : 0)
+                    )
+                    .padding(.trailing, adaptiveLayout.horizontalContentPadding)
                     .padding(.top, 10)
                     .padding(.bottom, adaptiveLayout.navigationMode == .dualPaneHome ? 124 : 168)
                     .frame(maxWidth: adaptiveLayout.navigationMode == .dualPaneHome ? .infinity : 920)
@@ -219,7 +226,12 @@ public struct DiscoverHomeView: View {
         }
         .coordinateSpace(name: discoverRootCoordinateSpaceName)
         .onPreferenceChange(PersonalFmModeAnchorPreferenceKey.self) { rect in
-            if rect != .zero {
+            guard rect != .zero else { return }
+            let changed = abs(rect.minX - fmModeAnchorRect.minX) > 1.0
+                || abs(rect.minY - fmModeAnchorRect.minY) > 1.0
+                || abs(rect.width - fmModeAnchorRect.width) > 1.0
+                || abs(rect.height - fmModeAnchorRect.height) > 1.0
+            if changed {
                 fmModeAnchorRect = rect
             }
         }

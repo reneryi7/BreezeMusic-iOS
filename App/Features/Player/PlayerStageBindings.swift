@@ -1062,7 +1062,11 @@ public struct BreezeMarqueeText: View {
     }
 
     private var shouldScroll: Bool {
-        isActive && !reduceMotion && textWidth > containerWidth + 4 && containerWidth > 10
+        isActive
+            && !reduceMotion
+            && !ProcessInfo.processInfo.arguments.contains("-BreezeUITestMode")
+            && textWidth > containerWidth + 4
+            && containerWidth > 10
     }
 
     public var body: some View {

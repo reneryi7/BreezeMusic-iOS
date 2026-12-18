@@ -706,7 +706,14 @@ public struct LibraryHomeView: View {
                         playlistCollectionBody
                     }
                 }
-                .padding(.horizontal, horizontalContentPadding)
+                .padding(
+                    .leading,
+                    horizontalContentPadding
+                        + ((adaptiveLayout.isLargeScreenDevice && !isDualPaneRightColumn)
+                            ? (isEnglish ? 78 : 66)
+                            : 0)
+                )
+                .padding(.trailing, horizontalContentPadding)
                 .padding(.top, 6)
                 .padding(.bottom, adaptiveLayout.isLargeScreenDevice ? 124 : 168)
                 .frame(maxWidth: isDualPaneRightColumn ? .infinity : (adaptiveLayout.singleColumnMaxWidth ?? .infinity))
@@ -718,7 +725,7 @@ public struct LibraryHomeView: View {
         }
         .coordinateSpace(name: "breeze.library.stage")
         .onPreferenceChange(LibraryAssetMenuAnchorPreferenceKey.self) { bottomY in
-            if bottomY > 0 {
+            if bottomY > 0 && abs(bottomY - assetMenuAnchorBottomY) > 1.0 {
                 assetMenuAnchorBottomY = bottomY
             }
         }

@@ -23,27 +23,35 @@ private enum BreezeLaunchEnvironment {
     static func applyUITestOverridesIfNeeded(to container: BreezeAppContainer) {
         guard isUITestMode else { return }
         let args = ProcessInfo.processInfo.arguments
+        let targetLang: BreezeAppLanguageMode
         if let langIdx = args.firstIndex(of: "-BreezeUITestLang"),
            args.indices.contains(langIdx + 1) {
             switch args[langIdx + 1].lowercased() {
             case "en", "english":
-                BreezeLanguageManager.shared.languageMode = .english
+                targetLang = .english
             case "zh", "cn", "chinese":
-                BreezeLanguageManager.shared.languageMode = .chinese
+                targetLang = .chinese
             default:
-                BreezeLanguageManager.shared.languageMode = .chinese
+                targetLang = .chinese
             }
         } else {
             // Default UI test screenshots to primary Simplified Chinese parity unless explicitly overridden.
-            BreezeLanguageManager.shared.languageMode = .chinese
+            targetLang = .chinese
+        }
+        if BreezeLanguageManager.shared.languageMode != targetLang {
+            BreezeLanguageManager.shared.languageMode = targetLang
         }
         if let themeIdx = args.firstIndex(of: "-BreezeUITestTheme"),
            args.indices.contains(themeIdx + 1) {
             switch args[themeIdx + 1].lowercased() {
             case "dark":
-                container.themeManager.themeMode = .darkAbyss
+                if container.themeManager.themeMode != .darkAbyss {
+                    container.themeManager.themeMode = .darkAbyss
+                }
             case "light":
-                container.themeManager.themeMode = .lightWatercolor
+                if container.themeManager.themeMode != .lightWatercolor {
+                    container.themeManager.themeMode = .lightWatercolor
+                }
             default:
                 break
             }
@@ -77,8 +85,12 @@ public final class BreezeAppDelegate: NSObject, UIApplicationDelegate {
         VipBackgroundScheduler.shared.registerBackgroundTask()
 
         // 3. Ensure main app composition root & cross-process Darwin observers (WidgetKit & Share Extension) are active immediately
-        _ = BreezeAppContainer.shared
-        BreezeDeepLinkRouter.shared.startObservingCrossProcessBridges()
+        let container = BreezeAppContainer.shared
+        if BreezeLaunchEnvironment.isUITestMode {
+            BreezeLaunchEnvironment.applyUITestOverridesIfNeeded(to: container)
+        } else {
+            BreezeDeepLinkRouter.shared.startObservingCrossProcessBridges()
+        }
 
         // 4. Route cold-start Home Screen Quick Action (e.g., long-press "听歌识曲")
         if let shortcutItem = launchOptions?[.shortcutItem] as? UIApplicationShortcutItem,
@@ -143,17 +155,18 @@ private struct BreezeMainSceneRootView: View {
                 _ = container.handleIncomingURL(url)
             }
             .task {
-                BreezeLaunchEnvironment.applyUITestOverridesIfNeeded(to: container)
+                if BreezeLaunchEnvironment.isUITestMode {
+                    BreezeLaunchEnvironment.applyUITestOverridesIfNeeded(to: container)
+                    return
+                }
                 if scenePhase != .background {
                     await container.performForegroundColdStartPrewarm()
                 } else {
                     await container.ensureHeadlessPlaybackReadyIfNeeded()
                 }
-                if BreezeLaunchEnvironment.isUITestMode && container.playbackStore.currentSong == nil {
-                    BreezeLaunchEnvironment.applyUITestOverridesIfNeeded(to: container)
-                }
             }
             .onChange(of: scenePhase) { _, newPhase in
+                guard !BreezeLaunchEnvironment.isUITestMode else { return }
                 container.handleScenePhaseChange(newPhase)
                 if newPhase == .active && !container.hasCompletedColdStartPrewarm {
                     Task { @MainActor in

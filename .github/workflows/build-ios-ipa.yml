@@ -177,6 +177,8 @@ jobs:
 
           echo "=== Running iPhone UI Smoke & Screenshot Suite ==="
           set +e
+          xcrun simctl boot "${{ steps.sim.outputs.udid }}" || true
+          xcrun simctl bootstatus "${{ steps.sim.outputs.udid }}" -b || true
           xcodebuild test-without-building \
             -project BreezeMusic.xcodeproj \
             -scheme BreezeMusicUITests \
@@ -188,9 +190,12 @@ jobs:
             -only-testing:BreezeMusicUITests/BreezeMusicUITests/testIPhoneLightThemeShowcase \
             CODE_SIGNING_ALLOWED=NO
           IPHONE_STATUS=$?
+          xcrun simctl shutdown "${{ steps.sim.outputs.udid }}" || true
 
           if [ -n "${{ steps.sim.outputs.ipad_udid }}" ]; then
             echo "=== Running iPad Landscape Dual-Pane UI Smoke & Screenshot Suite ==="
+            xcrun simctl boot "${{ steps.sim.outputs.ipad_udid }}" || true
+            xcrun simctl bootstatus "${{ steps.sim.outputs.ipad_udid }}" -b || true
             xcodebuild test-without-building \
               -project BreezeMusic.xcodeproj \
               -scheme BreezeMusicUITests \
@@ -201,6 +206,7 @@ jobs:
               -only-testing:BreezeMusicUITests/BreezeMusicUITests/testIPadLandscapeDualPaneFlow \
               CODE_SIGNING_ALLOWED=NO
             IPAD_STATUS=$?
+            xcrun simctl shutdown "${{ steps.sim.outputs.ipad_udid }}" || true
           else
             echo "Warning: No available iPad Simulator found; skipped iPad dual-pane screenshot capture."
           fi
