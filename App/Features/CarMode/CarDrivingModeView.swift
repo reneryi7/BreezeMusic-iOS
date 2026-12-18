@@ -484,10 +484,6 @@ public struct CarDrivingModeView: View {
         }
         .frame(width: size, height: size)
         .clipShape(RoundedRectangle(cornerRadius: 28, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 28, style: .continuous)
-                .strokeBorder(Color.white.opacity(0.18), lineWidth: 1.2)
-        )
         .shadow(color: accentColor.opacity(0.32), radius: 22, x: 0, y: 10)
     }
 
@@ -529,11 +525,7 @@ public struct CarDrivingModeView: View {
         .padding(.vertical, 14)
         .background(
             RoundedRectangle(cornerRadius: 22, style: .continuous)
-                .fill(Color.white.opacity(0.07))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 22, style: .continuous)
-                .strokeBorder(Color.white.opacity(0.10), lineWidth: 1)
+                .fill(Color.white.opacity(0.08))
         )
     }
 
@@ -582,11 +574,7 @@ public struct CarDrivingModeView: View {
             .padding(.horizontal, 8)
             .background(
                 RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .fill(selected ? cyanAccent.opacity(0.22) : Color.white.opacity(0.08))
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .strokeBorder(selected ? cyanAccent.opacity(0.55) : Color.white.opacity(0.08), lineWidth: 1)
+                    .fill(selected ? cyanAccent.opacity(0.24) : Color.white.opacity(0.08))
             )
         }
         .buttonStyle(.plain)

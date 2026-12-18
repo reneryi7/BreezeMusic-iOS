@@ -151,21 +151,25 @@ public struct BreezeFrostedSurface<Content: View, SurfaceShape: InsettableShape>
     private var materialBackdrop: some View {
         switch variant {
         case .floatingCapsule:
-            shape.fill(.ultraThinMaterial)
+            if isDark {
+                shape.fill(.thinMaterial)
+            } else {
+                shape.fill(.ultraThinMaterial)
+            }
         case .dockedBottomBar:
             shape.fill(.regularMaterial)
         }
     }
 
     private var baseVeilColor: Color {
-        isDark ? Color(rgbHex: 0x101827) : Color.white
+        isDark ? Color(rgbHex: 0x0F1729) : Color.white
     }
 
     private func resolvedBaseVeilOpacity() -> Double {
         switch (variant, isDark) {
-        case (.floatingCapsule, true): return 0.42
-        case (.floatingCapsule, false): return 0.80
-        case (.dockedBottomBar, true): return 0.56
+        case (.floatingCapsule, true): return 0.72
+        case (.floatingCapsule, false): return 0.82
+        case (.dockedBottomBar, true): return 0.74
         case (.dockedBottomBar, false): return 0.88
         }
     }
@@ -189,22 +193,22 @@ public struct BreezeFrostedSurface<Content: View, SurfaceShape: InsettableShape>
                     LinearGradient(
                         stops: [
                             .init(
-                                color: isDark ? Color.white.opacity(0.24) : Color.white.opacity(0.88),
+                                color: isDark ? Color.white.opacity(0.16) : Color.white.opacity(0.88),
                                 location: 0.0
                             ),
                             .init(
-                                color: tint.withAlpha(isDark ? 0.14 : 0.12).swiftUIColor,
+                                color: tint.withAlpha(isDark ? 0.10 : 0.12).swiftUIColor,
                                 location: 0.45
                             ),
                             .init(
-                                color: isDark ? Color.white.opacity(0.06) : Color(rgbHex: 0x0F1D33, alpha: 0.07),
+                                color: isDark ? Color.white.opacity(0.04) : Color(rgbHex: 0x0F1D33, alpha: 0.07),
                                 location: 1.0
                             )
                         ],
                         startPoint: .top,
                         endPoint: .bottom
                     ),
-                    lineWidth: 0.75
+                    lineWidth: 0.65
                 )
                 .allowsHitTesting(false)
 

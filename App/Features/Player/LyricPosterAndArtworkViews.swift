@@ -874,7 +874,7 @@ public struct HdArtworkPreviewSheet: View {
                                 .lineLimit(1)
                             if let img = loadedImage {
                                 Text("\(Int(img.size.width * img.scale))×\(Int(img.size.height * img.scale))")
-                                    .font(.system(size: 10.5, weight: .bold, design: .monospaced))
+                                    .font(.system(size: 10.5, weight: .bold, design: .rounded).monospacedDigit())
                                     .foregroundStyle(roles.controlAccent)
                                     .padding(.horizontal, 6)
                                     .padding(.vertical, 2)

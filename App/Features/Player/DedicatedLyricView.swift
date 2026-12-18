@@ -942,7 +942,8 @@ public struct DedicatedLyricView: View {
                             }
                         } label: {
                             Text(formatOffsetLabel(state.effectiveLyricOffsetMs))
-                                .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                                .font(.system(size: 11, weight: .semibold, design: .rounded))
+                                .monospacedDigit()
                                 .foregroundStyle(themeColors.primary)
                                 .padding(.horizontal, 10)
                                 .padding(.vertical, 4.5)
@@ -1327,7 +1328,8 @@ public struct DedicatedLyricView: View {
         GeometryReader { g in
             HStack(spacing: 10) {
                 Text(PlayerFormatting.formatDuration(scrubTargetTimeMs))
-                    .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
+                    .font(.system(size: 11.5, weight: .semibold, design: .rounded))
+                    .monospacedDigit()
                     .foregroundStyle(Color.white)
                     .padding(.horizontal, 9)
                     .padding(.vertical, 4)
@@ -1393,7 +1395,8 @@ public struct DedicatedLyricView: View {
                 nudgeOffset(by: -500)
             } label: {
                 Text("-0.5s")
-                    .font(.system(size: 12, weight: .semibold, design: .monospaced))
+                    .font(.system(size: 12, weight: .semibold, design: .rounded))
+                    .monospacedDigit()
                     .foregroundStyle(.white)
                     .padding(.horizontal, 10)
                     .padding(.vertical, 5)
@@ -1408,7 +1411,8 @@ public struct DedicatedLyricView: View {
                 bindings.actions.onUpdateLyricPreferences(next)
             } label: {
                 Text(formatOffsetLabel(prefs.offsetMs))
-                    .font(.system(size: 12, weight: .bold, design: .monospaced))
+                    .font(.system(size: 12, weight: .bold, design: .rounded))
+                    .monospacedDigit()
                     .foregroundStyle(accentColor)
                     .frame(minWidth: 58)
             }
@@ -1418,7 +1422,8 @@ public struct DedicatedLyricView: View {
                 nudgeOffset(by: 500)
             } label: {
                 Text("+0.5s")
-                    .font(.system(size: 12, weight: .semibold, design: .monospaced))
+                    .font(.system(size: 12, weight: .semibold, design: .rounded))
+                    .monospacedDigit()
                     .foregroundStyle(.white)
                     .padding(.horizontal, 10)
                     .padding(.vertical, 5)
@@ -1673,14 +1678,14 @@ private struct LyricPageMinimalBottomBar: View {
                 VStack(spacing: 3) {
                     HStack {
                         Text(PlayerFormatting.formatDuration(displayPosMs))
-                            .font(.system(size: 10.5, weight: isDragging ? .bold : .medium, design: .monospaced))
+                            .font(.system(size: 10.5, weight: isDragging ? .bold : .medium, design: .rounded))
                             .foregroundStyle(isDragging ? accentColor : Color.white.opacity(0.58))
                             .monospacedDigit()
 
                         Spacer(minLength: 8)
 
                         Text(PlayerFormatting.formatDuration(durationMs))
-                            .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+                            .font(.system(size: 10.5, weight: .medium, design: .rounded))
                             .foregroundStyle(Color.white.opacity(0.44))
                             .monospacedDigit()
                     }

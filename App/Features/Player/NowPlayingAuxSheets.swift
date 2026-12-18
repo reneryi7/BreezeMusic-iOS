@@ -442,7 +442,7 @@ public struct PlayQueueSheet: View {
                     .frame(width: 22)
             } else {
                 Text("\(index + 1)")
-                    .font(.system(size: 12, weight: .medium, design: .monospaced))
+                    .font(.system(size: 12, weight: .medium, design: .rounded).monospacedDigit())
                     .foregroundStyle(secondaryInk)
                     .frame(width: 22)
             }
@@ -792,18 +792,20 @@ public struct PlayerMoreControlSheet: View {
                                 .font(.system(size: 13, weight: .semibold))
                                 .foregroundStyle(secondaryInk)
                             Spacer()
-                            Toggle(breezeText("封面智能取色", "Dynamic Cover Accent", isEnglish: isEnglish), isOn: Binding(
-                                get: { state.dynamicCoverAccentEnabled },
-                                set: { enabled in
-                                    BreezeHaptics.selection()
-                                    bindings.actions.onSetDynamicCoverAccentEnabled(enabled)
-                                }
-                            ))
-                            .labelsHidden()
-                            .tint(roles.toggleOnTrack)
-                            Text(breezeText("封面取色", "Cover Tint", isEnglish: isEnglish))
-                                .font(.system(size: 11.5, weight: .medium))
-                                .foregroundStyle(secondaryInk)
+                            HStack(spacing: 8) {
+                                Text(breezeText("封面取色", "Cover Tint", isEnglish: isEnglish))
+                                    .font(.system(size: 11.5, weight: .medium))
+                                    .foregroundStyle(secondaryInk)
+                                Toggle(breezeText("封面智能取色", "Dynamic Cover Accent", isEnglish: isEnglish), isOn: Binding(
+                                    get: { state.dynamicCoverAccentEnabled },
+                                    set: { enabled in
+                                        BreezeHaptics.selection()
+                                        bindings.actions.onSetDynamicCoverAccentEnabled(enabled)
+                                    }
+                                ))
+                                .labelsHidden()
+                                .toggleStyle(BreezeCompactToggleStyle(onColor: roles.toggleOnTrack))
+                            }
                         }
 
                         HStack(spacing: 8) {
@@ -1119,7 +1121,7 @@ public struct SpeedPitchSheet: View {
                                 .foregroundStyle(primaryInk)
                             Spacer()
                             Text(String(format: "%.2fx", state.playbackSpeed))
-                                .font(.system(size: 15, weight: .bold, design: .monospaced))
+                                .font(.system(size: 15, weight: .bold, design: .rounded).monospacedDigit())
                                 .foregroundStyle(roles.controlAccent)
                         }
 
@@ -1148,7 +1150,7 @@ public struct SpeedPitchSheet: View {
                                     bindings.actions.onSetPlaybackSpeed(spd)
                                 } label: {
                                     Text(String(format: "%.2gx", spd))
-                                        .font(.system(size: 12, weight: .semibold, design: .monospaced))
+                                        .font(.system(size: 12, weight: .semibold, design: .rounded).monospacedDigit())
                                         .foregroundStyle(selected ? roles.onPrimary : primaryInk)
                                         .frame(maxWidth: .infinity)
                                         .padding(.vertical, 7)
@@ -1169,7 +1171,7 @@ public struct SpeedPitchSheet: View {
                                 .foregroundStyle(primaryInk)
                             Spacer()
                             Text(PlayerFormatting.formatSemitones(state.pitchSemitones))
-                                .font(.system(size: 14, weight: .bold, design: .monospaced))
+                                .font(.system(size: 14, weight: .bold, design: .rounded).monospacedDigit())
                                 .foregroundStyle(roles.controlAccent)
                         }
 
@@ -1198,7 +1200,7 @@ public struct SpeedPitchSheet: View {
                                     bindings.actions.onSetPitchSemitones(st)
                                 } label: {
                                     Text(st == 0 ? "原调" : String(format: "%+.0f", st))
-                                        .font(.system(size: 12, weight: .semibold, design: .monospaced))
+                                        .font(.system(size: 12, weight: .semibold, design: .rounded).monospacedDigit())
                                         .foregroundStyle(selected ? roles.onPrimary : primaryInk)
                                         .frame(maxWidth: .infinity)
                                         .padding(.vertical, 7)
@@ -1230,7 +1232,7 @@ public struct SpeedPitchSheet: View {
                             }
                         ))
                         .labelsHidden()
-                        .tint(roles.toggleOnTrack)
+                        .toggleStyle(BreezeCompactToggleStyle(onColor: roles.toggleOnTrack))
                     }
                     .padding(14)
                     .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(cardFill))
@@ -1282,7 +1284,7 @@ public struct SleepTimerSheet: View {
                                 .foregroundStyle(roles.controlAccent)
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(activeStatusText(timer))
-                                    .font(.system(size: 16, weight: .bold, design: .monospaced))
+                                    .font(.system(size: 16, weight: .bold, design: .rounded).monospacedDigit())
                                     .foregroundStyle(primaryInk)
                                 Text(timer.isInFinalFade ? "最后 5 秒平滑渐弱淡出中…" : "将在倒计时结束时自动平滑停播")
                                     .font(.system(size: 12))
@@ -1355,7 +1357,7 @@ public struct SleepTimerSheet: View {
                                 .foregroundStyle(primaryInk)
                             Spacer()
                             Text("\(Int(customMinutes)) 分钟")
-                                .font(.system(size: 14, weight: .bold, design: .monospaced))
+                                .font(.system(size: 14, weight: .bold, design: .rounded).monospacedDigit())
                                 .foregroundStyle(roles.controlAccent)
                         }
                         Slider(value: $customMinutes, in: 5 ... 120, step: 5)
@@ -1395,7 +1397,7 @@ public struct SleepTimerSheet: View {
                             }
                         ))
                         .labelsHidden()
-                        .tint(roles.toggleOnTrack)
+                        .toggleStyle(BreezeCompactToggleStyle(onColor: roles.toggleOnTrack))
                     }
                     .padding(14)
                     .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(cardFill))
@@ -1653,7 +1655,7 @@ public struct SongDownloadSheet: View {
             Spacer()
             Toggle("", isOn: isOn)
                 .labelsHidden()
-                .tint(roles.toggleOnTrack)
+                .toggleStyle(BreezeCompactToggleStyle(onColor: roles.toggleOnTrack))
         }
     }
 }
@@ -1901,7 +1903,7 @@ public struct LyricSettingsSheet: View {
                                 }
                             ))
                             .labelsHidden()
-                            .tint(roles.toggleOnTrack)
+                            .toggleStyle(BreezeCompactToggleStyle(onColor: roles.toggleOnTrack))
                         }
 
                         lyricSliderRow(
@@ -1968,7 +1970,7 @@ public struct LyricSettingsSheet: View {
                                 }
                             ))
                             .labelsHidden()
-                            .tint(roles.toggleOnTrack)
+                            .toggleStyle(BreezeCompactToggleStyle(onColor: roles.toggleOnTrack))
                         }
 
                         Rectangle().fill(primaryInk.opacity(0.07)).frame(height: 0.6)
@@ -1991,7 +1993,7 @@ public struct LyricSettingsSheet: View {
                                 }
                             ))
                             .labelsHidden()
-                            .tint(roles.toggleOnTrack)
+                            .toggleStyle(BreezeCompactToggleStyle(onColor: roles.toggleOnTrack))
                         }
 
                         Rectangle().fill(primaryInk.opacity(0.07)).frame(height: 0.6)
@@ -2016,7 +2018,7 @@ public struct LyricSettingsSheet: View {
                                 }
                             ))
                             .labelsHidden()
-                            .tint(roles.toggleOnTrack)
+                            .toggleStyle(BreezeCompactToggleStyle(onColor: roles.toggleOnTrack))
                         }
                     }
                     .padding(14)
@@ -2092,7 +2094,7 @@ public struct LyricSettingsSheet: View {
                     .foregroundStyle(primaryInk)
                 Spacer()
                 Text(valueText)
-                    .font(.system(size: 12.5, weight: .bold, design: .monospaced))
+                    .font(.system(size: 12.5, weight: .bold, design: .rounded).monospacedDigit())
                     .foregroundStyle(roles.controlAccent)
             }
             Slider(value: value, in: range, step: step)

@@ -2514,6 +2514,8 @@ public final class PlaybackStore: PlayerStageViewModelProtocol {
             availableQualities: [.standard, .high, .lossless, .hiRes],
             actualPlayQuality: .hiRes,
             bitrateKbps: 2400,
+            climaxStartMs: 92_000,
+            climaxEndMs: 122_000,
             sampleRateHz: 96_000,
             bitDepth: 24
         )
@@ -2610,6 +2612,7 @@ public final class PlaybackStore: PlayerStageViewModelProtocol {
         self.isPlaying = false
         self.isBuffering = false
         self.isFavorite = true
+        self.commentCount = 128
         self.currentQualityLabel = "Hi-Res"
         self.lyricData = previewLyrics
         self.currentLyricIndex = previewLyrics.lineIndex(at: self.positionMs)

@@ -1167,6 +1167,7 @@ private struct NowPlayingStageInner: View {
         let playBtnSize: CGFloat = isCompact ? 58 : 64
         let skipGlyphSize: CGFloat = isCompact ? 26 : 30
         let modeGlyphSize: CGFloat = isCompact ? 21 : 24
+        let playVisual = resolvedPrimaryPlayButtonGradient(state: state)
 
         return HStack(spacing: 0) {
             // 1. 播放模式
@@ -1211,7 +1212,7 @@ private struct NowPlayingStageInner: View {
 
             Spacer()
 
-            // 3. 主播停圆形动态封面渐变光感主按钮（64pt 竖屏 / 58pt 横屏，纯净白色形变图元）
+            // 3. 主播停圆形动态封面渐变光感主按钮（64pt 竖屏 / 58pt 横屏，高对比度封面三段渐变 + 纯白形变图元）
             Button {
                 BreezeHaptics.mediumImpact(intensity: 0.82)
                 bindings.actions.onTogglePlayPause()
@@ -1221,8 +1222,8 @@ private struct NowPlayingStageInner: View {
                         .fill(
                             RadialGradient(
                                 colors: [
-                                    accent.opacity(state.isPlaying ? 0.34 : 0.18),
-                                    roles.primary.opacity(0.10),
+                                    playVisual.glowColor.opacity(state.isPlaying ? 0.36 : 0.20),
+                                    playVisual.glowColor.opacity(0.09),
                                     Color.clear
                                 ],
                                 center: .center,
@@ -1235,13 +1236,13 @@ private struct NowPlayingStageInner: View {
                     Circle()
                         .fill(
                             LinearGradient(
-                                colors: [accent, roles.primary],
+                                colors: playVisual.stops,
                                 startPoint: .topLeading,
                                 endPoint: .bottomTrailing
                             )
                         )
                         .frame(width: playBtnSize, height: playBtnSize)
-                        .shadow(color: accent.opacity(0.38), radius: 14, x: 0, y: 6)
+                        .shadow(color: playVisual.glowColor.opacity(0.42), radius: 14, x: 0, y: 6)
 
                     if state.isBuffering {
                         ProgressView()
@@ -1299,6 +1300,52 @@ private struct NowPlayingStageInner: View {
             .accessibilityLabel(breezeText("打开播放队列", "Open play queue", isEnglish: isEnglish))
             .accessibilityIdentifier("breeze.player.queue")
         }
+    }
+
+    /// Calibrates cover primary/secondary accents in OKLab space so the central play button keeps
+    /// Android's vibrant 3-stop gradient while guaranteeing >= 4.5:1 WCAG AA contrast under the white glyph.
+    private func resolvedPrimaryPlayButtonGradient(state: PlayerStageState) -> (stops: [Color], glowColor: Color) {
+        let rawPrimary = state.dynamicCoverAccentEnabled
+            ? meshColors.dominantAccentSRGB
+            : BreezeColorPalette.darkAbyss.brandPrimarySRGB
+        let rawSecondary = state.dynamicCoverAccentEnabled
+            ? meshColors.secondaryAccentSRGB
+            : BreezeColorPalette.darkAbyss.cyanAccentSRGB
+
+        let whiteSRGB = SRGBColor(red: 1.0, green: 1.0, blue: 1.0, alpha: 1.0)
+
+        func calibrateForWhiteGlyph(_ seed: SRGBColor) -> SRGBColor {
+            var lab = OKLabColorMath.srgbToOklab(seed)
+            // Keep rich saturated body luminance matching Android's cobalt/iris play orb
+            lab.l = min(max(lab.l, 0.42), 0.56)
+            if lab.chroma < 0.08 {
+                let fallback = OKLabColorMath.srgbToOklab(BreezeColorPalette.darkAbyss.brandPrimarySRGB)
+                lab = OKLabColor(
+                    l: min(max(lab.l, 0.44), 0.54),
+                    a: lab.a * 0.35 + fallback.a * 0.65,
+                    b: lab.b * 0.35 + fallback.b * 0.65,
+                    alpha: 1.0
+                )
+            }
+            var candidate = OKLabColorMath.oklabToSrgb(lab)
+            var step = 0
+            while OKLabColorMath.contrastRatio(whiteSRGB, candidate) < 4.5 && step < 8 {
+                lab.l = max(0.28, lab.l - 0.03)
+                candidate = OKLabColorMath.oklabToSrgb(lab)
+                step += 1
+            }
+            return candidate
+        }
+
+        let primary = calibrateForWhiteGlyph(rawPrimary)
+        let secondary = calibrateForWhiteGlyph(rawSecondary)
+        let topHighlight = OKLabColorMath.lerpOklab(from: primary, to: whiteSRGB, t: 0.08)
+        let bottomBlend = OKLabColorMath.lerpOklab(from: primary, to: secondary, t: 0.68)
+
+        return (
+            stops: [topHighlight.swiftUIColor, primary.swiftUIColor, bottomBlend.swiftUIColor],
+            glowColor: primary.swiftUIColor
+        )
     }
 
     private func triggerFavoriteAction() {
@@ -1450,7 +1497,17 @@ private struct NowPlayingStageInner: View {
         switch sheet {
         case .quality, .speedPitch, .sleepTimer, .songDetail, .songDownload:
             return [.medium, .large]
-        case .queue, .more, .lyricSettings:
+        case .queue:
+            let trackCount = bindings.state.queue.count
+            let hasRecentTabs = !bindings.state.recentQueues.isEmpty
+            if trackCount <= 5 {
+                let rowHeight: CGFloat = 60
+                let chromeHeight: CGFloat = hasRecentTabs ? 226 : 186
+                let compactHeight = min(560, max(320, CGFloat(max(trackCount, 2)) * rowHeight + chromeHeight))
+                return [.height(compactHeight), .large]
+            }
+            return [.fraction(0.74), .large]
+        case .more, .lyricSettings:
             return [.fraction(0.74), .large]
         case .lyricPoster, .audioEffect, .focusPod, .hdArtwork:
             return [.large]
@@ -1499,7 +1556,8 @@ private struct BreezeCometProgressBar: View {
             if inlineTimestamps {
                 HStack(spacing: 10) {
                     Text(PlayerFormatting.formatDuration(safePosMs))
-                        .font(.system(size: isCompact ? 10.5 : 11.5, weight: isDragging ? .bold : .semibold, design: .monospaced))
+                        .font(.system(size: isCompact ? 10.5 : 11.5, weight: isDragging ? .bold : .semibold, design: .rounded))
+                        .monospacedDigit()
                         .foregroundStyle(isDragging ? accentColor : textColor)
                         .frame(minWidth: 36, alignment: .leading)
 
@@ -1510,7 +1568,8 @@ private struct BreezeCometProgressBar: View {
                     )
 
                     Text(PlayerFormatting.formatDuration(totalMs))
-                        .font(.system(size: isCompact ? 10.5 : 11.5, weight: .semibold, design: .monospaced))
+                        .font(.system(size: isCompact ? 10.5 : 11.5, weight: .semibold, design: .rounded))
+                        .monospacedDigit()
                         .foregroundStyle(textColor)
                         .frame(minWidth: 36, alignment: .trailing)
                 }
@@ -1524,7 +1583,8 @@ private struct BreezeCometProgressBar: View {
 
                     HStack {
                         Text(PlayerFormatting.formatDuration(safePosMs))
-                            .font(.system(size: 11, weight: isDragging ? .bold : .semibold, design: .monospaced))
+                            .font(.system(size: 11, weight: isDragging ? .bold : .semibold, design: .rounded))
+                            .monospacedDigit()
                             .foregroundStyle(isDragging ? accentColor : textColor)
                         Spacer()
                         if state.climaxModeEnabled && !state.climaxUnlockedForCurrentSong {
@@ -1534,7 +1594,8 @@ private struct BreezeCometProgressBar: View {
                         }
                         Spacer()
                         Text(PlayerFormatting.formatDuration(totalMs))
-                            .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                            .font(.system(size: 11, weight: .semibold, design: .rounded))
+                            .monospacedDigit()
                             .foregroundStyle(textColor)
                     }
                 }

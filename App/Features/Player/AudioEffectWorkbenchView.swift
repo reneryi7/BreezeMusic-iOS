@@ -199,7 +199,7 @@ public struct AudioEffectWorkbenchView: View {
                 bindings.actions.onUpdateAudioEffectConfig(next)
             } label: {
                 Text(config.isAbBypassActive ? breezeText("原音(B)", "Ref(B)", isEnglish: isEnglish) : "A/B")
-                    .font(.system(size: 11.5, weight: .bold, design: .monospaced))
+                    .font(.system(size: 11.5, weight: .bold, design: .rounded).monospacedDigit())
                     .foregroundStyle(config.isAbBypassActive ? Color.white : accent)
                     .padding(.horizontal, 10)
                     .padding(.vertical, 6)
@@ -226,7 +226,7 @@ public struct AudioEffectWorkbenchView: View {
                 }
             ))
             .labelsHidden()
-            .tint(accent)
+            .toggleStyle(BreezeCompactToggleStyle(onColor: accent))
         }
     }
 
@@ -525,7 +525,7 @@ public struct AudioEffectWorkbenchView: View {
                                     updateCustom(config) { $0.bassCutoffHz = hz }
                                 } label: {
                                     Text("\(hz)")
-                                        .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
+                                        .font(.system(size: 11.5, weight: .semibold, design: .rounded).monospacedDigit())
                                         .foregroundStyle(selected ? Color.white : primaryInk)
                                         .frame(maxWidth: .infinity)
                                         .padding(.vertical, 7)
@@ -688,7 +688,7 @@ public struct AudioEffectWorkbenchView: View {
                                 bindings.actions.onUpdateAudioEffectConfig(next)
                             } label: {
                                 Text(formatBalance(config.channelBalance))
-                                    .font(.system(size: 12.5, weight: .bold, design: .monospaced))
+                                    .font(.system(size: 12.5, weight: .bold, design: .rounded).monospacedDigit())
                                     .foregroundStyle(accent)
                             }
                             .buttonStyle(.plain)
@@ -879,7 +879,7 @@ public struct AudioEffectWorkbenchView: View {
                                 nudgeBandGain(config: config, bandIndex: bandIdx, deltaMb: -10)
                             }
                             Text(String(format: "%+.1f dB", currentGainDb))
-                                .font(.system(size: 13, weight: .bold, design: .monospaced))
+                                .font(.system(size: 13, weight: .bold, design: .rounded).monospacedDigit())
                                 .foregroundStyle(accent)
                                 .frame(minWidth: 64)
                             stepNudgeButton("+0.1", accent: accent) {
@@ -921,7 +921,7 @@ public struct AudioEffectWorkbenchView: View {
                                 .foregroundStyle(secondaryInk)
                             Spacer()
                             Text(formatHz(Float(currentHz)))
-                                .font(.system(size: 12.5, weight: .bold, design: .monospaced))
+                                .font(.system(size: 12.5, weight: .bold, design: .rounded).monospacedDigit())
                                 .foregroundStyle(accent)
                         }
                         let logMin = log10(20.0)
@@ -951,7 +951,7 @@ public struct AudioEffectWorkbenchView: View {
                                 .foregroundStyle(secondaryInk)
                             Spacer()
                             Text(String(format: "Q %.2f", currentQ))
-                                .font(.system(size: 12.5, weight: .bold, design: .monospaced))
+                                .font(.system(size: 12.5, weight: .bold, design: .rounded).monospacedDigit())
                                 .foregroundStyle(accent)
                         }
                         Slider(
@@ -1012,7 +1012,7 @@ public struct AudioEffectWorkbenchView: View {
                                 .foregroundStyle(primaryInk)
                             Spacer()
                             Text(String(format: "%+.1f dB", config.preampGainDb))
-                                .font(.system(size: 12.5, weight: .bold, design: .monospaced))
+                                .font(.system(size: 12.5, weight: .bold, design: .rounded).monospacedDigit())
                                 .foregroundStyle(accent)
                         }
                         Slider(
@@ -1157,7 +1157,7 @@ public struct AudioEffectWorkbenchView: View {
                     .foregroundStyle(primaryInk)
                 Spacer()
                 Text("\(min(max(value, 0), 1000) / 10)%")
-                    .font(.system(size: 12.5, weight: .bold, design: .monospaced))
+                    .font(.system(size: 12.5, weight: .bold, design: .rounded).monospacedDigit())
                     .foregroundStyle(accent)
             }
             Slider(
@@ -1188,7 +1188,7 @@ public struct AudioEffectWorkbenchView: View {
                     .foregroundStyle(primaryInk)
                 Spacer()
                 Text((unit == "关闭" || unit == "直通" || unit == "Off" || unit == "Bypass") ? unit : "\(value) \(unit)")
-                    .font(.system(size: 12.5, weight: .bold, design: .monospaced))
+                    .font(.system(size: 12.5, weight: .bold, design: .rounded).monospacedDigit())
                     .foregroundStyle(accent)
             }
             Slider(
@@ -1229,14 +1229,14 @@ public struct AudioEffectWorkbenchView: View {
                 }
             ))
             .labelsHidden()
-            .tint(accent)
+            .toggleStyle(BreezeCompactToggleStyle(onColor: accent))
         }
     }
 
     private func stepNudgeButton(_ title: String, accent: Color, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Text(title)
-                .font(.system(size: 11.5, weight: .bold, design: .monospaced))
+                .font(.system(size: 11.5, weight: .bold, design: .rounded).monospacedDigit())
                 .foregroundStyle(accent)
                 .padding(.horizontal, 8)
                 .padding(.vertical, 5)
@@ -1448,7 +1448,7 @@ private struct PeqFrequencyResponseCanvas: View {
                     style: StrokeStyle(lineWidth: dbTick == 0 ? 1.0 : 0.6, dash: dbTick == 0 ? [] : [3, 3])
                 )
                 let label = Text(dbTick == 0 ? "0" : "\(dbTick > 0 ? "+" : "")\(dbTick)")
-                    .font(.system(size: 8.5, weight: .medium, design: .monospaced))
+                    .font(.system(size: 8.5, weight: .medium, design: .rounded).monospacedDigit())
                     .foregroundStyle(primaryInk.opacity(0.45))
                 context.draw(label, at: CGPoint(x: 13, y: y))
             }
@@ -1462,7 +1462,7 @@ private struct PeqFrequencyResponseCanvas: View {
                 context.stroke(vLine, with: .color(primaryInk.opacity(0.06)), lineWidth: 0.6)
 
                 let tagText = Text(tag)
-                    .font(.system(size: 8.5, weight: .medium, design: .monospaced))
+                    .font(.system(size: 8.5, weight: .medium, design: .rounded).monospacedDigit())
                     .foregroundStyle(primaryInk.opacity(0.46))
                 context.draw(tagText, at: CGPoint(x: x, y: plotRect.maxY + 10))
             }
@@ -1564,7 +1564,7 @@ private struct PeqVerticalBandSlider: View {
 
         VStack(spacing: 5) {
             Text(String(format: "%+.1f", db))
-                .font(.system(size: 8.5, weight: isSelected ? .bold : .medium, design: .monospaced))
+                .font(.system(size: 8.5, weight: isSelected ? .bold : .medium, design: .rounded).monospacedDigit())
                 .foregroundStyle(isSelected ? accentColor : secondaryInk)
                 .lineLimit(1)
                 .minimumScaleFactor(0.75)
@@ -1625,13 +1625,13 @@ private struct PeqVerticalBandSlider: View {
             .frame(height: trackHeight)
 
             Text(shortFreqLabel(centerHz))
-                .font(.system(size: 9, weight: isSelected ? .bold : .medium, design: .monospaced))
+                .font(.system(size: 9, weight: isSelected ? .bold : .medium, design: .rounded).monospacedDigit())
                 .foregroundStyle(isSelected ? accentColor : primaryInk.opacity(0.76))
                 .lineLimit(1)
                 .minimumScaleFactor(0.7)
 
             Text(filterTag)
-                .font(.system(size: 8, weight: .bold, design: .monospaced))
+                .font(.system(size: 8, weight: .bold, design: .rounded).monospacedDigit())
                 .foregroundStyle(isSelected ? accentColor : secondaryInk.opacity(0.7))
         }
         .frame(maxWidth: .infinity)
@@ -1813,7 +1813,7 @@ public struct FocusPodSheet: View {
                             .font(.system(size: 12, weight: .semibold))
                             .foregroundStyle(roles.controlAccent)
                         Text(pod.formattedRemaining)
-                            .font(.system(size: 38, weight: .bold, design: .monospaced))
+                            .font(.system(size: 38, weight: .bold, design: .rounded).monospacedDigit())
                             .foregroundStyle(primaryInk)
                         Text(pod.isRunning ? breezeText("心流守护进行中", "Flow Session Active", isEnglish: isEnglish) : breezeText("准备开启专注", "Ready to Focus", isEnglish: isEnglish))
                             .font(.system(size: 11.5))
@@ -1930,7 +1930,7 @@ public struct FocusPodSheet: View {
                             }
                         ))
                         .labelsHidden()
-                        .tint(roles.toggleOnTrack)
+                        .toggleStyle(BreezeCompactToggleStyle(onColor: roles.toggleOnTrack))
                     }
 
                     Rectangle().fill(primaryInk.opacity(0.08)).frame(height: 0.6)
@@ -1953,7 +1953,7 @@ public struct FocusPodSheet: View {
                             }
                         ))
                         .labelsHidden()
-                        .tint(roles.toggleOnTrack)
+                        .toggleStyle(BreezeCompactToggleStyle(onColor: roles.toggleOnTrack))
                     }
                 }
                 .padding(14)
@@ -1997,7 +1997,7 @@ public struct FocusPodSheet: View {
                             }
                         ))
                         .labelsHidden()
-                        .tint(roles.toggleOnTrack)
+                        .toggleStyle(BreezeCompactToggleStyle(onColor: roles.toggleOnTrack))
                     }
 
                     Rectangle().fill(primaryInk.opacity(0.08)).frame(height: 0.6)
@@ -2022,7 +2022,7 @@ public struct FocusPodSheet: View {
                             }
                         ))
                         .labelsHidden()
-                        .tint(roles.toggleOnTrack)
+                        .toggleStyle(BreezeCompactToggleStyle(onColor: roles.toggleOnTrack))
                     }
                 }
                 .padding(14)
@@ -2086,7 +2086,7 @@ public struct FocusPodSheet: View {
                                 }
                                 Spacer()
                                 Text("\(Int((level * 100).rounded()))%")
-                                    .font(.system(size: 13, weight: .bold, design: .monospaced))
+                                    .font(.system(size: 13, weight: .bold, design: .rounded).monospacedDigit())
                                     .foregroundStyle(roles.controlAccent)
                             }
 
@@ -2135,7 +2135,7 @@ public struct FocusPodSheet: View {
                 .font(.system(size: 11.5, weight: .medium))
                 .foregroundStyle(secondaryInk)
             Text(value)
-                .font(.system(size: 18, weight: .bold, design: .rounded))
+                .font(.system(size: 18, weight: .bold, design: .rounded).monospacedDigit())
                 .foregroundStyle(primaryInk)
         }
         .frame(maxWidth: .infinity, alignment: .leading)

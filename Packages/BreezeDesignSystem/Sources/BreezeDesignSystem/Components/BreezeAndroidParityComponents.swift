@@ -1645,3 +1645,87 @@ public struct BreezeFloatingScrollToTopButton: View {
         )
     }
 }
+
+// MARK: - 12. BreezeCompactToggleStyle (Borderless Compact Capsule Switch Matching Android)
+
+/// Compact borderless capsule toggle switch (`44×24pt`) matching Android BreezeMusic's understated
+/// switch proportions and preventing iOS 26's oversized bright-white Liquid Glass `Toggle` from
+/// clashing with dark abyss / dynamic cover sheets.
+public struct BreezeCompactToggleStyle: ToggleStyle {
+    private let onColor: Color
+    private let offTrackColor: Color?
+    private let thumbColor: Color
+    private let showsLabel: Bool
+
+    public init(
+        onColor: Color = BreezeColorPalette.darkAbyss.brandPrimary,
+        offTrackColor: Color? = nil,
+        thumbColor: Color = .white,
+        showsLabel: Bool = false
+    ) {
+        self.onColor = onColor
+        self.offTrackColor = offTrackColor
+        self.thumbColor = thumbColor
+        self.showsLabel = showsLabel
+    }
+
+    public func makeBody(configuration: Configuration) -> some View {
+        CompactSwitchBody(
+            configuration: configuration,
+            onColor: onColor,
+            offTrackColor: offTrackColor,
+            thumbColor: thumbColor,
+            showsLabel: showsLabel
+        )
+    }
+
+    private struct CompactSwitchBody: View {
+        @Environment(\.breezeIsDarkTheme) private var isDark
+        @Environment(\.accessibilityReduceMotion) private var reducedMotion
+
+        let configuration: Configuration
+        let onColor: Color
+        let offTrackColor: Color?
+        let thumbColor: Color
+        let showsLabel: Bool
+
+        var body: some View {
+            let trackOff = offTrackColor ?? (isDark ? Color.white.opacity(0.18) : Color(rgbHex: 0x0F172A, alpha: 0.16))
+            let motion = BreezeMotion.resolved(BreezeMotion.expressiveMicro, reducedMotion: reducedMotion)
+
+            HStack(spacing: 10) {
+                if showsLabel {
+                    configuration.label
+                    Spacer(minLength: 8)
+                }
+
+                Button {
+                    withAnimation(motion) {
+                        configuration.isOn.toggle()
+                    }
+                } label: {
+                    ZStack(alignment: configuration.isOn ? .trailing : .leading) {
+                        Capsule(style: .continuous)
+                            .fill(configuration.isOn ? onColor : trackOff)
+                            .frame(width: 44, height: 24)
+
+                        Circle()
+                            .fill(thumbColor)
+                            .frame(width: 18, height: 18)
+                            .shadow(
+                                color: Color.black.opacity(isDark ? 0.30 : 0.16),
+                                radius: 2.5,
+                                x: 0,
+                                y: 1
+                            )
+                            .padding(3)
+                    }
+                    .frame(minWidth: 44, minHeight: 32)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityValue(configuration.isOn ? "开" : "关")
+            }
+        }
+    }
+}
