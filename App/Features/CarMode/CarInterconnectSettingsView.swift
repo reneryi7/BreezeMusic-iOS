@@ -884,7 +884,7 @@ public struct CarInterconnectSettingsView: View {
         title: String,
         symbol: String,
         accent: Color,
-        @ViewBuilder content: () -> Content
+        @ViewBuilder content: @escaping () -> Content
     ) -> some View {
         BreezeSettingsSectionCard(
             title: title,
