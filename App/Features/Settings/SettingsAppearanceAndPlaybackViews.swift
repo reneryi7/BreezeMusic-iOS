@@ -1768,10 +1768,11 @@ public struct SettingsRecommendationPreferenceView: View {
                 .foregroundStyle(palette.textPrimary)
             BreezeFlowChipLayout(horizontalSpacing: 6, verticalSpacing: 6) {
                 ForEach(PreferenceIntensity.allCases, id: \.self) { level in
+                    let pillAccent: Color = (level == .blocked) ? palette.coralAccent : palette.mintAccent
                     BreezeBorderlessChoicePill(
                         label: level.label,
                         isSelected: current == level,
-                        accentColor: level == .block ? palette.coralAccent : palette.mintAccent
+                        accentColor: pillAccent
                     ) {
                         viewModel.updateSongLangWeight(tag: tag, intensity: level)
                     }
