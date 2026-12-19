@@ -1623,50 +1623,55 @@ public struct BreezeFloatingScrollToTopButton: View {
     }
 
     public var body: some View {
-        Button(action: action) {
-            ZStack {
-                Circle()
-                    .fill(.ultraThinMaterial)
+        ZStack {
+            if isVisible {
+                Button(action: action) {
+                    ZStack {
+                        Circle()
+                            .fill(.ultraThinMaterial)
 
-                Circle()
-                    .fill(isDark ? Color(rgbHex: 0x101827, alpha: 0.46) : Color.white.opacity(0.84))
+                        Circle()
+                            .fill(isDark ? Color(rgbHex: 0x101827, alpha: 0.46) : Color.white.opacity(0.84))
 
-                Circle()
-                    .fill(accentColor.opacity(isDark ? 0.08 : 0.04))
+                        Circle()
+                            .fill(accentColor.opacity(isDark ? 0.08 : 0.04))
 
-                Image(systemName: "arrow.up.to.line")
-                    .font(.system(size: 16.5, weight: .bold))
-                    .foregroundStyle(accentColor)
+                        Image(systemName: "arrow.up.to.line")
+                            .font(.system(size: 16.5, weight: .bold))
+                            .foregroundStyle(accentColor)
+                    }
+                    .frame(width: 42, height: 42)
+                    .clipShape(Circle())
+                    .contentShape(Circle())
+                    .shadow(
+                        color: isDark ? Color.black.opacity(0.36) : Color(rgbHex: 0x0F172A, alpha: 0.12),
+                        radius: isDark ? 12 : 10,
+                        x: 0,
+                        y: isDark ? 4 : 3
+                    )
+                    .shadow(
+                        color: isDark ? Color.black.opacity(0.24) : Color(rgbHex: 0x0F172A, alpha: 0.05),
+                        radius: 3,
+                        x: 0,
+                        y: 1
+                    )
+                }
+                .buttonStyle(
+                    BreezeSoftPressButtonStyle(
+                        pressScale: 0.90,
+                        pressOpacity: 0.84,
+                        reducedMotion: reducedMotion
+                    )
+                )
+                .accessibilityLabel(breezeText("返回顶部", "Back to top", isEnglish: isEnglish))
+                .transition(
+                    reducedMotion
+                        ? .opacity
+                        : .scale(scale: 0.84).combined(with: .opacity).combined(with: .offset(y: 16))
+                )
             }
-            .frame(width: 42, height: 42)
-            .clipShape(Circle())
-            .contentShape(Circle())
-            .shadow(
-                color: isDark ? Color.black.opacity(0.36) : Color(rgbHex: 0x0F172A, alpha: 0.12),
-                radius: isDark ? 12 : 10,
-                x: 0,
-                y: isDark ? 4 : 3
-            )
-            .shadow(
-                color: isDark ? Color.black.opacity(0.24) : Color(rgbHex: 0x0F172A, alpha: 0.05),
-                radius: 3,
-                x: 0,
-                y: 1
-            )
         }
-        .buttonStyle(
-            BreezeSoftPressButtonStyle(
-                pressScale: 0.90,
-                pressOpacity: 0.84,
-                reducedMotion: reducedMotion
-            )
-        )
-        .scaleEffect(isVisible || reducedMotion ? 1.0 : 0.84)
-        .offset(y: isVisible || reducedMotion ? 0 : 16)
-        .opacity(isVisible ? 1.0 : 0.0)
         .allowsHitTesting(isVisible)
-        .accessibilityHidden(!isVisible)
-        .accessibilityLabel(breezeText("返回顶部", "Back to top", isEnglish: isEnglish))
         .animation(
             BreezeMotion.resolved(
                 isVisible ? BreezeMotion.floatingPopupEnter : BreezeMotion.floatingPopupExit,

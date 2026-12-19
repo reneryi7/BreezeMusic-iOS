@@ -166,7 +166,7 @@ public extension View {
     ) -> some View {
         if #available(iOS 18.0, *) {
             self.onScrollGeometryChange(for: Bool.self) { geo in
-                geo.contentOffset.y > threshold
+                (geo.contentOffset.y + geo.contentInsets.top) > threshold
             } action: { _, passed in
                 if isScrolled.wrappedValue != passed {
                     isScrolled.wrappedValue = passed
