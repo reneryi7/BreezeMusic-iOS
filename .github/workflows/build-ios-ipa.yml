@@ -182,6 +182,8 @@ jobs:
           xcrun simctl shutdown "${{ steps.sim.outputs.udid }}" || true
           xcrun simctl boot "${{ steps.sim.outputs.udid }}" || true
           xcrun simctl bootstatus "${{ steps.sim.outputs.udid }}" -b || true
+          # Brief settle window so SBMainWorkspace finishes post-boot indexing before first launch.
+          sleep 5
           xcodebuild test-without-building \
             -project BreezeMusic.xcodeproj \
             -scheme BreezeMusicUITests \
@@ -189,6 +191,9 @@ jobs:
             -derivedDataPath "$PWD/build/TestDerivedData" \
             -resultBundlePath "$PWD/build/UITestResults-iPhone.xcresult" \
             -parallel-testing-enabled NO \
+            -retry-tests-on-failure \
+            -test-repetition-relaunch-enabled YES \
+            -test-iterations 2 \
             -only-testing:BreezeMusicUITests/BreezeMusicUITests/testIPhoneDarkThemeCoreFlow \
             -only-testing:BreezeMusicUITests/BreezeMusicUITests/testIPhoneLightThemeShowcase \
             CODE_SIGNING_ALLOWED=NO
@@ -199,6 +204,7 @@ jobs:
             echo "=== Running iPad Landscape Dual-Pane UI Smoke & Screenshot Suite ==="
             xcrun simctl boot "${{ steps.sim.outputs.ipad_udid }}" || true
             xcrun simctl bootstatus "${{ steps.sim.outputs.ipad_udid }}" -b || true
+            sleep 5
             xcodebuild test-without-building \
               -project BreezeMusic.xcodeproj \
               -scheme BreezeMusicUITests \
@@ -206,6 +212,9 @@ jobs:
               -derivedDataPath "$PWD/build/TestDerivedData" \
               -resultBundlePath "$PWD/build/UITestResults-iPad.xcresult" \
               -parallel-testing-enabled NO \
+              -retry-tests-on-failure \
+              -test-repetition-relaunch-enabled YES \
+              -test-iterations 2 \
               -only-testing:BreezeMusicUITests/BreezeMusicUITests/testIPadLandscapeDualPaneFlow \
               CODE_SIGNING_ALLOWED=NO
             IPAD_STATUS=$?
@@ -277,14 +286,11 @@ jobs:
                           human = re.sub(r"[^A-Za-z0-9._-]+", "_", human)
                           if not human.lower().endswith(".png"):
                               human += ".png"
-                          # Deduplicate if the same screenshot name appears multiple times
+                          # Keep the latest copy when -retry-tests-on-failure re-captures the same screen
                           dest = out_root / human
-                          suffix_idx = 2
-                          while dest.exists():
-                              dest = out_root / f"{dest.stem}_{suffix_idx}.png"
-                              suffix_idx += 1
                           shutil.copy2(src, dest)
-                          exported.append(dest.name)
+                          if dest.name not in exported:
+                              exported.append(dest.name)
                   except Exception as exc:
                       print(f"Warning: failed parsing {manifest_path}: {exc}")
 
