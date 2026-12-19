@@ -805,11 +805,13 @@ public struct SettingsRootView: View {
                         .padding(.top, 2)
                         .padding(.bottom, 34)
                 }
+                .scrollDismissesKeyboard(.interactively)
             }
         }
         .navigationDestination(item: $activePhoneSubPage) { target in
             destinationView(for: target)
                 .environment(\.breezeSettingsEmbeddedInSplit, false)
+                .breezeEnableInteractivePopGesture(true)
         }
     }
 
@@ -831,6 +833,7 @@ public struct SettingsRootView: View {
                                 .padding(.top, 2)
                                 .padding(.bottom, 28)
                         }
+                        .scrollDismissesKeyboard(.interactively)
                     }
                     .frame(width: 356)
 
@@ -848,8 +851,8 @@ public struct SettingsRootView: View {
                                         viewModel.detailSubPagePath.removeAll()
                                     } label: {
                                         HStack(spacing: 6) {
-                                            Image(systemName: "arrow.left")
-                                                .font(.system(size: 14, weight: .bold))
+                                            Image(systemName: "chevron.left")
+                                                .font(.system(size: 14, weight: .semibold))
                                             Text(breezeText(
                                                 "返回\(activeDetailTarget.parentCategory.title)",
                                                 "Back to \(activeDetailTarget.parentCategory.localizedTitle(isEnglish: true))",
@@ -892,10 +895,10 @@ public struct SettingsRootView: View {
                     dismiss()
                 }
             } label: {
-                Image(systemName: "arrow.left")
+                Image(systemName: "chevron.left")
                     .font(.system(size: 19, weight: .semibold))
                     .foregroundStyle(palette.textPrimary)
-                    .frame(width: 40, height: 40, alignment: .leading)
+                    .frame(width: 44, height: 44, alignment: .leading)
                     .contentShape(Rectangle())
             }
             .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.88))

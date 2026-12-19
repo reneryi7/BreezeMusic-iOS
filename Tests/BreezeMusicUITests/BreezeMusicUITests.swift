@@ -48,13 +48,21 @@ final class BreezeMusicUITests: XCTestCase {
         let dailyBackButton = app.buttons["breeze.daily.back"].firstMatch
         XCTAssertTrue(dailyBackButton.waitForExistence(timeout: 10), "DailyRecommendView back button should appear")
         captureScreenshot(named: "20_iphone_dark_daily_recommend")
-        tapSafely(dailyBackButton, description: "DailyRecommendView back button")
-        XCTAssertTrue(discoverTab.waitForExistence(timeout: 10), "Discover tab should return after Daily Recommend")
+        // Verify restored iOS native left-edge interactive swipe-back gesture on hidden-nav-bar detail pages (I0)
+        performLeftEdgeSwipeBack(in: app, expectingToReveal: discoverTab)
+        XCTAssertTrue(
+            discoverTab.waitForExistence(timeout: 8),
+            "Native iOS left-edge swipe-back should pop DailyRecommendView back to Discover"
+        )
 
         let newSongsMore = app.buttons["breeze.discover.newSongs.more"].firstMatch
         scrollIntoSafeTapZoneAndTap(newSongsMore, in: app, description: "Discover New Song Express More button")
         let newSongBackButton = app.buttons["breeze.newsong.back"].firstMatch
         XCTAssertTrue(newSongBackButton.waitForExistence(timeout: 10), "NewSongExpressView back button should appear")
+        XCTAssertFalse(
+            app.buttons["breeze.newsong.scrollToTop"].exists,
+            "NewSongExpressView floating scroll-to-top button must remain hidden at scroll top (I0)"
+        )
         captureScreenshot(named: "21_iphone_dark_new_song_express")
         tapSafely(newSongBackButton, description: "NewSongExpressView back button")
         XCTAssertTrue(discoverTab.waitForExistence(timeout: 10), "Discover tab should return after New Song Express")
@@ -409,6 +417,22 @@ final class BreezeMusicUITests: XCTestCase {
         } else {
             element.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
         }
+    }
+
+    @MainActor
+    private func performLeftEdgeSwipeBack(
+        in app: XCUIApplication,
+        expectingToReveal target: XCUIElement
+    ) {
+        let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.01, dy: 0.50))
+        let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.74, dy: 0.50))
+        start.press(forDuration: 0.05, thenDragTo: end, withVelocity: .default, thenHoldForDuration: 0.05)
+        if target.waitForExistence(timeout: 4) {
+            return
+        }
+        // Retry once with wider fast edge drag in case Simulator animation throttled the first drag
+        let fastEnd = app.coordinate(withNormalizedOffset: CGVector(dx: 0.86, dy: 0.50))
+        start.press(forDuration: 0.03, thenDragTo: fastEnd, withVelocity: .fast, thenHoldForDuration: 0.05)
     }
 
     @MainActor

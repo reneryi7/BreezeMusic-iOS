@@ -190,10 +190,10 @@ public struct RankSquareAndDetailView: View {
                     dismiss()
                 }
             } label: {
-                Image(systemName: "arrow.left")
-                    .font(.system(size: 18, weight: .semibold))
+                Image(systemName: "chevron.left")
+                    .font(.system(size: 19, weight: .semibold))
                     .foregroundStyle(palette.textPrimary)
-                    .frame(width: 38, height: 38, alignment: .leading)
+                    .frame(width: 44, height: 44, alignment: .leading)
                     .contentShape(Rectangle())
             }
             .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.88))
@@ -375,6 +375,7 @@ public struct RankSquareAndDetailView: View {
             .padding(.top, 6)
             .padding(.bottom, 112)
         }
+        .scrollDismissesKeyboard(.interactively)
         .refreshable {
             await viewModel.loadRankList(forceRefresh: true)
         }
@@ -484,6 +485,7 @@ public struct RankSquareAndDetailView: View {
                     }
                     .padding(.bottom, 112)
                 }
+                .scrollDismissesKeyboard(.interactively)
                 .refreshable {
                     await loadRankDetail(rank: rank, volume: selectedVolume, forceRefresh: true)
                 }
@@ -532,6 +534,7 @@ public struct RankSquareAndDetailView: View {
                 .padding(.top, 4)
                 .padding(.bottom, 112)
             }
+            .scrollDismissesKeyboard(.interactively)
             .refreshable {
                 await loadRankDetail(rank: rank, volume: selectedVolume, forceRefresh: true)
             }
@@ -1257,6 +1260,7 @@ public struct NewSongExpressView: View {
     @State private var isScrolled: Bool = false
 
     private static let topAnchorId = "new_song_express_top_anchor"
+    private static let scrollSpaceName = "new_song_express_scroll_space"
 
     public init(
         viewModel: DiscoverViewModel,
@@ -1302,8 +1306,7 @@ public struct NewSongExpressView: View {
                     ZStack(alignment: .bottomTrailing) {
                         ScrollView(.vertical, showsIndicators: false) {
                             LazyVStack(alignment: .leading, spacing: 0, pinnedViews: [.sectionHeaders]) {
-                                Color.clear
-                                    .frame(height: 1)
+                                BreezeScrollTopAnchorReporter(coordinateSpaceName: Self.scrollSpaceName)
                                     .id(Self.topAnchorId)
 
                                 if viewModel.newSongsLoading && viewModel.currentNewSongs.isEmpty {
@@ -1338,6 +1341,7 @@ public struct NewSongExpressView: View {
                         .simultaneousGesture(
                             DragGesture(minimumDistance: 36)
                                 .onEnded { value in
+                                    guard value.startLocation.x > 32 else { return }
                                     let dx = value.translation.width
                                     let dy = value.translation.height
                                     guard abs(dx) > 54, abs(dx) > abs(dy) * 1.45 else { return }
@@ -1353,6 +1357,11 @@ public struct NewSongExpressView: View {
                                     Task { await viewModel.selectNewSongLanguage(nextLang, forceRefresh: false) }
                                 }
                         )
+                        .breezeTrackScrollThreshold(
+                            isScrolled: $isScrolled,
+                            threshold: 180,
+                            coordinateSpaceName: Self.scrollSpaceName
+                        )
                         .refreshable {
                             await viewModel.selectNewSongLanguage(
                                 viewModel.selectedNewSongLanguage,
@@ -1367,7 +1376,7 @@ public struct NewSongExpressView: View {
                         }
 
                         BreezeFloatingScrollToTopButton(
-                            isVisible: isScrolled || indexedGroups.count > 2,
+                            isVisible: isScrolled,
                             accentColor: violetAccent
                         ) {
                             BreezeHaptics.selection()
@@ -1375,6 +1384,7 @@ public struct NewSongExpressView: View {
                                 proxy.scrollTo(Self.topAnchorId, anchor: .top)
                             }
                         }
+                        .accessibilityIdentifier("breeze.newsong.scrollToTop")
                         .padding(.trailing, 18)
                         .padding(.bottom, 102)
                     }
@@ -1406,10 +1416,10 @@ public struct NewSongExpressView: View {
                     dismiss()
                 }
             } label: {
-                Image(systemName: "arrow.left")
-                    .font(.system(size: 18, weight: .semibold))
+                Image(systemName: "chevron.left")
+                    .font(.system(size: 19, weight: .semibold))
                     .foregroundStyle(palette.textPrimary)
-                    .frame(width: 38, height: 38, alignment: .leading)
+                    .frame(width: 44, height: 44, alignment: .leading)
                     .contentShape(Rectangle())
             }
             .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.88))

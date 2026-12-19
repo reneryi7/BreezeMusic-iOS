@@ -194,10 +194,10 @@ public struct ListenRankView: View {
                         BreezeHaptics.lightImpact()
                         dismiss()
                     } label: {
-                        Image(systemName: "arrow.left")
-                            .font(.system(size: 18, weight: .semibold))
+                        Image(systemName: "chevron.left")
+                            .font(.system(size: 19, weight: .semibold))
                             .foregroundStyle(palette.textPrimary)
-                            .frame(width: 38, height: 38, alignment: .leading)
+                            .frame(width: 44, height: 44, alignment: .leading)
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.88))
@@ -721,10 +721,10 @@ public struct UserAssetsHubView: View {
                         BreezeHaptics.lightImpact()
                         dismiss()
                     } label: {
-                        Image(systemName: "arrow.left")
-                            .font(.system(size: 18, weight: .semibold))
+                        Image(systemName: "chevron.left")
+                            .font(.system(size: 19, weight: .semibold))
                             .foregroundStyle(palette.textPrimary)
-                            .frame(width: 38, height: 38, alignment: .leading)
+                            .frame(width: 44, height: 44, alignment: .leading)
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.88))

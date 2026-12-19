@@ -373,6 +373,7 @@ private struct BreezeRootShellContentView: View {
                     .navigationDestination(for: BreezeRoute.self) { route in
                         destinationView(for: route)
                             .toolbar(route.hidesSystemNavigationBar ? .hidden : .visible, for: .navigationBar)
+                            .breezeEnableInteractivePopGesture(route.hidesSystemNavigationBar)
                     }
             }
             .offset(x: (reduceMotion || isDiscoverSelected) ? 0 : -w)
@@ -388,6 +389,7 @@ private struct BreezeRootShellContentView: View {
                         .navigationDestination(for: BreezeRoute.self) { route in
                             destinationView(for: route)
                                 .toolbar(route.hidesSystemNavigationBar ? .hidden : .visible, for: .navigationBar)
+                                .breezeEnableInteractivePopGesture(route.hidesSystemNavigationBar)
                         }
                 }
                 .offset(x: (reduceMotion || isLibrarySelected) ? 0 : w)
@@ -425,6 +427,7 @@ private struct BreezeRootShellContentView: View {
             .navigationDestination(for: BreezeRoute.self) { route in
                 destinationView(for: route)
                     .toolbar(route.hidesSystemNavigationBar ? .hidden : .visible, for: .navigationBar)
+                    .breezeEnableInteractivePopGesture(route.hidesSystemNavigationBar)
             }
         }
     }

@@ -109,10 +109,10 @@ public struct SearchScreenView: View {
                     isSearchFieldFocused = false
                     onBack()
                 } label: {
-                    Image(systemName: "arrow.left")
-                        .font(.system(size: 18, weight: .semibold))
+                    Image(systemName: "chevron.left")
+                        .font(.system(size: 19, weight: .semibold))
                         .foregroundStyle(palette.textPrimary)
-                        .frame(width: 36, height: 44, alignment: .leading)
+                        .frame(width: 38, height: 44, alignment: .leading)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.88))
@@ -680,6 +680,7 @@ public struct SearchScreenView: View {
             .simultaneousGesture(
                 DragGesture(minimumDistance: 36)
                     .onEnded { value in
+                        guard value.startLocation.x > 32 else { return }
                         let dx = value.translation.width
                         let dy = value.translation.height
                         guard abs(dx) > 54, abs(dx) > abs(dy) * 1.45 else { return }
@@ -1424,24 +1425,13 @@ public struct SearchScreenView: View {
         let normalized = urlString
             .replacingOccurrences(of: "{size}", with: "240")
             .replacingOccurrences(of: "http://", with: "https://")
-        let resolvedURL = URL(string: normalized)
-        return AsyncImage(url: resolvedURL) { phase in
-            switch phase {
-            case .success(let image):
-                image
-                    .resizable()
-                    .scaledToFill()
-            default:
-                ZStack {
-                    palette.surfaceVariant
-                    Image(systemName: symbol)
-                        .font(.system(size: size * 0.36, weight: .medium))
-                        .foregroundStyle(palette.textTertiary)
-                }
-            }
-        }
-        .frame(width: size, height: size)
-        .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+        return BreezeLibraryArtworkView(
+            urlString: normalized,
+            size: size,
+            cornerRadius: cornerRadius,
+            fallbackSymbol: symbol,
+            targetPixelSize: max(120, Int(size * 3))
+        )
     }
 
     @ViewBuilder

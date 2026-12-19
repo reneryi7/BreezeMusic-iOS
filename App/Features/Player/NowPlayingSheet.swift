@@ -1129,8 +1129,8 @@ private struct NowPlayingStageInner: View {
                         onDismiss()
                     }
                 } label: {
-                    Image(systemName: "arrow.left")
-                        .font(.system(size: 22, weight: .semibold))
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 21, weight: .semibold))
                         .foregroundStyle(Color.white.opacity(0.90))
                         .frame(width: 44, height: 44)
                         .contentShape(Rectangle())

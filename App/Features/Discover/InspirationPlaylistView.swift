@@ -154,6 +154,7 @@ public struct InspirationPlaylistView: View {
                     .simultaneousGesture(
                         DragGesture(minimumDistance: 36)
                             .onEnded { value in
+                                guard value.startLocation.x > 32 else { return }
                                 let dx = value.translation.width
                                 let dy = value.translation.height
                                 guard abs(dx) > 54, abs(dx) > abs(dy) * 1.45 else { return }
@@ -264,10 +265,10 @@ public struct InspirationPlaylistView: View {
                     dismiss()
                 }
             } label: {
-                Image(systemName: "arrow.left")
-                    .font(.system(size: 18, weight: .semibold))
+                Image(systemName: "chevron.left")
+                    .font(.system(size: 19, weight: .semibold))
                     .foregroundStyle(palette.textPrimary)
-                    .frame(width: 38, height: 38, alignment: .leading)
+                    .frame(width: 44, height: 44, alignment: .leading)
                     .contentShape(Rectangle())
             }
             .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.88))

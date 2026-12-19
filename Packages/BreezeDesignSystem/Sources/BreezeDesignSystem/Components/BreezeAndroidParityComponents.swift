@@ -3,35 +3,66 @@ import Foundation
 import SwiftUI
 import BreezeCore
 
-// MARK: - Internal Soft-Press Button Style
+// MARK: - Unified Soft-Press Button Style
 
-/// Tactile press-scale & opacity feedback matching Android `Modifier.softClickable`.
-private struct BreezeSoftPressButtonStyle: ButtonStyle {
-    let pressScale: CGFloat
-    let pressOpacity: Double
-    let reducedMotion: Bool
+/// Tactile press-scale & opacity feedback with automatic `accessibilityReduceMotion` support.
+public struct BreezeSoftPressButtonStyle: ButtonStyle {
+    public let pressedScale: CGFloat
+    public let pressedOpacity: Double
+    private let reducedMotionOverride: Bool?
 
-    init(
-        pressScale: CGFloat = 0.94,
-        pressOpacity: Double = 0.80,
-        reducedMotion: Bool = false
+    public init(
+        pressedScale: CGFloat = 0.92,
+        pressedOpacity: Double = 0.84,
+        reducedMotion: Bool? = nil
     ) {
-        self.pressScale = pressScale
-        self.pressOpacity = pressOpacity
-        self.reducedMotion = reducedMotion
+        self.pressedScale = pressedScale
+        self.pressedOpacity = pressedOpacity
+        self.reducedMotionOverride = reducedMotion
     }
 
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .scaleEffect(configuration.isPressed && !reducedMotion ? pressScale : 1.0)
-            .opacity(configuration.isPressed ? pressOpacity : 1.0)
-            .animation(
-                BreezeMotion.resolved(
-                    configuration.isPressed ? BreezeMotion.softPress : BreezeMotion.softRelease,
-                    reducedMotion: reducedMotion
-                ),
-                value: configuration.isPressed
-            )
+    public init(
+        pressScale: CGFloat,
+        pressOpacity: Double = 0.80,
+        reducedMotion: Bool? = nil
+    ) {
+        self.pressedScale = pressScale
+        self.pressedOpacity = pressOpacity
+        self.reducedMotionOverride = reducedMotion
+    }
+
+    public func makeBody(configuration: Configuration) -> some View {
+        SoftPressBody(
+            configuration: configuration,
+            pressedScale: pressedScale,
+            pressedOpacity: pressedOpacity,
+            reducedMotionOverride: reducedMotionOverride
+        )
+    }
+
+    private struct SoftPressBody: View {
+        @Environment(\.accessibilityReduceMotion) private var envReduceMotion
+        let configuration: Configuration
+        let pressedScale: CGFloat
+        let pressedOpacity: Double
+        let reducedMotionOverride: Bool?
+
+        private var isReducedMotion: Bool {
+            reducedMotionOverride ?? envReduceMotion
+        }
+
+        var body: some View {
+            configuration.label
+                .scaleEffect(configuration.isPressed && !isReducedMotion ? pressedScale : 1.0)
+                .opacity(configuration.isPressed ? pressedOpacity : 1.0)
+                .animation(
+                    BreezeMotion.resolved(
+                        configuration.isPressed ? BreezeMotion.softPress : BreezeMotion.softRelease,
+                        reducedMotion: isReducedMotion
+                    ),
+                    value: configuration.isPressed
+                )
+        }
     }
 }
 
@@ -1777,10 +1808,10 @@ public struct BreezeSettingsPageContainer<Trailing: View, Content: View>: View {
                                 dismiss()
                             }
                         } label: {
-                            Image(systemName: "arrow.left")
-                                .font(.system(size: 18, weight: .semibold))
+                            Image(systemName: "chevron.left")
+                                .font(.system(size: 19, weight: .semibold))
                                 .foregroundStyle(palette.textPrimary)
-                                .frame(width: 40, height: 40, alignment: .leading)
+                                .frame(width: 44, height: 44, alignment: .leading)
                                 .contentShape(Rectangle())
                         }
                         .buttonStyle(BreezeSoftPressButtonStyle(pressScale: 0.88))

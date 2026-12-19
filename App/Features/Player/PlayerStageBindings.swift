@@ -1011,27 +1011,6 @@ public struct PlayerPlayPauseMorphGlyph: View {
     }
 }
 
-/// 统一轻弹按压按钮样式（无系统默认生硬高亮闪白）。
-public struct BreezeSoftPressButtonStyle: ButtonStyle {
-    public var pressedScale: CGFloat
-    public var pressedOpacity: Double
-
-    public init(pressedScale: CGFloat = 0.90, pressedOpacity: Double = 0.84) {
-        self.pressedScale = pressedScale
-        self.pressedOpacity = pressedOpacity
-    }
-
-    public func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .scaleEffect(configuration.isPressed ? pressedScale : 1.0)
-            .opacity(configuration.isPressed ? pressedOpacity : 1.0)
-            .animation(
-                configuration.isPressed ? BreezeMotion.softPress : BreezeMotion.softRelease,
-                value: configuration.isPressed
-            )
-    }
-}
-
 /// 单行长文本柔和跑马灯视图：超宽时自动慢速循环滚动，未超宽则静止居中/居左对齐且 0 FPS 耗电。
 public struct BreezeMarqueeText: View {
     public let text: String

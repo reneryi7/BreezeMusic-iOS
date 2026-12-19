@@ -477,8 +477,14 @@ public struct PlaylistDetailView: View {
     @State private var showEditPlaylistSheet = false
     @State private var showCoverCropSheet = false
     @State private var showBatchRemoveConfirm = false
+    @State private var isScrolledPastThreshold = false
 
     private static let topAnchorId = "playlist_detail_top_anchor"
+    private static let scrollSpaceName = "playlist_detail_scroll_space"
+
+    private var hasFloatingMiniPlayer: Bool {
+        currentPlayingSong != nil
+    }
 
     public init(
         viewModel: PlaylistDetailViewModel,
@@ -521,7 +527,7 @@ public struct PlaylistDetailView: View {
                 if viewModel.isSelectionMode && !viewModel.isReordering {
                     batchSelectionFloatingDock
                         .padding(.horizontal, 16)
-                        .padding(.bottom, 14)
+                        .padding(.bottom, hasFloatingMiniPlayer ? 82 : 14)
                         .transition(.move(edge: .bottom).combined(with: .opacity))
                 }
             }
@@ -722,8 +728,7 @@ public struct PlaylistDetailView: View {
                     ZStack(alignment: .bottomTrailing) {
                         ScrollView {
                             LazyVStack(spacing: 10) {
-                                Color.clear
-                                    .frame(height: 1)
+                                BreezeScrollTopAnchorReporter(coordinateSpaceName: Self.scrollSpaceName)
                                     .id(Self.topAnchorId)
 
                                 playlistHeroCard(isCompact: true)
@@ -739,14 +744,20 @@ public struct PlaylistDetailView: View {
                             }
                             .padding(.horizontal, adaptiveLayout.horizontalContentPadding)
                             .padding(.top, 4)
-                            .padding(.bottom, viewModel.isSelectionMode ? 140 : 120)
+                            .padding(.bottom, viewModel.isSelectionMode ? (hasFloatingMiniPlayer ? 204 : 140) : (hasFloatingMiniPlayer ? 120 : 40))
                         }
+                        .scrollDismissesKeyboard(.interactively)
+                        .breezeTrackScrollThreshold(
+                            isScrolled: $isScrolledPastThreshold,
+                            threshold: 180,
+                            coordinateSpaceName: Self.scrollSpaceName
+                        )
                         .refreshable {
                             await viewModel.loadPlaylist()
                         }
 
                         BreezeFloatingScrollToTopButton(
-                            isVisible: viewModel.displayedSongs.count > 10,
+                            isVisible: isScrolledPastThreshold && viewModel.displayedSongs.count > 6,
                             accentColor: palette.brandPrimary
                         ) {
                             BreezeHaptics.selection()
@@ -755,7 +766,7 @@ public struct PlaylistDetailView: View {
                             }
                         }
                         .padding(.trailing, 18)
-                        .padding(.bottom, viewModel.isSelectionMode ? 104 : 98)
+                        .padding(.bottom, viewModel.isSelectionMode ? (hasFloatingMiniPlayer ? 168 : 104) : (hasFloatingMiniPlayer ? 98 : 30))
                     }
                 }
             }
@@ -771,20 +782,25 @@ public struct PlaylistDetailView: View {
                 ZStack(alignment: .bottomTrailing) {
                     ScrollView {
                         LazyVStack(spacing: 8) {
-                            Color.clear
-                                .frame(height: 1)
+                            BreezeScrollTopAnchorReporter(coordinateSpaceName: Self.scrollSpaceName)
                                 .id(Self.topAnchorId)
                             trackListHeaderStrip
                             trackRowsBody
                         }
-                        .padding(.bottom, viewModel.isSelectionMode ? 140 : 110)
+                        .padding(.bottom, viewModel.isSelectionMode ? (hasFloatingMiniPlayer ? 204 : 140) : (hasFloatingMiniPlayer ? 110 : 36))
                     }
+                    .scrollDismissesKeyboard(.interactively)
+                    .breezeTrackScrollThreshold(
+                        isScrolled: $isScrolledPastThreshold,
+                        threshold: 180,
+                        coordinateSpaceName: Self.scrollSpaceName
+                    )
                     .refreshable {
                         await viewModel.loadPlaylist()
                     }
 
                     BreezeFloatingScrollToTopButton(
-                        isVisible: viewModel.displayedSongs.count > 10,
+                        isVisible: isScrolledPastThreshold && viewModel.displayedSongs.count > 6,
                         accentColor: palette.brandPrimary
                     ) {
                         BreezeHaptics.selection()
@@ -793,7 +809,7 @@ public struct PlaylistDetailView: View {
                         }
                     }
                     .padding(.trailing, 14)
-                    .padding(.bottom, viewModel.isSelectionMode ? 96 : 92)
+                    .padding(.bottom, viewModel.isSelectionMode ? (hasFloatingMiniPlayer ? 164 : 96) : (hasFloatingMiniPlayer ? 92 : 28))
                 }
             }
         }
@@ -1047,7 +1063,7 @@ public struct PlaylistDetailView: View {
                 .foregroundStyle(palette.textSecondary)
                 .padding(.vertical, 44)
         } else {
-            ForEach(Array(list.enumerated()), id: \.offset) { idx, song in
+            ForEach(Array(list.enumerated()), id: \.element.id) { idx, song in
                 let selKey = BreezeLibraryFormatters.selectionKey(for: song)
                 BreezeSongItemRow(
                     song: song,
@@ -1191,10 +1207,10 @@ public struct PlaylistDetailView: View {
                     BreezeHaptics.lightImpact()
                     dismiss()
                 } label: {
-                    Image(systemName: "arrow.left")
-                        .font(.system(size: 18, weight: .semibold))
+                    Image(systemName: "chevron.left")
+                        .font(.system(size: 19, weight: .semibold))
                         .foregroundStyle(palette.textPrimary)
-                        .frame(width: 38, height: 38, alignment: .leading)
+                        .frame(width: 44, height: 44, alignment: .leading)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.88))

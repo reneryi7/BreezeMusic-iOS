@@ -168,14 +168,18 @@ public struct AudioEffectWorkbenchView: View {
                 BreezeHaptics.selection()
                 dismiss()
             } label: {
-                Image(systemName: "chevron.left")
-                    .font(.system(size: 16.5, weight: .bold))
+                Image(systemName: "xmark")
+                    .font(.system(size: 15.5, weight: .semibold))
                     .foregroundStyle(primaryInk)
-                    .frame(width: 34, height: 34)
+                    .frame(width: 40, height: 40)
+                    .background(
+                        Circle().fill(primaryInk.opacity(palette.isDark ? 0.10 : 0.06))
+                    )
+                    .frame(width: 44, height: 44)
                     .contentShape(Rectangle())
             }
             .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.90))
-            .accessibilityLabel(breezeText("返回", "Back", isEnglish: isEnglish))
+            .accessibilityLabel(breezeText("关闭", "Close", isEnglish: isEnglish))
             .accessibilityIdentifier("breeze.player.sheet.close")
 
             VStack(alignment: .leading, spacing: 2) {
