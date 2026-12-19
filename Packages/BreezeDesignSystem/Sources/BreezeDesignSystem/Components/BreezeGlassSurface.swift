@@ -316,16 +316,16 @@ public struct BreezeBottomScrollEdgeFade: View {
         LinearGradient(
             stops: [
                 .init(color: base.opacity(0.0), location: 0.0),
-                .init(color: base.opacity(isDark ? 0.46 : 0.48), location: 0.36),
-                .init(color: base.opacity(isDark ? 0.82 : 0.86), location: 0.74),
-                .init(color: base.opacity(isDark ? 0.96 : 0.97), location: 1.0)
+                .init(color: base.opacity(isDark ? 0.34 : 0.38), location: 0.32),
+                .init(color: base.opacity(isDark ? 0.78 : 0.82), location: 0.68),
+                .init(color: base.opacity(isDark ? 0.96 : 0.97), location: 0.86),
+                .init(color: base.opacity(1.0), location: 1.0)
             ],
             startPoint: .top,
             endPoint: .bottom
         )
         .frame(maxWidth: .infinity)
         .frame(height: height)
-        .ignoresSafeArea(edges: .bottom)
         .allowsHitTesting(false)
         .accessibilityHidden(true)
     }

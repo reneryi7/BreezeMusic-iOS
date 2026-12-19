@@ -126,13 +126,13 @@ private struct BreezeRootShellContentView: View {
 
     private var bottomScrollEdgeFadeHeight: CGFloat {
         if shouldShowPhoneDockedBottomBar && shouldShowFloatingMiniPlayer {
-            return 152
+            return 196
         }
         if shouldShowPhoneDockedBottomBar {
-            return 92
+            return 126
         }
         if shouldShowFloatingMiniPlayer {
-            return 98
+            return 132
         }
         return 0
     }
@@ -211,12 +211,13 @@ private struct BreezeRootShellContentView: View {
             }
             .environment(\.breezeBottomContentInset, dynamicBottomContentInset)
 
-            // Soft theme-adaptive bottom scroll-edge fade behind floating chrome
+            // Soft theme-adaptive bottom scroll-edge fade extending cleanly through the bottom safe area
             if bottomScrollEdgeFadeHeight > 0 {
                 VStack(spacing: 0) {
                     Spacer(minLength: 0)
                     BreezeBottomScrollEdgeFade(height: bottomScrollEdgeFadeHeight)
                 }
+                .ignoresSafeArea(edges: .bottom)
                 .allowsHitTesting(false)
                 .zIndex(19)
             }
