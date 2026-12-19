@@ -198,12 +198,15 @@ public struct BreezeSlidingCategoryTabs<Key: Hashable & Sendable, TrailingConten
         }()
 
         return Button {
+            if item.key != effectiveSelectedKey {
+                BreezeHaptics.selection()
+            }
             onSelectTab(item.key)
         } label: {
             VStack(alignment: .center, spacing: 5) {
                 HStack(alignment: .firstTextBaseline, spacing: 3) {
                     Text(item.label)
-                        .font(.system(size: fontSize, weight: isSelected ? .heavy : .medium))
+                        .font(.system(size: fontSize, weight: isSelected ? .bold : .medium))
                         .foregroundStyle(isSelected ? palette.textPrimary : palette.textSecondary.opacity(0.78))
                         .lineLimit(1)
                         .fixedSize(horizontal: true, vertical: true)
@@ -1625,41 +1628,25 @@ public struct BreezeFloatingScrollToTopButton: View {
     public var body: some View {
         ZStack {
             if isVisible {
-                Button(action: action) {
-                    ZStack {
-                        Circle()
-                            .fill(.ultraThinMaterial)
-
-                        Circle()
-                            .fill(isDark ? Color(rgbHex: 0x101827, alpha: 0.46) : Color.white.opacity(0.84))
-
-                        Circle()
-                            .fill(accentColor.opacity(isDark ? 0.08 : 0.04))
-
+                Button {
+                    BreezeHaptics.selection()
+                    action()
+                } label: {
+                    BreezeFrostedSurface(
+                        circleVariant: .floatingCapsule,
+                        isInteractive: true
+                    ) {
                         Image(systemName: "arrow.up.to.line")
-                            .font(.system(size: 16.5, weight: .bold))
+                            .font(.system(size: 16.5, weight: .semibold))
                             .foregroundStyle(accentColor)
+                            .frame(width: 44, height: 44)
+                            .contentShape(Circle())
                     }
-                    .frame(width: 42, height: 42)
-                    .clipShape(Circle())
-                    .contentShape(Circle())
-                    .shadow(
-                        color: isDark ? Color.black.opacity(0.36) : Color(rgbHex: 0x0F172A, alpha: 0.12),
-                        radius: isDark ? 12 : 10,
-                        x: 0,
-                        y: isDark ? 4 : 3
-                    )
-                    .shadow(
-                        color: isDark ? Color.black.opacity(0.24) : Color(rgbHex: 0x0F172A, alpha: 0.05),
-                        radius: 3,
-                        x: 0,
-                        y: 1
-                    )
                 }
                 .buttonStyle(
                     BreezeSoftPressButtonStyle(
                         pressScale: 0.90,
-                        pressOpacity: 0.84,
+                        pressOpacity: 0.86,
                         reducedMotion: reducedMotion
                     )
                 )
@@ -1806,7 +1793,6 @@ public struct BreezeSettingsPageContainer<Trailing: View, Content: View>: View {
                 HStack(spacing: 10) {
                     if showsBackButton {
                         Button {
-                            BreezeHaptics.lightImpact()
                             if let onBack {
                                 onBack()
                             } else {

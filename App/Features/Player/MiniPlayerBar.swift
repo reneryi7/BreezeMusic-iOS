@@ -69,7 +69,7 @@ public struct MiniPlayerBar: View {
                 BreezeFrostedSurface(
                     capsuleVariant: .floatingCapsule,
                     coverTint: state.dynamicCoverAccentEnabled ? coverSeedSRGB : nil,
-                    enableMetalEdgeSheen: false
+                    isInteractive: true
                 ) {
                     HStack(spacing: 0) {
                         // 1. 左侧可随横滑位移的曲目区：42pt 黑胶盘 + 歌名/徽标/副标题
@@ -88,7 +88,7 @@ public struct MiniPlayerBar: View {
                                             ? breezeText("未知曲目", "Unknown Track", isEnglish: isEnglish)
                                             : song.title
                                     )
-                                    .font(.system(size: 14, weight: .heavy))
+                                    .font(.system(size: 14, weight: .semibold))
                                     .foregroundStyle(titleInk)
                                     .lineLimit(1)
                                     .truncationMode(.tail)
@@ -134,7 +134,7 @@ public struct MiniPlayerBar: View {
                             } label: {
                                 ZStack {
                                     Circle()
-                                        .fill(isDark ? Color.white.opacity(0.10) : Color.white.opacity(0.72))
+                                        .fill(isDark ? Color.white.opacity(0.11) : Color.white.opacity(0.48))
                                         .frame(width: 36, height: 36)
 
                                     BreezeMiniQueueNoteIcon(
@@ -158,6 +158,8 @@ public struct MiniPlayerBar: View {
                 .frame(maxWidth: adaptiveLayout.miniPlayerMaxWidth ?? .infinity)
                 .frame(height: 58)
                 .contentShape(Capsule(style: .continuous))
+                .hoverEffect(.lift)
+                .dynamicTypeSize(...DynamicTypeSize.accessibility1)
                 .onTapGesture {
                     guard abs(swipeOffsetX) < 4 else { return }
                     BreezeHaptics.lightImpact(intensity: 0.65)

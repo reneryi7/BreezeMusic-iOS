@@ -8,6 +8,7 @@ import SwiftUI
 public struct RankSquareAndDetailView: View {
     @Environment(\.breezeThemePalette) private var palette
     @Environment(\.breezeAdaptiveLayout) private var adaptiveLayout
+    @Environment(\.breezeBottomContentInset) private var bottomContentInset
     @Environment(\.accessibilityReduceMotion) private var reducedMotion
     @Environment(\.dismiss) private var dismiss
 
@@ -147,7 +148,7 @@ public struct RankSquareAndDetailView: View {
                             .padding(.horizontal, 16)
                             .padding(.vertical, 10)
                             .background(Color.black.opacity(0.76), in: Capsule())
-                            .padding(.bottom, 98)
+                            .padding(.bottom, max(24, bottomContentInset + 4))
                     }
                     .allowsHitTesting(false)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
@@ -373,8 +374,9 @@ public struct RankSquareAndDetailView: View {
                 }
             }
             .padding(.top, 6)
-            .padding(.bottom, 112)
+            .padding(.bottom, bottomContentInset + 16)
         }
+        .breezeSoftBottomScrollEdge()
         .scrollDismissesKeyboard(.interactively)
         .refreshable {
             await viewModel.loadRankList(forceRefresh: true)
@@ -483,8 +485,9 @@ public struct RankSquareAndDetailView: View {
 
                         rankDetailSongsCollection(rank: rank, accent: accent, twoColumns: true)
                     }
-                    .padding(.bottom, 112)
+                    .padding(.bottom, bottomContentInset + 16)
                 }
+                .breezeSoftBottomScrollEdge()
                 .scrollDismissesKeyboard(.interactively)
                 .refreshable {
                     await loadRankDetail(rank: rank, volume: selectedVolume, forceRefresh: true)
@@ -532,8 +535,9 @@ public struct RankSquareAndDetailView: View {
                 .frame(maxWidth: adaptiveLayout.singleColumnMaxWidth ?? .infinity, alignment: .leading)
                 .frame(maxWidth: .infinity)
                 .padding(.top, 4)
-                .padding(.bottom, 112)
+                .padding(.bottom, bottomContentInset + 16)
             }
+            .breezeSoftBottomScrollEdge()
             .scrollDismissesKeyboard(.interactively)
             .refreshable {
                 await loadRankDetail(rank: rank, volume: selectedVolume, forceRefresh: true)
@@ -1245,6 +1249,7 @@ public struct RankSquareAndDetailView: View {
 public struct NewSongExpressView: View {
     @Environment(\.breezeThemePalette) private var palette
     @Environment(\.breezeAdaptiveLayout) private var adaptiveLayout
+    @Environment(\.breezeBottomContentInset) private var bottomContentInset
     @Environment(\.accessibilityReduceMotion) private var reducedMotion
     @Environment(\.dismiss) private var dismiss
 
@@ -1336,8 +1341,9 @@ public struct NewSongExpressView: View {
                             }
                             .frame(maxWidth: adaptiveLayout.singleColumnMaxWidth ?? .infinity, alignment: .leading)
                             .frame(maxWidth: .infinity)
-                            .padding(.bottom, 112)
+                            .padding(.bottom, bottomContentInset + 16)
                         }
+                        .breezeSoftBottomScrollEdge()
                         .simultaneousGesture(
                             DragGesture(minimumDistance: 36)
                                 .onEnded { value in

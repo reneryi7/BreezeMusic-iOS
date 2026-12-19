@@ -8,14 +8,14 @@ import UIKit
 
 /// Core visual identity color tokens shared across the main app and WidgetKit extensions.
 public enum BreezeThemeTokens: Sendable {
-    public static let deepBreezeBackground = Color(red: 0.031, green: 0.055, blue: 0.102)
-    public static let watercolorLightBackground = Color(red: 0.949, green: 0.965, blue: 0.988)
-    public static let brandAccent = Color(red: 0.106, green: 0.431, blue: 0.953)
-
     public static let deepBreezeBackgroundSRGB = SRGBColor(rgbHex: 0x0A0E17)
     public static let watercolorLightBackgroundSRGB = SRGBColor(rgbHex: 0xF2F6FC)
     public static let brandPrimaryDarkSRGB = SRGBColor(rgbHex: 0x2B8CFF)
     public static let brandPrimaryLightSRGB = SRGBColor(rgbHex: 0x1A73E8)
+
+    public static let deepBreezeBackground = deepBreezeBackgroundSRGB.swiftUIColor
+    public static let watercolorLightBackground = watercolorLightBackgroundSRGB.swiftUIColor
+    public static let brandAccent = brandPrimaryLightSRGB.swiftUIColor
 }
 
 /// Entrypoint namespace for BreezeDesignSystem.

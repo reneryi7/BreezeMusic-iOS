@@ -554,6 +554,7 @@ private struct LibraryAssetMenuAnchorPreferenceKey: PreferenceKey {
 public struct LibraryHomeView: View {
     @Environment(\.breezeThemePalette) private var palette
     @Environment(\.breezeAdaptiveLayout) private var adaptiveLayout
+    @Environment(\.breezeBottomContentInset) private var bottomContentInset
     @Environment(\.breezeIsEnglishUI) private var isEnglish
     @Environment(\.accessibilityReduceMotion) private var reducedMotion
 
@@ -715,10 +716,11 @@ public struct LibraryHomeView: View {
                 )
                 .padding(.trailing, horizontalContentPadding)
                 .padding(.top, 6)
-                .padding(.bottom, adaptiveLayout.isLargeScreenDevice ? 124 : 168)
+                .padding(.bottom, bottomContentInset + 12)
                 .frame(maxWidth: isDualPaneRightColumn ? .infinity : (adaptiveLayout.singleColumnMaxWidth ?? .infinity))
                 .frame(maxWidth: .infinity)
             }
+            .breezeSoftBottomScrollEdge()
             .refreshable {
                 await viewModel.refreshAll()
             }

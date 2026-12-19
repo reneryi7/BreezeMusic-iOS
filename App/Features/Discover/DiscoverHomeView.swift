@@ -36,6 +36,7 @@ public struct DiscoverHomeView: View {
     @Environment(\.breezeThemePalette) private var palette
     @Environment(\.breezeIsEnglishUI) private var isEnglish
     @Environment(\.breezeAdaptiveLayout) private var adaptiveLayout
+    @Environment(\.breezeBottomContentInset) private var bottomContentInset
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
 
@@ -200,10 +201,11 @@ public struct DiscoverHomeView: View {
                     )
                     .padding(.trailing, adaptiveLayout.horizontalContentPadding)
                     .padding(.top, 10)
-                    .padding(.bottom, adaptiveLayout.navigationMode == .dualPaneHome ? 124 : 168)
+                    .padding(.bottom, bottomContentInset + 12)
                     .frame(maxWidth: adaptiveLayout.navigationMode == .dualPaneHome ? .infinity : 920)
                     .frame(maxWidth: .infinity)
                 }
+                .breezeSoftBottomScrollEdge()
                 .refreshable {
                     await viewModel.refreshAll(forceNetwork: true)
                 }
@@ -220,7 +222,7 @@ public struct DiscoverHomeView: View {
                 }
             }
             .padding(.horizontal, 18)
-            .padding(.bottom, adaptiveLayout.navigationMode == .dualPaneHome ? 24 : 92)
+            .padding(.bottom, max(24, bottomContentInset - 4))
             .animation(BreezeMotion.resolved(BreezeMotion.floatingPopupEnter, reducedMotion: reduceMotion), value: viewModel.dislikeUndoToken?.id)
             .animation(BreezeMotion.resolved(BreezeMotion.floatingPopupEnter, reducedMotion: reduceMotion), value: viewModel.toastMessage)
         }

@@ -6,6 +6,7 @@ import SwiftUI
 public struct InspirationPlaylistView: View {
     @Environment(\.breezeThemePalette) private var palette
     @Environment(\.breezeAdaptiveLayout) private var adaptiveLayout
+    @Environment(\.breezeBottomContentInset) private var bottomContentInset
     @Environment(\.accessibilityReduceMotion) private var reducedMotion
     @Environment(\.dismiss) private var dismiss
 
@@ -149,8 +150,9 @@ public struct InspirationPlaylistView: View {
                                 featuredTabContent
                             }
                         }
-                        .padding(.bottom, 110)
+                        .padding(.bottom, bottomContentInset + 16)
                     }
+                    .breezeSoftBottomScrollEdge()
                     .simultaneousGesture(
                         DragGesture(minimumDistance: 36)
                             .onEnded { value in

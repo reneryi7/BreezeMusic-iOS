@@ -454,6 +454,7 @@ public final class PlaylistDetailViewModel {
 public struct PlaylistDetailView: View {
     @Environment(\.breezeThemePalette) private var palette
     @Environment(\.breezeAdaptiveLayout) private var adaptiveLayout
+    @Environment(\.breezeBottomContentInset) private var bottomContentInset
     @Environment(\.dismiss) private var dismiss
 
     @Bindable public var viewModel: PlaylistDetailViewModel
@@ -744,8 +745,9 @@ public struct PlaylistDetailView: View {
                             }
                             .padding(.horizontal, adaptiveLayout.horizontalContentPadding)
                             .padding(.top, 4)
-                            .padding(.bottom, viewModel.isSelectionMode ? (hasFloatingMiniPlayer ? 204 : 140) : (hasFloatingMiniPlayer ? 120 : 40))
+                            .padding(.bottom, viewModel.isSelectionMode ? (bottomContentInset + 84) : (bottomContentInset + 16))
                         }
+                        .breezeSoftBottomScrollEdge()
                         .scrollDismissesKeyboard(.interactively)
                         .breezeTrackScrollThreshold(
                             isScrolled: $isScrolledPastThreshold,
@@ -787,8 +789,9 @@ public struct PlaylistDetailView: View {
                             trackListHeaderStrip
                             trackRowsBody
                         }
-                        .padding(.bottom, viewModel.isSelectionMode ? (hasFloatingMiniPlayer ? 204 : 140) : (hasFloatingMiniPlayer ? 110 : 36))
+                        .padding(.bottom, viewModel.isSelectionMode ? (bottomContentInset + 84) : (bottomContentInset + 16))
                     }
+                    .breezeSoftBottomScrollEdge()
                     .scrollDismissesKeyboard(.interactively)
                     .breezeTrackScrollThreshold(
                         isScrolled: $isScrolledPastThreshold,

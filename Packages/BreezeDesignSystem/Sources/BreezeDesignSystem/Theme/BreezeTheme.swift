@@ -134,6 +134,92 @@ public enum BreezeCornerRadius: Sendable {
     public static let coverSquare: CGFloat = 28
 }
 
+// MARK: - BreezeShadowTier (Centralized Adaptive Soft Shadow Tokens)
+
+/// Unified three-tier + docked bar soft elevation shadow system calibrated for Dark Abyss & Light Watercolor.
+public enum BreezeShadowTier: String, Hashable, CaseIterable, Sendable {
+    /// Subtle grounding shadow for content cards & grouped sections (virtually flat in Dark Abyss).
+    case subtleCard
+    /// Elevated layered shadow for floating capsules (MiniPlayerBar, floating Tab Bar, scroll-to-top).
+    case floatingCapsule
+    /// Deeper ambient shadow for popovers, menus, and detached floating panels.
+    case elevatedOverlay
+    /// Soft upward separation shadow for bottom-docked surfaces.
+    case dockedBar
+}
+
+private struct BreezeShadowModifier: ViewModifier {
+    @Environment(\.breezeIsDarkTheme) private var isDark
+    let tier: BreezeShadowTier
+    let tint: SRGBColor?
+
+    func body(content: Content) -> some View {
+        switch tier {
+        case .subtleCard:
+            content
+                .shadow(
+                    color: isDark ? .clear : Color(rgbHex: 0x0F1D33, alpha: 0.055),
+                    radius: 12,
+                    x: 0,
+                    y: 4
+                )
+        case .floatingCapsule:
+            content
+                .shadow(
+                    color: isDark
+                        ? Color.black.opacity(0.34)
+                        : Color(rgbHex: 0x0F1D33, alpha: 0.11),
+                    radius: isDark ? 18 : 15,
+                    x: 0,
+                    y: isDark ? 8 : 6
+                )
+                .shadow(
+                    color: isDark
+                        ? (tint?.withAlpha(0.11).swiftUIColor ?? Color.black.opacity(0.18))
+                        : Color(rgbHex: 0x0F1D33, alpha: 0.045),
+                    radius: 4,
+                    x: 0,
+                    y: 2
+                )
+        case .elevatedOverlay:
+            content
+                .shadow(
+                    color: isDark
+                        ? Color.black.opacity(0.44)
+                        : Color(rgbHex: 0x0F1D33, alpha: 0.14),
+                    radius: isDark ? 24 : 20,
+                    x: 0,
+                    y: isDark ? 12 : 8
+                )
+                .shadow(
+                    color: isDark
+                        ? Color.black.opacity(0.24)
+                        : Color(rgbHex: 0x0F1D33, alpha: 0.05),
+                    radius: 5,
+                    x: 0,
+                    y: 2
+                )
+        case .dockedBar:
+            content
+                .shadow(
+                    color: isDark
+                        ? Color.black.opacity(0.26)
+                        : Color(rgbHex: 0x0F1D33, alpha: 0.06),
+                    radius: 10,
+                    x: 0,
+                    y: -2
+                )
+        }
+    }
+}
+
+public extension View {
+    /// Applies a centralized adaptive BreezeMusic soft shadow tier.
+    func breezeShadow(_ tier: BreezeShadowTier, tint: SRGBColor? = nil) -> some View {
+        modifier(BreezeShadowModifier(tier: tier, tint: tint))
+    }
+}
+
 // MARK: - BreezeColorPalette
 
 /// Complete semantic dark ("幽邃微蓝") and light ("水彩浸润") color palette.
@@ -402,7 +488,7 @@ public enum BreezeTypography: Sendable {
         design: Font.Design = .default,
         monospacedDigits: Bool = true
     ) -> Font {
-        let base = Font.system(style.relativeTextStyle, design: design, weight: style.weight)
+        let base = Font.system(size: style.basePointSize, weight: style.weight, design: design)
         return monospacedDigits ? base.monospacedDigit() : base
     }
 

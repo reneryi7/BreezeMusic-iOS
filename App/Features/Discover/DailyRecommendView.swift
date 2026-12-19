@@ -7,6 +7,7 @@ import SwiftUI
 public struct DailyRecommendView: View {
     @Environment(\.breezeThemePalette) private var palette
     @Environment(\.breezeAdaptiveLayout) private var adaptiveLayout
+    @Environment(\.breezeBottomContentInset) private var bottomContentInset
     @Environment(\.accessibilityReduceMotion) private var reducedMotion
     @Environment(\.dismiss) private var dismiss
 
@@ -104,7 +105,7 @@ public struct DailyRecommendView: View {
                             .padding(.horizontal, 16)
                             .padding(.vertical, 10)
                             .background(Color.black.opacity(0.76), in: Capsule())
-                            .padding(.bottom, 98)
+                            .padding(.bottom, max(24, bottomContentInset + 4))
                     }
                     .allowsHitTesting(false)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
@@ -366,8 +367,9 @@ public struct DailyRecommendView: View {
                                 }
                             }
                         }
-                        .padding(.bottom, 112)
+                        .padding(.bottom, bottomContentInset + 16)
                     }
+                    .breezeSoftBottomScrollEdge()
                     .refreshable {
                         await performRefresh()
                     }
@@ -442,8 +444,9 @@ public struct DailyRecommendView: View {
                     .frame(maxWidth: adaptiveLayout.singleColumnMaxWidth ?? .infinity, alignment: .leading)
                     .frame(maxWidth: .infinity)
                     .padding(.top, 6)
-                    .padding(.bottom, 112)
+                    .padding(.bottom, bottomContentInset + 16)
                 }
+                .breezeSoftBottomScrollEdge()
                 .coordinateSpace(name: Self.scrollCoordinateSpaceName)
                 .refreshable {
                     await performRefresh()

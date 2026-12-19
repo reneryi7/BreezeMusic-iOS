@@ -3,31 +3,63 @@ import BreezeCore
 
 // MARK: - BreezeFrostedSurfaceVariant
 
-/// Visual hierarchy tier for native iOS frosted glass surfaces (zero offscreen backdrop capture overhead).
+/// Visual hierarchy tier for native iOS Liquid Glass & frosted material surfaces.
 public enum BreezeFrostedSurfaceVariant: String, Hashable, CaseIterable, Sendable {
-    /// Elevated floating capsule / card (MiniPlayerBar, iPad floating tab capsule, batch-selection bar).
-    /// Uses `.ultraThinMaterial` + subtle low-chroma cover wash + top specular hairline + soft multi-layer shadow.
+    /// Elevated floating capsule / pill / bar (MiniPlayerBar, iPhone floating Liquid Glass tab bar,
+    /// iPad vertical floating nav capsule, batch-selection dock, scroll-to-top button).
+    /// - iOS 26+: Native `.glassEffect(.regular.tint(...).interactive(...), in: shape)` Liquid Glass.
+    /// - iOS 17–25: Airy hardware `.ultraThinMaterial` / `.thinMaterial` + low-chroma cover wash +
+    ///   physical 1px top specular hairline + centralized soft shadow.
     case floatingCapsule
 
-    /// Edge-docked bottom navigation bar.
-    /// Uses `.regularMaterial` with slightly firmer veil opacity to separate cleanly beneath floating capsules.
+    /// Full-width edge-docked bottom bar fallback.
     case dockedBottomBar
+}
+
+// MARK: - BreezeGlassEffectContainer
+
+/// Wrapper around SwiftUI's iOS 26 `GlassEffectContainer` so sibling floating Liquid Glass shapes
+/// share a unified optical refraction & blending layer on iOS 26+ while compiling cleanly on iOS 17–25.
+public struct BreezeGlassEffectContainer<Content: View>: View {
+    private let spacing: CGFloat?
+    private let content: () -> Content
+
+    public init(
+        spacing: CGFloat? = nil,
+        @ViewBuilder content: @escaping () -> Content
+    ) {
+        self.spacing = spacing
+        self.content = content
+    }
+
+    public var body: some View {
+        if #available(iOS 26.0, *) {
+            GlassEffectContainer(spacing: spacing) {
+                content()
+            }
+        } else {
+            content()
+        }
+    }
 }
 
 // MARK: - BreezeFrostedSurface
 
-/// Native SwiftUI frosted glass container backed by Apple's hardware-composited `Material` stack.
-/// Combines `.ultraThinMaterial` / `.regularMaterial`, optional low-saturation cover hue infusion,
-/// directional top specular bevel highlight, and adaptive dark/light soft layered shadows.
+/// Dual-track iOS 17–26 glass surface container:
+/// - On **iOS 26+** (`.floatingCapsule`): renders Apple's authentic hardware-composited **Liquid Glass**
+///   (`.glassEffect(_:in:)`) with subtle Dark Abyss / Light Watercolor brand or album-cover tinting so
+///   text contrast remains razor-sharp while underlying artwork refracts fluidly.
+/// - On **iOS 17–25** (or docked bars): renders airy native SwiftUI `Material` with calibrated translucent
+///   veil opacity (`0.46–0.58`), physical `1 / displayScale` optical hairline, and `BreezeShadowTier`.
 public struct BreezeFrostedSurface<Content: View, SurfaceShape: InsettableShape>: View {
     @Environment(\.breezeIsDarkTheme) private var isDark
     @Environment(\.breezeThemePalette) private var palette
+    @Environment(\.displayScale) private var displayScale
 
     private let variant: BreezeFrostedSurfaceVariant
     private let shape: SurfaceShape
     private let coverTintSRGB: SRGBColor?
-    private let cornerRadiusForShader: CGFloat
-    private let enableMetalEdgeSheen: Bool
+    private let isInteractive: Bool
     private let extendBackgroundIntoBottomSafeArea: Bool
     private let content: () -> Content
 
@@ -37,13 +69,15 @@ public struct BreezeFrostedSurface<Content: View, SurfaceShape: InsettableShape>
         coverTint: SRGBColor? = nil,
         cornerRadiusForShader: CGFloat = BreezeCornerRadius.large,
         enableMetalEdgeSheen: Bool = false,
+        isInteractive: Bool = false,
         @ViewBuilder content: @escaping () -> Content
     ) {
+        _ = cornerRadiusForShader
+        _ = enableMetalEdgeSheen
         self.variant = variant
         self.shape = shape
         self.coverTintSRGB = coverTint
-        self.cornerRadiusForShader = cornerRadiusForShader
-        self.enableMetalEdgeSheen = enableMetalEdgeSheen
+        self.isInteractive = isInteractive
         self.extendBackgroundIntoBottomSafeArea = false
         self.content = content
     }
@@ -52,22 +86,53 @@ public struct BreezeFrostedSurface<Content: View, SurfaceShape: InsettableShape>
         variant: BreezeFrostedSurfaceVariant,
         shape: SurfaceShape,
         coverTint: SRGBColor?,
-        cornerRadiusForShader: CGFloat,
-        enableMetalEdgeSheen: Bool,
+        isInteractive: Bool,
         extendBackgroundIntoBottomSafeArea: Bool,
         @ViewBuilder content: @escaping () -> Content
     ) {
         self.variant = variant
         self.shape = shape
         self.coverTintSRGB = coverTint
-        self.cornerRadiusForShader = cornerRadiusForShader
-        self.enableMetalEdgeSheen = enableMetalEdgeSheen
+        self.isInteractive = isInteractive
         self.extendBackgroundIntoBottomSafeArea = extendBackgroundIntoBottomSafeArea
         self.content = content
     }
 
     public var body: some View {
         let activeTint = coverTintSRGB ?? palette.brandPrimarySRGB
+
+        if #available(iOS 26.0, *), variant == .floatingCapsule, !extendBackgroundIntoBottomSafeArea {
+            content()
+                .clipShape(shape)
+                .glassEffect(
+                    Glass.regular
+                        .tint(resolvedLiquidGlassTint(activeTint: activeTint))
+                        .interactive(isInteractive),
+                    in: shape
+                )
+        } else {
+            legacyMaterialSurface(activeTint: activeTint)
+        }
+    }
+
+    /// Subtle dark-abyss / light-watercolor optical tint for iOS 26 Liquid Glass legibility.
+    private func resolvedLiquidGlassTint(activeTint: SRGBColor) -> Color {
+        let hasCoverTint = coverTintSRGB != nil
+        if isDark {
+            let deepAnchor = SRGBColor(rgbHex: 0x0C1526)
+            let blended = activeTint.lerpSRGB(to: deepAnchor, t: hasCoverTint ? 0.68 : 0.78)
+            return blended.withAlpha(hasCoverTint ? 0.34 : 0.28).swiftUIColor
+        } else {
+            let airyAnchor = SRGBColor(rgbHex: 0xF8FBFF)
+            let blended = activeTint.lerpSRGB(to: airyAnchor, t: hasCoverTint ? 0.80 : 0.88)
+            return blended.withAlpha(hasCoverTint ? 0.30 : 0.24).swiftUIColor
+        }
+    }
+
+    // MARK: - iOS 17–25 Airy Hardware Material Fallback
+
+    @ViewBuilder
+    private func legacyMaterialSurface(activeTint: SRGBColor) -> some View {
         let tintOpacity = resolvedTintOpacity()
         let baseVeilOpacity = resolvedBaseVeilOpacity()
 
@@ -101,12 +166,9 @@ public struct BreezeFrostedSurface<Content: View, SurfaceShape: InsettableShape>
                     }
             }
         }
-        .modifier(
-            FrostedShadowModifier(
-                variant: variant,
-                isDark: isDark,
-                coverTint: activeTint
-            )
+        .breezeShadow(
+            variant == .floatingCapsule ? .floatingCapsule : .dockedBar,
+            tint: activeTint
         )
     }
 
@@ -116,32 +178,20 @@ public struct BreezeFrostedSurface<Content: View, SurfaceShape: InsettableShape>
         baseVeilOpacity: Double
     ) -> some View {
         ZStack {
-            // Keep Apple's live hardware Material completely outside any Metal `.colorEffect`
-            // so Light Mode never flattens into an opaque dark-grey offscreen buffer.
             materialBackdrop
 
-            // Subtle theme-adaptive translucent backing to anchor legibility over bright/busy artwork
             shape
                 .fill(baseVeilColor.opacity(baseVeilOpacity))
 
-            // Low-saturation cover hue wash
             shape
                 .fill(
                     LinearGradient(
                         colors: [
                             activeTint.withAlpha(tintOpacity).swiftUIColor,
-                            activeTint.withAlpha(tintOpacity * 0.45).swiftUIColor
+                            activeTint.withAlpha(tintOpacity * 0.40).swiftUIColor
                         ],
                         startPoint: .topLeading,
                         endPoint: .bottomTrailing
-                    )
-                )
-                .modifier(
-                    OptionalMetalGlassTintModifier(
-                        enabled: enableMetalEdgeSheen && isDark,
-                        cornerRadius: cornerRadiusForShader,
-                        isDark: isDark,
-                        tintColor: activeTint
                     )
                 )
         }
@@ -162,15 +212,15 @@ public struct BreezeFrostedSurface<Content: View, SurfaceShape: InsettableShape>
     }
 
     private var baseVeilColor: Color {
-        isDark ? Color(rgbHex: 0x0F1729) : Color.white
+        isDark ? Color(rgbHex: 0x0E1627) : Color.white
     }
 
     private func resolvedBaseVeilOpacity() -> Double {
         switch (variant, isDark) {
-        case (.floatingCapsule, true): return 0.72
-        case (.floatingCapsule, false): return 0.82
-        case (.dockedBottomBar, true): return 0.74
-        case (.dockedBottomBar, false): return 0.88
+        case (.floatingCapsule, true): return 0.46
+        case (.floatingCapsule, false): return 0.50
+        case (.dockedBottomBar, true): return 0.52
+        case (.dockedBottomBar, false): return 0.58
         }
     }
 
@@ -178,14 +228,19 @@ public struct BreezeFrostedSurface<Content: View, SurfaceShape: InsettableShape>
         let hasCoverTint = coverTintSRGB != nil
         switch (variant, isDark) {
         case (.floatingCapsule, true): return hasCoverTint ? 0.14 : 0.06
-        case (.floatingCapsule, false): return hasCoverTint ? 0.06 : 0.03
+        case (.floatingCapsule, false): return hasCoverTint ? 0.07 : 0.03
         case (.dockedBottomBar, true): return hasCoverTint ? 0.10 : 0.04
-        case (.dockedBottomBar, false): return hasCoverTint ? 0.04 : 0.02
+        case (.dockedBottomBar, false): return hasCoverTint ? 0.05 : 0.02
         }
+    }
+
+    private var physicalHairlineWidth: CGFloat {
+        max(1.0 / max(displayScale, 1.0), 0.33)
     }
 
     @ViewBuilder
     private func borderHighlightOverlay(tint: SRGBColor) -> some View {
+        let pixel = physicalHairlineWidth
         switch variant {
         case .floatingCapsule:
             shape
@@ -193,36 +248,33 @@ public struct BreezeFrostedSurface<Content: View, SurfaceShape: InsettableShape>
                     LinearGradient(
                         stops: [
                             .init(
-                                color: isDark ? Color.white.opacity(0.16) : Color.white.opacity(0.88),
+                                color: isDark ? Color.white.opacity(0.22) : Color.white.opacity(0.92),
                                 location: 0.0
                             ),
                             .init(
-                                color: tint.withAlpha(isDark ? 0.10 : 0.12).swiftUIColor,
+                                color: tint.withAlpha(isDark ? 0.12 : 0.10).swiftUIColor,
                                 location: 0.45
                             ),
                             .init(
-                                color: isDark ? Color.white.opacity(0.04) : Color(rgbHex: 0x0F1D33, alpha: 0.07),
+                                color: isDark ? Color.white.opacity(0.05) : Color(rgbHex: 0x0F1D33, alpha: 0.08),
                                 location: 1.0
                             )
                         ],
                         startPoint: .top,
                         endPoint: .bottom
                     ),
-                    lineWidth: 0.65
+                    lineWidth: pixel
                 )
                 .allowsHitTesting(false)
 
         case .dockedBottomBar:
-            // Android BottomNavBar.kt L136–173 dual-line optical top bevel:
-            // Light mode: 0.5pt cool slate anchor hairline + 0.85pt bright white refractive highlight
-            // Dark mode: 0.85pt crisp white 12% top edge hairline
             VStack(spacing: 0) {
                 if !isDark {
                     Color(rgbHex: 0x0F1D33, alpha: 0.07)
-                        .frame(height: 0.5)
+                        .frame(height: pixel)
                 }
-                Color.white.opacity(isDark ? 0.12 : 0.90)
-                    .frame(height: 0.85)
+                Color.white.opacity(isDark ? 0.14 : 0.88)
+                    .frame(height: pixel)
                 Spacer(minLength: 0)
             }
             .clipShape(shape)
@@ -231,69 +283,55 @@ public struct BreezeFrostedSurface<Content: View, SurfaceShape: InsettableShape>
     }
 }
 
-private struct OptionalMetalGlassTintModifier: ViewModifier {
-    let enabled: Bool
-    let cornerRadius: CGFloat
-    let isDark: Bool
-    let tintColor: SRGBColor
+// MARK: - Bottom Scroll-Edge Soft Fade & Dynamic Bottom Content Inset Environment
 
-    func body(content: Content) -> some View {
-        if enabled {
-            content.breezeGlassTint(
-                cornerRadius: cornerRadius,
-                isDark: isDark,
-                tintColor: tintColor,
-                tintStrength: 0.10,
-                edgeSpecular: 0.42,
-                dispersionStrength: 0.18
-            )
-        } else {
-            content
-        }
+private struct BreezeBottomContentInsetKey: EnvironmentKey {
+    static let defaultValue: CGFloat = 120
+}
+
+public extension EnvironmentValues {
+    /// Dynamic bottom scroll content clearance computed by `BreezeRootShellView` from the
+    /// active visibility of `MiniPlayerBar` and the floating capsule tab bar.
+    var breezeBottomContentInset: CGFloat {
+        get { self[BreezeBottomContentInsetKey.self] }
+        set { self[BreezeBottomContentInsetKey.self] = newValue }
     }
 }
 
-private struct FrostedShadowModifier: ViewModifier {
-    let variant: BreezeFrostedSurfaceVariant
-    let isDark: Bool
-    let coverTint: SRGBColor
+/// Theme-adaptive soft gradient scrim mounted behind bottom floating chrome (`MiniPlayerBar` &
+/// floating Liquid Glass tab bar) so scrolling rows dissolve smoothly instead of peeking sharply
+/// beneath capsule edges or into the Home Indicator zone.
+public struct BreezeBottomScrollEdgeFade: View {
+    @Environment(\.breezeThemePalette) private var palette
+    @Environment(\.breezeIsDarkTheme) private var isDark
 
-    func body(content: Content) -> some View {
-        switch variant {
-        case .floatingCapsule:
-            content
-                .shadow(
-                    color: isDark
-                        ? Color.black.opacity(0.36)
-                        : Color(rgbHex: 0x0F1D33, alpha: 0.10),
-                    radius: isDark ? 18 : 14,
-                    x: 0,
-                    y: isDark ? 8 : 6
-                )
-                .shadow(
-                    color: isDark
-                        ? coverTint.withAlpha(0.12).swiftUIColor
-                        : Color(rgbHex: 0x0F1D33, alpha: 0.04),
-                    radius: 4,
-                    x: 0,
-                    y: 2
-                )
+    private let height: CGFloat
 
-        case .dockedBottomBar:
-            content
-                .shadow(
-                    color: isDark
-                        ? Color.black.opacity(0.28)
-                        : Color(rgbHex: 0x0F1D33, alpha: 0.06),
-                    radius: 10,
-                    x: 0,
-                    y: -2
-                )
-        }
+    public init(height: CGFloat) {
+        self.height = height
+    }
+
+    public var body: some View {
+        let base = palette.background
+        LinearGradient(
+            stops: [
+                .init(color: base.opacity(0.0), location: 0.0),
+                .init(color: base.opacity(isDark ? 0.46 : 0.48), location: 0.36),
+                .init(color: base.opacity(isDark ? 0.82 : 0.86), location: 0.74),
+                .init(color: base.opacity(isDark ? 0.96 : 0.97), location: 1.0)
+            ],
+            startPoint: .top,
+            endPoint: .bottom
+        )
+        .frame(maxWidth: .infinity)
+        .frame(height: height)
+        .ignoresSafeArea(edges: .bottom)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
     }
 }
 
-// MARK: - Convenience Initializers & View Extension
+// MARK: - Convenience Initializers & View Extensions
 
 public extension BreezeFrostedSurface where SurfaceShape == RoundedRectangle {
     init(
@@ -301,6 +339,7 @@ public extension BreezeFrostedSurface where SurfaceShape == RoundedRectangle {
         cornerRadius: CGFloat = BreezeCornerRadius.large,
         coverTint: SRGBColor? = nil,
         enableMetalEdgeSheen: Bool = false,
+        isInteractive: Bool = false,
         @ViewBuilder content: @escaping () -> Content
     ) {
         self.init(
@@ -309,6 +348,7 @@ public extension BreezeFrostedSurface where SurfaceShape == RoundedRectangle {
             coverTint: coverTint,
             cornerRadiusForShader: cornerRadius,
             enableMetalEdgeSheen: enableMetalEdgeSheen,
+            isInteractive: isInteractive,
             content: content
         )
     }
@@ -319,6 +359,7 @@ public extension BreezeFrostedSurface where SurfaceShape == Capsule {
         capsuleVariant variant: BreezeFrostedSurfaceVariant = .floatingCapsule,
         coverTint: SRGBColor? = nil,
         enableMetalEdgeSheen: Bool = false,
+        isInteractive: Bool = false,
         @ViewBuilder content: @escaping () -> Content
     ) {
         self.init(
@@ -327,25 +368,43 @@ public extension BreezeFrostedSurface where SurfaceShape == Capsule {
             coverTint: coverTint,
             cornerRadiusForShader: 999,
             enableMetalEdgeSheen: enableMetalEdgeSheen,
+            isInteractive: isInteractive,
+            content: content
+        )
+    }
+}
+
+public extension BreezeFrostedSurface where SurfaceShape == Circle {
+    init(
+        circleVariant variant: BreezeFrostedSurfaceVariant = .floatingCapsule,
+        coverTint: SRGBColor? = nil,
+        isInteractive: Bool = true,
+        @ViewBuilder content: @escaping () -> Content
+    ) {
+        self.init(
+            variant: variant,
+            shape: Circle(),
+            coverTint: coverTint,
+            isInteractive: isInteractive,
+            extendBackgroundIntoBottomSafeArea: false,
             content: content
         )
     }
 }
 
 public extension BreezeFrostedSurface where SurfaceShape == Rectangle {
-    /// Full-width bottom-docked frosted glass surface aligned with Android `BottomNavBar`
-    /// (`RectangleShape` + dual-line optical top bevel + seamless bottom safe-area fill).
+    /// Full-width bottom-docked frosted glass surface with seamless bottom safe-area fill.
     init(
         dockedBottomBarWithCoverTint coverTint: SRGBColor? = nil,
         enableMetalEdgeSheen: Bool = false,
         @ViewBuilder content: @escaping () -> Content
     ) {
+        _ = enableMetalEdgeSheen
         self.init(
             variant: .dockedBottomBar,
             shape: Rectangle(),
             coverTint: coverTint,
-            cornerRadiusForShader: 0,
-            enableMetalEdgeSheen: enableMetalEdgeSheen,
+            isInteractive: false,
             extendBackgroundIntoBottomSafeArea: true,
             content: content
         )
@@ -357,12 +416,12 @@ public extension BreezeFrostedSurface where SurfaceShape == Rectangle {
         enableMetalEdgeSheen: Bool = false,
         @ViewBuilder content: @escaping () -> Content
     ) {
+        _ = enableMetalEdgeSheen
         self.init(
             variant: variant,
             shape: Rectangle(),
             coverTint: coverTint,
-            cornerRadiusForShader: 0,
-            enableMetalEdgeSheen: enableMetalEdgeSheen,
+            isInteractive: false,
             extendBackgroundIntoBottomSafeArea: variant == .dockedBottomBar,
             content: content
         )
@@ -375,13 +434,15 @@ public extension View {
         variant: BreezeFrostedSurfaceVariant = .floatingCapsule,
         cornerRadius: CGFloat = BreezeCornerRadius.large,
         coverTint: SRGBColor? = nil,
-        enableMetalEdgeSheen: Bool = false
+        enableMetalEdgeSheen: Bool = false,
+        isInteractive: Bool = false
     ) -> some View {
         BreezeFrostedSurface(
             variant: variant,
             cornerRadius: cornerRadius,
             coverTint: coverTint,
-            enableMetalEdgeSheen: enableMetalEdgeSheen
+            enableMetalEdgeSheen: enableMetalEdgeSheen,
+            isInteractive: isInteractive
         ) {
             self
         }
@@ -391,13 +452,35 @@ public extension View {
     func breezeFrostedCapsule(
         variant: BreezeFrostedSurfaceVariant = .floatingCapsule,
         coverTint: SRGBColor? = nil,
-        enableMetalEdgeSheen: Bool = false
+        enableMetalEdgeSheen: Bool = false,
+        isInteractive: Bool = false
     ) -> some View {
         BreezeFrostedSurface(
             capsuleVariant: variant,
             coverTint: coverTint,
-            enableMetalEdgeSheen: enableMetalEdgeSheen
+            enableMetalEdgeSheen: enableMetalEdgeSheen,
+            isInteractive: isInteractive
         ) {
+            self
+        }
+    }
+
+    /// Enables iOS 26's native soft scroll-edge blur effect along the bottom edge (safe no-op on iOS 17–25).
+    @ViewBuilder
+    func breezeSoftBottomScrollEdge() -> some View {
+        if #available(iOS 26.0, *) {
+            self.scrollEdgeEffectStyle(.soft, for: .bottom)
+        } else {
+            self
+        }
+    }
+
+    /// Enables iOS 26's native soft scroll-edge blur effect along the top edge (safe no-op on iOS 17–25).
+    @ViewBuilder
+    func breezeSoftTopScrollEdge() -> some View {
+        if #available(iOS 26.0, *) {
+            self.scrollEdgeEffectStyle(.soft, for: .top)
+        } else {
             self
         }
     }
