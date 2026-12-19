@@ -743,16 +743,57 @@ public final class PlayerAudioRouteMonitor {
         }
         #endif
     }
+
+    /// 返回按界面语言本地化后的音频输出路由显示名称。
+    public func displayLabel(isEnglish: Bool) -> String {
+        guard isEnglish else { return routeLabel }
+        switch routeLabel {
+        case "立体声扬声器":
+            return "Stereo Speaker"
+        case "Hi-Fi 有线耳机":
+            return "Wired Headphones"
+        case "蓝牙音频":
+            return "Bluetooth Audio"
+        case "USB DAC · 高解析":
+            return "USB DAC · Hi-Res"
+        case "车载音频直连":
+            return "Car Audio"
+        default:
+            if routeLabel.hasPrefix("蓝牙 · ") {
+                return "BT · " + routeLabel.dropFirst(5)
+            }
+            if routeLabel.hasPrefix("车载 · ") {
+                return "Car · " + routeLabel.dropFirst(5)
+            }
+            return routeLabel
+        }
+    }
 }
 
-/// 原生 iOS AirPlay 2 / 蓝牙路由一键投射按钮（`AVRoutePickerView` 封装）。
+/// 原生 iOS AirPlay 2 / 蓝牙路由一键投射按钮（`AVRoutePickerView` 封装 + `AVRoutePickerViewDelegate` 触觉反馈）。
 public struct BreezeAirPlayRoutePickerView: UIViewRepresentable {
     public var tintColor: Color
     public var activeTintColor: Color
+    public var onWillBeginPresentingRoutes: (@MainActor () -> Void)?
+    public var onDidEndPresentingRoutes: (@MainActor () -> Void)?
 
-    public init(tintColor: Color = .white, activeTintColor: Color = Color(rgbHex: 0x2B8CFF)) {
+    public init(
+        tintColor: Color = .white,
+        activeTintColor: Color = Color(rgbHex: 0x2B8CFF),
+        onWillBeginPresentingRoutes: (@MainActor () -> Void)? = nil,
+        onDidEndPresentingRoutes: (@MainActor () -> Void)? = nil
+    ) {
         self.tintColor = tintColor
         self.activeTintColor = activeTintColor
+        self.onWillBeginPresentingRoutes = onWillBeginPresentingRoutes
+        self.onDidEndPresentingRoutes = onDidEndPresentingRoutes
+    }
+
+    public func makeCoordinator() -> Coordinator {
+        Coordinator(
+            onWillBeginPresentingRoutes: onWillBeginPresentingRoutes,
+            onDidEndPresentingRoutes: onDidEndPresentingRoutes
+        )
     }
 
     public func makeUIView(context: Context) -> AVRoutePickerView {
@@ -760,12 +801,40 @@ public struct BreezeAirPlayRoutePickerView: UIViewRepresentable {
         picker.prioritizesVideoDevices = false
         picker.tintColor = UIColor(tintColor)
         picker.activeTintColor = UIColor(activeTintColor)
+        picker.delegate = context.coordinator
         return picker
     }
 
     public func updateUIView(_ uiView: AVRoutePickerView, context: Context) {
         uiView.tintColor = UIColor(tintColor)
         uiView.activeTintColor = UIColor(activeTintColor)
+        uiView.delegate = context.coordinator
+        context.coordinator.onWillBeginPresentingRoutes = onWillBeginPresentingRoutes
+        context.coordinator.onDidEndPresentingRoutes = onDidEndPresentingRoutes
+    }
+
+    @MainActor
+    public final class Coordinator: NSObject, AVRoutePickerViewDelegate {
+        var onWillBeginPresentingRoutes: (@MainActor () -> Void)?
+        var onDidEndPresentingRoutes: (@MainActor () -> Void)?
+
+        init(
+            onWillBeginPresentingRoutes: (@MainActor () -> Void)?,
+            onDidEndPresentingRoutes: (@MainActor () -> Void)?
+        ) {
+            self.onWillBeginPresentingRoutes = onWillBeginPresentingRoutes
+            self.onDidEndPresentingRoutes = onDidEndPresentingRoutes
+            super.init()
+        }
+
+        public func routePickerViewWillBeginPresentingRoutes(_ routePickerView: AVRoutePickerView) {
+            BreezeHaptics.selection()
+            onWillBeginPresentingRoutes?()
+        }
+
+        public func routePickerViewDidEndPresentingRoutes(_ routePickerView: AVRoutePickerView) {
+            onDidEndPresentingRoutes?()
+        }
     }
 }
 

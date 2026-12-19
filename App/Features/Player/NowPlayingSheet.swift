@@ -170,15 +170,22 @@ private struct NowPlayingStageInner: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
 
+    @Namespace private var playerStageNamespace
+
     @State private var favoriteBurstScale: CGFloat = 1.0
+    @State private var isDismissAnimatingOut: Bool = false
+    @State private var stageViewportHeight: CGFloat = 844
 
     var body: some View {
         let state = bindings.state
         let isImmersiveMode = state.coverStyle == .immersive
         let immersiveInk = ImmersiveInkPalette.resolve(from: meshColors)
 
-        let dragProgress = min(max(Double(dismissDragOffsetY) / 360.0, 0), 1)
-        let dragScale: CGFloat = isDismissDragging ? CGFloat(1.0 - dragProgress * 0.045) : 1.0
+        let positiveDragY = max(0, dismissDragOffsetY)
+        let dragProgress = min(max(Double(positiveDragY) / 360.0, 0), 1)
+        let dragScale: CGFloat = (isDismissDragging && positiveDragY > 0)
+            ? CGFloat(1.0 - dragProgress * 0.045)
+            : 1.0
 
         GeometryReader { geo in
             let isNaturallyWide = geo.size.width > geo.size.height && geo.size.width >= 560
@@ -186,6 +193,9 @@ private struct NowPlayingStageInner: View {
             let needsForcedRotation = !isNaturallyWide && forceLandscapePreview
             let showLyricOverlay = !isWideDualPane && showLyricView
             let useImmersiveForeground = isImmersiveMode && !isWideDualPane && !showLyricOverlay
+            let dragCornerRadius: CGFloat = (!needsForcedRotation && (isDismissDragging || isDismissAnimatingOut) && positiveDragY > 1)
+                ? CGFloat(min(38.0, positiveDragY * 0.34))
+                : 0
 
             let topPrimaryInk = useImmersiveForeground ? immersiveInk.topPrimary : Color.white
             let topSecondaryInk = useImmersiveForeground ? immersiveInk.topSecondary : Color.white.opacity(0.68)
@@ -272,9 +282,18 @@ private struct NowPlayingStageInner: View {
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .breezeConditionalRoundedMask(cornerRadius: dragCornerRadius)
             .scaleEffect(dragScale)
-            .offset(y: needsForcedRotation ? 0 : max(0, dismissDragOffsetY))
+            .offset(y: needsForcedRotation ? 0 : dismissDragOffsetY)
             .preferredColorScheme(useImmersiveForeground && immersiveInk.isLightTop ? .light : .dark)
+            .onAppear {
+                stageViewportHeight = max(geo.size.height, 640)
+            }
+            .onChange(of: geo.size.height) { _, newHeight in
+                if newHeight > 200 {
+                    stageViewportHeight = newHeight
+                }
+            }
             .onChange(of: isNaturallyWide) { _, wide in
                 if wide && forceLandscapePreview {
                     forceLandscapePreview = false
@@ -284,8 +303,9 @@ private struct NowPlayingStageInner: View {
         .sheet(item: $activeSubSheet, onDismiss: flushPendingChainedAction) { sheet in
             subSheetDestination(for: sheet)
                 .presentationDetents(detentsForSubSheet(sheet))
-                .presentationDragIndicator(.hidden)
+                .presentationDragIndicator(.visible)
                 .presentationCornerRadius(28)
+                .breezePlayerSubSheetSizing(for: sheet)
         }
         .fullScreenCover(isPresented: $showHdArtworkCover) {
             if let song {
@@ -349,6 +369,7 @@ private struct NowPlayingStageInner: View {
                         roles: roles,
                         meshColors: meshColors,
                         isLandscapeCompactPane: false,
+                        routeMonitor: routeMonitor,
                         onTapReturnToCover: {
                             withAnimation(BreezeMotion.resolved(BreezeMotion.spatialSheetEnter, reducedMotion: reduceMotion)) {
                                 showLyricView = false
@@ -381,48 +402,123 @@ private struct NowPlayingStageInner: View {
         let isGoldQuality = rawQuality.localizedCaseInsensitiveContains("hi-res")
             || rawQuality.contains("母带")
             || state.preferredQuality >= .hiRes
-
-        let isHeadphones = routeMonitor.routeSymbolName == "headphones"
-            || routeMonitor.routeLabel.localizedCaseInsensitiveContains("蓝牙")
-            || routeMonitor.routeLabel.localizedCaseInsensitiveContains("耳机")
-            || routeMonitor.routeLabel.localizedCaseInsensitiveContains("AirPods")
-            || routeMonitor.routeLabel.localizedCaseInsensitiveContains("Headphone")
-        let routeDisplayLabel: String = {
-            if isEnglish && routeMonitor.routeLabel == "立体声扬声器" {
-                return "Stereo Speaker"
-            }
-            return routeMonitor.routeLabel
-        }()
+        let routeDisplayLabel = routeMonitor.displayLabel(isEnglish: isEnglish)
+        let resolvedTitle = (song?.title.isEmpty == false ? song?.title : nil)
+            ?? breezeText("微风音乐", "BreezeMusic", isEnglish: isEnglish)
+        let resolvedArtist = (song?.artist.isEmpty == false ? song?.artist : nil)
+            ?? breezeText("未知歌手", "Unknown Artist", isEnglish: isEnglish)
 
         return VStack(spacing: 2) {
-            // Row 1: Left chevron.down | Centered Marquee Title | Right Share (pure borderless 44x44)
-            ZStack {
-                HStack {
+            // 居中 Apple Music 风格半透明顶部 Grabber（提示下拉收起手势）
+            Capsule(style: .continuous)
+                .fill(primaryInk.opacity(0.28))
+                .frame(width: 36, height: 5)
+                .padding(.top, 4)
+                .padding(.bottom, 4)
+                .accessibilityHidden(true)
+
+            if showLyricView {
+                // 全屏歌词页紧凑飞移顶栏：左返回 + 缩略封面/歌名歌手飞移组 + 右 AirPlay 路由 & 分享
+                HStack(spacing: 8) {
                     Button {
                         BreezeHaptics.selection()
-                        if showLyricView {
-                            withAnimation(BreezeMotion.resolved(BreezeMotion.spatialSheetEnter, reducedMotion: reduceMotion)) {
-                                showLyricView = false
-                            }
-                        } else {
-                            onDismiss()
+                        withAnimation(BreezeMotion.resolved(BreezeMotion.spatialSheetEnter, reducedMotion: reduceMotion)) {
+                            showLyricView = false
                         }
                     } label: {
                         Image(systemName: "chevron.down")
-                            .font(.system(size: 22, weight: .semibold))
+                            .font(.system(size: 21, weight: .semibold))
                             .foregroundStyle(primaryInk.opacity(0.92))
                             .frame(width: 44, height: 44)
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.86))
-                    .accessibilityLabel(
-                        showLyricView
-                            ? breezeText("返回封面", "Back to cover", isEnglish: isEnglish)
-                            : breezeText("收起播放页", "Dismiss player", isEnglish: isEnglish)
-                    )
+                    .accessibilityLabel(breezeText("返回封面", "Back to cover", isEnglish: isEnglish))
                     .accessibilityIdentifier("breeze.player.dismiss")
 
-                    Spacer(minLength: 8)
+                    Button {
+                        BreezeHaptics.selection()
+                        withAnimation(BreezeMotion.resolved(BreezeMotion.spatialSheetEnter, reducedMotion: reduceMotion)) {
+                            showLyricView = false
+                        }
+                    } label: {
+                        HStack(spacing: 10) {
+                            PlayerArtworkImage(
+                                urlString: song?.coverUrl ?? "",
+                                sizeToken: "240",
+                                accentColor: roles.primary,
+                                placeholderSymbolSize: 16
+                            )
+                            .frame(width: 38, height: 38)
+                            .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+                            .shadow(color: Color.black.opacity(0.32), radius: 6, x: 0, y: 3)
+                            .breezeMatchedGeometry(
+                                id: "playerMorphArtwork",
+                                in: playerStageNamespace,
+                                enabled: !reduceMotion && state.coverStyle != .immersive
+                            )
+
+                            VStack(alignment: .leading, spacing: 1.5) {
+                                Text(resolvedTitle)
+                                    .font(.system(size: 16, weight: .bold, design: .rounded))
+                                    .foregroundStyle(primaryInk)
+                                    .lineLimit(1)
+                                    .truncationMode(.tail)
+                                    .breezeMatchedGeometry(
+                                        id: "playerMorphTitle",
+                                        in: playerStageNamespace,
+                                        properties: .position,
+                                        enabled: !reduceMotion
+                                    )
+
+                                Text(resolvedArtist)
+                                    .font(.system(size: 12.5, weight: .medium))
+                                    .foregroundStyle(secondaryInk)
+                                    .lineLimit(1)
+                                    .truncationMode(.tail)
+                                    .breezeMatchedGeometry(
+                                        id: "playerMorphArtist",
+                                        in: playerStageNamespace,
+                                        properties: .position,
+                                        enabled: !reduceMotion
+                                    )
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+
+                    // 歌词页音频输出路由（AirPlay / 耳机 / DAC）44×44 热区
+                    ZStack {
+                        Image(systemName: routeMonitor.routeSymbolName)
+                            .font(.system(size: 16.5, weight: .semibold))
+                            .foregroundStyle(
+                                routeMonitor.isExternalBluetoothOrAirPlay
+                                    ? roles.controlAccent
+                                    : primaryInk.opacity(0.86)
+                            )
+                            .contentTransition(.symbolEffect(.replace))
+                            .frame(width: 34, height: 34)
+                            .background(
+                                Circle()
+                                    .fill(primaryInk.opacity(0.10))
+                            )
+
+                        BreezeAirPlayRoutePickerView(tintColor: .clear, activeTintColor: .clear)
+                            .opacity(0.02)
+                            .frame(width: 44, height: 44)
+                    }
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
+                    .accessibilityLabel(
+                        breezeText(
+                            "音频输出路由：\(routeDisplayLabel)",
+                            "Audio output route: \(routeDisplayLabel)",
+                            isEnglish: isEnglish
+                        )
+                    )
+                    .accessibilityIdentifier("breeze.player.route")
 
                     Button {
                         if let song {
@@ -431,7 +527,7 @@ private struct NowPlayingStageInner: View {
                         }
                     } label: {
                         Image(systemName: "square.and.arrow.up")
-                            .font(.system(size: 20, weight: .semibold))
+                            .font(.system(size: 19, weight: .semibold))
                             .foregroundStyle(primaryInk.opacity(0.88))
                             .frame(width: 44, height: 44)
                             .contentShape(Rectangle())
@@ -442,44 +538,90 @@ private struct NowPlayingStageInner: View {
                     .accessibilityLabel(breezeText("分享歌曲", "Share song", isEnglish: isEnglish))
                     .accessibilityIdentifier("breeze.player.share")
                 }
+                .frame(minHeight: 46)
+            } else {
+                // Row 1: Left chevron.down | Centered Marquee Title | Right Share (pure borderless 44x44)
+                ZStack {
+                    HStack {
+                        Button {
+                            BreezeHaptics.selection()
+                            onDismiss()
+                        } label: {
+                            Image(systemName: "chevron.down")
+                                .font(.system(size: 22, weight: .semibold))
+                                .foregroundStyle(primaryInk.opacity(0.92))
+                                .frame(width: 44, height: 44)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.86))
+                        .accessibilityLabel(breezeText("收起播放页", "Dismiss player", isEnglish: isEnglish))
+                        .accessibilityIdentifier("breeze.player.dismiss")
 
-                BreezeMarqueeText(
-                    text: (song?.title.isEmpty == false ? song?.title : nil)
-                        ?? breezeText("微风音乐", "BreezeMusic", isEnglish: isEnglish),
-                    font: .system(size: 20, weight: .heavy, design: .rounded),
-                    color: primaryInk,
-                    alignment: .center,
-                    isActive: isPresented && scenePhase == .active
-                )
-                .padding(.horizontal, 48)
-            }
-            .frame(minHeight: 44)
+                        Spacer(minLength: 8)
 
-            // Row 2: Centered Artist Name (tappable to open artist)
-            Button {
-                if let song {
-                    BreezeHaptics.selection()
-                    let first = PlayerFormatting.parseArtistNames(song.artist).first
-                    bindings.actions.onOpenArtist(song, first)
+                        Button {
+                            if let song {
+                                BreezeHaptics.lightImpact(intensity: 0.7)
+                                bindings.actions.onShareSong(song)
+                            }
+                        } label: {
+                            Image(systemName: "square.and.arrow.up")
+                                .font(.system(size: 20, weight: .semibold))
+                                .foregroundStyle(primaryInk.opacity(0.88))
+                                .frame(width: 44, height: 44)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.86))
+                        .disabled(song == nil)
+                        .opacity(song == nil ? 0.36 : 1.0)
+                        .accessibilityLabel(breezeText("分享歌曲", "Share song", isEnglish: isEnglish))
+                        .accessibilityIdentifier("breeze.player.share")
+                    }
+
+                    BreezeMarqueeText(
+                        text: resolvedTitle,
+                        font: .system(size: 20, weight: .heavy, design: .rounded),
+                        color: primaryInk,
+                        alignment: .center,
+                        isActive: isPresented && scenePhase == .active
+                    )
+                    .padding(.horizontal, 48)
+                    .breezeMatchedGeometry(
+                        id: "playerMorphTitle",
+                        in: playerStageNamespace,
+                        properties: .position,
+                        enabled: !reduceMotion
+                    )
                 }
-            } label: {
-                Text(
-                    (song?.artist.isEmpty == false ? song?.artist : nil)
-                        ?? breezeText("未知歌手", "Unknown Artist", isEnglish: isEnglish)
-                )
-                .font(.system(size: 13, weight: .medium))
-                .foregroundStyle(secondaryInk)
-                .lineLimit(1)
-                .truncationMode(.tail)
-                .padding(.horizontal, 40)
-            }
-            .buttonStyle(.plain)
-            .disabled(song == nil)
+                .frame(minHeight: 44)
 
-            // Row 3: Mini Pills Row (shown ONLY on Cover Page; fades out smoothly on Lyric Page)
-            if !showLyricView {
+                // Row 2: Centered Artist Name (tappable to open artist)
+                Button {
+                    if let song {
+                        BreezeHaptics.selection()
+                        let first = PlayerFormatting.parseArtistNames(song.artist).first
+                        bindings.actions.onOpenArtist(song, first)
+                    }
+                } label: {
+                    Text(resolvedArtist)
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(secondaryInk)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .padding(.horizontal, 40)
+                        .breezeMatchedGeometry(
+                            id: "playerMorphArtist",
+                            in: playerStageNamespace,
+                            properties: .position,
+                            enabled: !reduceMotion
+                        )
+                }
+                .buttonStyle(.plain)
+                .disabled(song == nil)
+
+                // Row 3: Mini Pills Row (shown ONLY on Cover Page; fades out smoothly on Lyric Page)
                 HStack(spacing: 7) {
-                    // Left Mini Pill: STRICT User Decision 1 (Car pill ONLY when isCarModeActive, else Audio Route pill + invisible native AirPlay picker)
+                    // Left Mini Pill: STRICT User Decision 1 (Car pill ONLY when isCarModeActive, else Audio Route pill + >=44pt AirPlay picker)
                     if state.isCarModeActive {
                         Button {
                             BreezeHaptics.lightImpact(intensity: 0.7)
@@ -510,17 +652,23 @@ private struct NowPlayingStageInner: View {
                         .accessibilityLabel(breezeText("车载驾驶模式", "Car Driving Mode", isEnglish: isEnglish))
                         .accessibilityIdentifier("breeze.player.carmode")
                     } else {
-                        HStack(spacing: 4) {
-                            Image(systemName: isHeadphones ? "headphones" : "speaker.wave.2")
+                        HStack(spacing: 4.5) {
+                            Image(systemName: routeMonitor.routeSymbolName)
                                 .font(.system(size: 10.5, weight: .semibold))
-                                .foregroundStyle(primaryInk.opacity(0.72))
+                                .foregroundStyle(
+                                    routeMonitor.isExternalBluetoothOrAirPlay
+                                        ? roles.controlAccent
+                                        : primaryInk.opacity(0.76)
+                                )
+                                .contentTransition(.symbolEffect(.replace))
                             Text(routeDisplayLabel)
                                 .font(.system(size: 10.5, weight: .medium, design: .rounded))
-                                .foregroundStyle(primaryInk.opacity(0.78))
+                                .foregroundStyle(primaryInk.opacity(0.80))
                                 .lineLimit(1)
                         }
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 3)
+                        .padding(.horizontal, 8.5)
+                        .padding(.vertical, 3.5)
+                        .frame(minWidth: 44)
                         .background(
                             RoundedRectangle(cornerRadius: 8, style: .continuous)
                                 .fill(primaryInk.opacity(0.09))
@@ -528,7 +676,7 @@ private struct NowPlayingStageInner: View {
                         .overlay {
                             BreezeAirPlayRoutePickerView(tintColor: .clear, activeTintColor: .clear)
                                 .opacity(0.02)
-                                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                                .frame(minWidth: 44, maxWidth: .infinity, minHeight: 44)
                         }
                         .accessibilityLabel(
                             breezeText(
@@ -554,7 +702,7 @@ private struct NowPlayingStageInner: View {
                         }
                         .foregroundStyle(isGoldQuality ? Color(rgbHex: 0xFFB800) : primaryInk.opacity(0.86))
                         .padding(.horizontal, 8)
-                        .padding(.vertical, 3)
+                        .padding(.vertical, 3.5)
                         .background(
                             RoundedRectangle(cornerRadius: 8, style: .continuous)
                                 .fill(isGoldQuality ? Color(rgbHex: 0xFFB800).opacity(0.18) : primaryInk.opacity(0.09))
@@ -576,7 +724,7 @@ private struct NowPlayingStageInner: View {
                                 .font(.system(size: 10.5, weight: .bold, design: .rounded))
                                 .foregroundStyle(Color(rgbHex: 0xFFB800))
                                 .padding(.horizontal, 7.5)
-                                .padding(.vertical, 3)
+                                .padding(.vertical, 3.5)
                                 .background(
                                     RoundedRectangle(cornerRadius: 8, style: .continuous)
                                         .fill(Color(rgbHex: 0xFFB800).opacity(0.20))
@@ -589,7 +737,7 @@ private struct NowPlayingStageInner: View {
                 .transition(.opacity)
             }
         }
-        .animation(.easeInOut(duration: 0.20), value: showLyricView)
+        .animation(BreezeMotion.resolved(BreezeMotion.spatialSheetEnter, reducedMotion: reduceMotion), value: showLyricView)
     }
 
     // MARK: - Portrait Cover Main Page (1:1 Android CoverPlayerPageContent)
@@ -673,6 +821,11 @@ private struct NowPlayingStageInner: View {
                         }
                     }
                     .frame(width: stageGeo.size.width, height: stageGeo.size.height, alignment: .center)
+                    .breezeMatchedGeometry(
+                        id: "playerMorphArtwork",
+                        in: playerStageNamespace,
+                        enabled: !reduceMotion && !isImmersiveMode
+                    )
                     .simultaneousGesture(pullToDismissGesture)
                 }
 
@@ -1106,6 +1259,7 @@ private struct NowPlayingStageInner: View {
                     roles: roles,
                     meshColors: meshColors,
                     isLandscapeCompactPane: true,
+                    routeMonitor: routeMonitor,
                     onTapReturnToCover: nil,
                     onOpenLyricSettings: { activeSubSheet = .lyricSettings },
                     onOpenLyricPoster: { activeSubSheet = .lyricPoster }
@@ -1372,26 +1526,48 @@ private struct NowPlayingStageInner: View {
         }
     }
 
-    // MARK: - Pull-To-Dismiss Physics Gesture
+    // MARK: - Pull-To-Dismiss Physics Gesture (Rubber-Band + Dynamic Corner Radius + Smooth Off-Screen Exit)
 
     private var pullToDismissGesture: some Gesture {
-        DragGesture(minimumDistance: 16, coordinateSpace: .global)
+        DragGesture(minimumDistance: 14, coordinateSpace: .global)
             .onChanged { value in
+                guard !isDismissAnimatingOut else { return }
                 let dy = value.translation.height
                 let dx = value.translation.width
-                guard dy > 0 && abs(dy) > abs(dx) * 1.15 else { return }
+                guard isDismissDragging || abs(dy) > abs(dx) * 1.15 else { return }
                 isDismissDragging = true
-                dismissDragOffsetY = dy
+                if dy < 0 {
+                    // 顶部轻度上拉橡皮筋阻尼，杜绝生硬卡死
+                    dismissDragOffsetY = max(-24, dy * 0.16)
+                } else {
+                    dismissDragOffsetY = dy
+                }
             }
             .onEnded { value in
-                guard isDismissDragging else { return }
+                guard isDismissDragging, !isDismissAnimatingOut else { return }
                 let dy = value.translation.height
                 let projectedDy = value.predictedEndTranslation.height
                 if dy >= 118 || projectedDy >= 220 {
                     BreezeHaptics.lightImpact(intensity: 0.65)
-                    dismissDragOffsetY = 0
-                    isDismissDragging = false
-                    onDismiss()
+                    if reduceMotion {
+                        dismissDragOffsetY = 0
+                        isDismissDragging = false
+                        onDismiss()
+                    } else {
+                        isDismissAnimatingOut = true
+                        let exitOffset = max(stageViewportHeight + 120, 960)
+                        withAnimation(.spring(response: 0.28, dampingFraction: 0.92)) {
+                            dismissDragOffsetY = exitOffset
+                        }
+                        Task { @MainActor in
+                            try? await Task.sleep(nanoseconds: 175_000_000)
+                            onDismiss()
+                            try? await Task.sleep(nanoseconds: 120_000_000)
+                            dismissDragOffsetY = 0
+                            isDismissDragging = false
+                            isDismissAnimatingOut = false
+                        }
+                    }
                 } else {
                     withAnimation(BreezeMotion.resolved(BreezeMotion.gentleBounce, reducedMotion: reduceMotion)) {
                         dismissDragOffsetY = 0
@@ -1545,12 +1721,12 @@ private struct NowPlayingStageInner: View {
     }
 }
 
-// MARK: - BreezeCometProgressBar (Glowing Comet Wake + Climax 30s Gold + Haptic Snap + Tabular Timestamps)
+// MARK: - BreezeCometProgressBar (Apple Music Elastic Thickening + Vertical Fine Scrubbing + Anti-Snapback)
 
-/// 彗星尾迹高精度音乐进度条：
-/// - 实时高频进度读取、已缓冲灰轨、Climax 30s 副歌高潮金色标带与柔光彗星拖尾；
-/// - 支持竖屏双端底部时间戳 (`inlineTimestamps = false`) 与横屏首尾同行时间戳 (`inlineTimestamps = true`)；
-/// - 拖动时轨身丝滑增粗、光晕核心膨胀、触达端点/副歌起点自动触发 Taptic Engine 轻点反馈。
+/// Apple Music 手感彗星进度条：
+/// - 常态纤细纯净流光轨道（无笨重圆点），手指按住拖拽时轨身弹性增粗（`4.5pt → 10pt`）并浮现柔光滑块核心；
+/// - 垂直离轨精细调速（Fine Scrubbing：`1.0× → 0.5× → 0.25×`），切档时触发 Taptic Engine 轻点并显示调速提示；
+/// - 内置 `settledSeekTargetMs` 松手防回跳、`.contentTransition(.numericText())` 等宽滚字时间戳、整分/高潮点触觉吸附与 VoiceOver 可调节动作。
 private struct BreezeCometProgressBar: View {
     let song: Song?
     let state: PlayerStageState
@@ -1569,44 +1745,60 @@ private struct BreezeCometProgressBar: View {
 
     @State private var isDragging: Bool = false
     @State private var dragFraction: Double = 0
+    @State private var dragStartY: CGFloat = 0
+    @State private var lastDragX: CGFloat = 0
+    @State private var fineScrubTier: Int = 0
     @State private var lastSnappedMilestone: Int = -1
+    @State private var lastSnappedMinute: Int = -1
+    @State private var settledSeekTargetMs: Int64?
+    @State private var settledSeekDeadline: Date = .distantPast
 
     var body: some View {
         let totalMs = max(state.durationMs, song?.durationMs ?? 0)
         let shouldTick = state.isPlaying && !isDragging && totalMs > 0 && scenePhase == .active && !reduceMotion
 
         TimelineView(.animation(paused: !shouldTick)) { _ in
-            let livePosMs: Int64 = isDragging
-                ? Int64(Double(totalMs) * dragFraction)
-                : (state.isPlaying ? livePositionMsProvider() : state.positionMs)
-            let safePosMs = min(max(livePosMs, 0), max(totalMs, 1))
+            let rawPosMs: Int64 = state.isPlaying ? livePositionMsProvider() : state.positionMs
+            let safePosMs = resolvedDisplayPositionMs(rawPosMs: rawPosMs, totalMs: totalMs)
             let playFraction = totalMs > 0 ? min(max(Double(safePosMs) / Double(totalMs), 0), 1) : 0
             let bufFraction = totalMs > 0 ? min(max(Double(state.bufferedPositionMs) / Double(totalMs), 0), 1) : 0
+            let elapsedSecondBucket = Int(safePosMs / 1000)
+            let numericAnim: Animation? = reduceMotion ? nil : .snappy(duration: 0.16)
 
             if inlineTimestamps {
-                HStack(spacing: 10) {
-                    Text(PlayerFormatting.formatDuration(safePosMs))
-                        .font(.system(size: isCompact ? 10.5 : 11.5, weight: isDragging ? .bold : .semibold, design: .rounded))
-                        .monospacedDigit()
-                        .foregroundStyle(isDragging ? accentColor : textColor)
-                        .frame(minWidth: 36, alignment: .leading)
+                VStack(spacing: 2) {
+                    if isDragging && fineScrubTier > 0 {
+                        fineScrubCaptionPill
+                            .transition(.opacity.combined(with: .scale(scale: 0.92)))
+                    }
+                    HStack(spacing: 10) {
+                        Text(PlayerFormatting.formatDuration(safePosMs))
+                            .font(.system(size: isCompact ? 10.5 : 11.5, weight: isDragging ? .bold : .semibold, design: .rounded))
+                            .monospacedDigit()
+                            .contentTransition(.numericText())
+                            .animation(numericAnim, value: elapsedSecondBucket)
+                            .foregroundStyle(isDragging ? accentColor : textColor)
+                            .frame(minWidth: 36, alignment: .leading)
 
-                    cometTrackBar(
-                        totalMs: totalMs,
-                        playFraction: playFraction,
-                        bufFraction: bufFraction
-                    )
+                        cometTrackBar(
+                            totalMs: totalMs,
+                            safePosMs: safePosMs,
+                            playFraction: playFraction,
+                            bufFraction: bufFraction
+                        )
 
-                    Text(PlayerFormatting.formatDuration(totalMs))
-                        .font(.system(size: isCompact ? 10.5 : 11.5, weight: .semibold, design: .rounded))
-                        .monospacedDigit()
-                        .foregroundStyle(textColor)
-                        .frame(minWidth: 36, alignment: .trailing)
+                        Text(PlayerFormatting.formatDuration(totalMs))
+                            .font(.system(size: isCompact ? 10.5 : 11.5, weight: .semibold, design: .rounded))
+                            .monospacedDigit()
+                            .foregroundStyle(textColor)
+                            .frame(minWidth: 36, alignment: .trailing)
+                    }
                 }
             } else {
                 VStack(spacing: 4) {
                     cometTrackBar(
                         totalMs: totalMs,
+                        safePosMs: safePosMs,
                         playFraction: playFraction,
                         bufFraction: bufFraction
                     )
@@ -1615,9 +1807,14 @@ private struct BreezeCometProgressBar: View {
                         Text(PlayerFormatting.formatDuration(safePosMs))
                             .font(.system(size: 11, weight: isDragging ? .bold : .semibold, design: .rounded))
                             .monospacedDigit()
+                            .contentTransition(.numericText())
+                            .animation(numericAnim, value: elapsedSecondBucket)
                             .foregroundStyle(isDragging ? accentColor : textColor)
                         Spacer()
-                        if state.climaxModeEnabled && !state.climaxUnlockedForCurrentSong {
+                        if isDragging && fineScrubTier > 0 {
+                            fineScrubCaptionPill
+                                .transition(.opacity)
+                        } else if state.climaxModeEnabled && !state.climaxUnlockedForCurrentSong {
                             Text(breezeText("副歌高潮片段", "Chorus Preview", isEnglish: isEnglish))
                                 .font(.system(size: 10, weight: .bold))
                                 .foregroundStyle(Color(rgbHex: 0xFFB74D))
@@ -1631,36 +1828,78 @@ private struct BreezeCometProgressBar: View {
                 }
             }
         }
+        .onChange(of: song?.id) { _, _ in
+            isDragging = false
+            fineScrubTier = 0
+            lastSnappedMilestone = -1
+            lastSnappedMinute = -1
+            settledSeekTargetMs = nil
+            settledSeekDeadline = .distantPast
+        }
+    }
+
+    private var fineScrubCaptionPill: some View {
+        let label = fineScrubTier >= 2
+            ? breezeText("超精细调速 · 0.25x", "Ultra-Fine · 0.25x", isEnglish: isEnglish)
+            : breezeText("精细调速 · 0.5x", "Fine Scrub · 0.5x", isEnglish: isEnglish)
+        return Text(label)
+            .font(.system(size: 10, weight: .bold, design: .rounded))
+            .monospacedDigit()
+            .foregroundStyle(accentColor)
+            .padding(.horizontal, 7)
+            .padding(.vertical, 2)
+            .background(
+                Capsule(style: .continuous)
+                    .fill(accentColor.opacity(0.16))
+            )
+    }
+
+    private func resolvedDisplayPositionMs(rawPosMs: Int64, totalMs: Int64) -> Int64 {
+        let clampedTotal = max(totalMs, 0)
+        if isDragging {
+            return min(max(Int64((Double(clampedTotal) * dragFraction).rounded()), 0), clampedTotal)
+        }
+        if let target = settledSeekTargetMs, Date() < settledSeekDeadline {
+            if abs(rawPosMs - target) <= 850 {
+                return min(max(rawPosMs, 0), clampedTotal)
+            }
+            return min(max(target, 0), clampedTotal)
+        }
+        return min(max(rawPosMs, 0), clampedTotal)
     }
 
     private func cometTrackBar(
         totalMs: Int64,
+        safePosMs: Int64,
         playFraction: Double,
         bufFraction: Double
     ) -> some View {
-        let hitH: CGFloat = isCompact ? 22 : 28
+        let hitH: CGFloat = isCompact ? 26 : 32
+        let dragSpring: Animation? = reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.72)
 
         return GeometryReader { geo in
             let w = max(geo.size.width, 40)
             let trackH: CGFloat = isCompact
-                ? (isDragging ? 5.2 : 3.2)
-                : (isDragging ? 6.4 : 4.2)
+                ? (isDragging ? 7.5 : 3.5)
+                : (isDragging ? 10.0 : 4.5)
             let thumbD: CGFloat = isCompact
-                ? (isDragging ? 11.5 : 8.0)
-                : (isDragging ? 13.5 : 9.5)
-            let haloD: CGFloat = thumbD * (isDragging ? 2.45 : 2.15)
+                ? (isDragging ? 11.5 : 0.01)
+                : (isDragging ? 14.0 : 0.01)
+            let haloD: CGFloat = isDragging
+                ? (thumbD * 2.15)
+                : (trackH * 3.1)
             let thumbX = min(max(w * CGFloat(playFraction), 0), w)
             let wakeW = min(thumbX, isCompact ? 42 : 68)
 
             ZStack(alignment: .leading) {
-                // 1. 底层轨道
-                Capsule()
+                // 1. 底层轨道（常态纤细，拖拽弹性增粗）
+                Capsule(style: .continuous)
                     .fill(trackColor)
                     .frame(height: trackH)
 
                 // 2. 已缓冲进度轨道
                 if bufFraction > playFraction {
-                    Capsule()
+                    Capsule(style: .continuous)
                         .fill(Color.white.opacity(0.22))
                         .frame(width: max(0, w * CGFloat(bufFraction)), height: trackH)
                 }
@@ -1673,61 +1912,61 @@ private struct BreezeCometProgressBar: View {
                     let highlightGold = state.climaxModeEnabled && !state.climaxUnlockedForCurrentSong
 
                     if highlightGold {
-                        Capsule()
+                        Capsule(style: .continuous)
                             .fill(Color(rgbHex: 0xFFB74D, alpha: 0.28))
-                            .frame(width: segW, height: trackH * 2.0)
+                            .frame(width: segW, height: trackH * 1.65)
                             .offset(x: w * CGFloat(cStart))
                     }
-                    Capsule()
+                    Capsule(style: .continuous)
                         .fill(Color(rgbHex: 0xFFB74D, alpha: highlightGold ? 0.85 : 0.55))
                         .frame(width: segW, height: trackH)
                         .offset(x: w * CGFloat(cStart))
                 }
 
                 // 4. 已播进度渐变轨
-                Capsule()
+                Capsule(style: .continuous)
                     .fill(
                         LinearGradient(
-                            colors: [accentColor.opacity(0.55), accentColor, secondaryAccent],
+                            colors: [accentColor.opacity(0.62), accentColor, secondaryAccent],
                             startPoint: .leading,
                             endPoint: .trailing
                         )
                     )
-                    .frame(width: max(0, thumbX), height: trackH)
+                    .frame(width: max(playFraction > 0.002 ? trackH : 0, thumbX), height: trackH)
 
                 // 5. 柔和彗星拖尾光流
                 if wakeW > 6 {
-                    Capsule()
+                    Capsule(style: .continuous)
                         .fill(
                             LinearGradient(
                                 colors: [
                                     Color.clear,
-                                    accentColor.opacity(0.26),
-                                    secondaryAccent.opacity(0.45),
-                                    Color.white.opacity(0.42)
+                                    accentColor.opacity(0.24),
+                                    secondaryAccent.opacity(0.42),
+                                    Color.white.opacity(isDragging ? 0.52 : 0.36)
                                 ],
                                 startPoint: .leading,
                                 endPoint: .trailing
                             )
                         )
-                        .frame(width: wakeW, height: trackH * 2.1)
-                        .blur(radius: 2.2)
+                        .frame(width: wakeW, height: trackH * (isDragging ? 1.55 : 1.9))
+                        .blur(radius: isDragging ? 2.8 : 2.0)
                         .offset(x: max(0, thumbX - wakeW))
                         .allowsHitTesting(false)
                 }
 
-                // 6. 彗星发光柔晕光环 + 炽白滑块核心
+                // 6. 彗星端点柔晕光环（常态微光，拖拽时舒展）
                 Circle()
                     .fill(
                         RadialGradient(
                             colors: [
-                                Color.white.opacity(0.90),
-                                secondaryAccent.opacity(isDragging ? 0.62 : 0.44),
-                                accentColor.opacity(0.18),
+                                Color.white.opacity(isDragging ? 0.90 : 0.65),
+                                secondaryAccent.opacity(isDragging ? 0.58 : 0.36),
+                                accentColor.opacity(0.14),
                                 Color.clear
                             ],
                             center: .center,
-                            startRadius: thumbD * 0.25,
+                            startRadius: trackH * 0.25,
                             endRadius: haloD * 0.5
                         )
                     )
@@ -1735,43 +1974,109 @@ private struct BreezeCometProgressBar: View {
                     .offset(x: thumbX - haloD * 0.5)
                     .allowsHitTesting(false)
 
+                // 7. Apple Music 式拖拽显现炽白滑块核心（常态隐去保持极简液态条）
                 Circle()
                     .fill(Color.white)
                     .frame(width: thumbD, height: thumbD)
-                    .shadow(color: accentColor.opacity(isDragging ? 0.85 : 0.48), radius: isDragging ? 8 : 4)
+                    .opacity(isDragging ? 1.0 : 0.0)
+                    .shadow(color: accentColor.opacity(isDragging ? 0.85 : 0.0), radius: isDragging ? 8 : 0)
                     .offset(x: min(max(thumbX - thumbD * 0.5, 0), max(0, w - thumbD)))
                     .allowsHitTesting(false)
             }
             .frame(height: hitH)
             .contentShape(Rectangle())
             .gesture(
-                DragGesture(minimumDistance: 0)
+                DragGesture(minimumDistance: 0, coordinateSpace: .local)
                     .onChanged { value in
                         guard totalMs > 0 else { return }
                         if !isDragging {
                             isDragging = true
+                            dragStartY = value.location.y
+                            lastDragX = value.location.x
+                            fineScrubTier = 0
+                            let initialFrac = min(max(Double(value.location.x / w), 0), 1)
+                            dragFraction = initialFrac
+                            lastSnappedMinute = Int((Double(totalMs) * initialFrac) / 60_000.0)
                             BreezeHaptics.prepareSelection()
-                        }
-                        let f = min(max(Double(value.location.x / w), 0), 1)
-                        dragFraction = f
-                        triggerMilestoneHapticIfNeeded(fraction: f, totalMs: totalMs)
-                    }
-                    .onEnded { value in
-                        guard totalMs > 0 else {
-                            isDragging = false
+                            BreezeHaptics.lightImpact(intensity: 0.48)
+                            triggerMilestoneHapticIfNeeded(fraction: initialFrac, totalMs: totalMs)
                             return
                         }
-                        let f = min(max(Double(value.location.x / w), 0), 1)
-                        let targetMs = Int64((Double(totalMs) * f).rounded())
+
+                        let verticalDistance = abs(value.location.y - dragStartY)
+                        let newTier: Int
+                        let speedMultiplier: Double
+                        if verticalDistance >= 96 {
+                            newTier = 2
+                            speedMultiplier = 0.25
+                        } else if verticalDistance >= 42 {
+                            newTier = 1
+                            speedMultiplier = 0.50
+                        } else {
+                            newTier = 0
+                            speedMultiplier = 1.0
+                        }
+
+                        if newTier != fineScrubTier {
+                            fineScrubTier = newTier
+                            BreezeHaptics.selection()
+                        }
+
+                        let deltaX = value.location.x - lastDragX
+                        lastDragX = value.location.x
+                        let nextFraction: Double
+                        if newTier == 0 && abs(dragFraction - Double(value.location.x / w)) < 0.025 {
+                            nextFraction = min(max(Double(value.location.x / w), 0), 1)
+                        } else {
+                            nextFraction = min(max(dragFraction + Double(deltaX / w) * speedMultiplier, 0), 1)
+                        }
+                        dragFraction = nextFraction
+                        triggerMilestoneHapticIfNeeded(fraction: nextFraction, totalMs: totalMs)
+                    }
+                    .onEnded { _ in
+                        guard totalMs > 0 else {
+                            isDragging = false
+                            fineScrubTier = 0
+                            return
+                        }
+                        let finalFraction = min(max(dragFraction, 0), 1)
+                        let targetMs = min(max(Int64((Double(totalMs) * finalFraction).rounded()), 0), totalMs)
+                        settledSeekTargetMs = targetMs
+                        settledSeekDeadline = Date().addingTimeInterval(0.60)
                         isDragging = false
+                        fineScrubTier = 0
                         lastSnappedMilestone = -1
+                        lastSnappedMinute = -1
                         BreezeHaptics.lightImpact(intensity: 0.6)
                         onSeekToMs(targetMs)
                     }
             )
-            .animation(.easeOut(duration: 0.14), value: isDragging)
+            .animation(dragSpring, value: isDragging)
+            .animation(dragSpring, value: fineScrubTier)
         }
         .frame(height: hitH)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(breezeText("播放进度", "Playback progress", isEnglish: isEnglish))
+        .accessibilityValue(
+            "\(PlayerFormatting.formatDuration(safePosMs)) / \(PlayerFormatting.formatDuration(totalMs))"
+        )
+        .accessibilityAdjustableAction { direction in
+            guard totalMs > 0 else { return }
+            let stepMs: Int64 = 10_000
+            let nextMs: Int64
+            switch direction {
+            case .increment:
+                nextMs = min(totalMs, safePosMs + stepMs)
+            case .decrement:
+                nextMs = max(0, safePosMs - stepMs)
+            @unknown default:
+                return
+            }
+            settledSeekTargetMs = nextMs
+            settledSeekDeadline = Date().addingTimeInterval(0.60)
+            BreezeHaptics.selection()
+            onSeekToMs(nextMs)
+        }
     }
 
     private func triggerMilestoneHapticIfNeeded(fraction: Double, totalMs: Int64) {
@@ -1791,6 +2096,60 @@ private struct BreezeCometProgressBar: View {
             BreezeHaptics.selection()
         } else if milestone == -1 {
             lastSnappedMilestone = -1
+        }
+
+        // 跨越整分节点时附以极轻触觉吸附提示
+        let currentMinute = Int((Double(totalMs) * fraction) / 60_000.0)
+        if currentMinute != lastSnappedMinute {
+            let previousMinute = lastSnappedMinute
+            lastSnappedMinute = currentMinute
+            if previousMinute >= 0 && currentMinute > 0 && milestone == -1 {
+                BreezeHaptics.selection()
+            }
+        }
+    }
+}
+
+// MARK: - Stage I2 Helpers (Matched Geometry + Dynamic Drag Mask + iOS 18+ Presentation Sizing)
+
+private extension View {
+    @ViewBuilder
+    func breezeMatchedGeometry<ID: Hashable>(
+        id: ID,
+        in namespace: Namespace.ID,
+        properties: MatchedGeometryProperties = .frame,
+        enabled: Bool
+    ) -> some View {
+        if enabled {
+            self.matchedGeometryEffect(id: id, in: namespace, properties: properties)
+        } else {
+            self
+        }
+    }
+
+    @ViewBuilder
+    func breezeConditionalRoundedMask(cornerRadius: CGFloat) -> some View {
+        if cornerRadius > 0.5 {
+            self.mask {
+                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                    .ignoresSafeArea()
+            }
+        } else {
+            self
+        }
+    }
+
+    @ViewBuilder
+    func breezePlayerSubSheetSizing(for sheet: ActivePlayerSubSheet) -> some View {
+        if #available(iOS 18.0, *) {
+            switch sheet {
+            case .lyricPoster, .hdArtwork:
+                self.presentationSizing(.page)
+            default:
+                self.presentationSizing(.form)
+            }
+        } else {
+            self
         }
     }
 }

@@ -459,6 +459,7 @@ public struct LyricPosterStudioSheet: View {
     public let onToast: (String) -> Void
 
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.breezeIsEnglishUI) private var isEnglish
 
     @State private var selectedLineIndices: Set<Int> = []
     @State private var selectedTemplate: LyricPosterTemplate = .editorialMagazine
@@ -510,8 +511,8 @@ public struct LyricPosterStudioSheet: View {
         let cardFill = primaryInk.opacity(roles.isDark ? 0.08 : 0.05)
 
         BreezePlayerSheetScaffold(
-            title: "2K 歌词海报工坊",
-            subtitle: "所见即所得 · 2160px 超清矢量渲染",
+            title: breezeText("2K 歌词海报工坊", "2K Lyric Poster Studio", isEnglish: isEnglish),
+            subtitle: breezeText("所见即所得 · 2160px 超清矢量渲染", "WYSIWYG · 2160px Vector Export", isEnglish: isEnglish),
             roles: roles,
             onDismiss: { dismiss() },
             headerTrailing: {
@@ -522,7 +523,10 @@ public struct LyricPosterStudioSheet: View {
                             showSentencePicker.toggle()
                         }
                     } label: {
-                        Text(showSentencePicker ? "完成选句" : "选句(\(selectedLineIndices.count))")
+                        Text(showSentencePicker
+                            ? breezeText("完成选句", "Done", isEnglish: isEnglish)
+                            : breezeText("选句(\(selectedLineIndices.count))", "Lines (\(selectedLineIndices.count))", isEnglish: isEnglish)
+                        )
                             .font(.system(size: 12.5, weight: .bold))
                             .foregroundStyle(roles.onPrimary)
                             .padding(.horizontal, 11)

@@ -12,6 +12,23 @@ public struct LyricThemeColorPair: Hashable, Sendable {
     public let glow: Color
     public let unplayed: Color
     public let secondaryLine: Color
+    public let primarySRGB: SRGBColor
+
+    public init(
+        primary: Color,
+        secondary: Color,
+        glow: Color,
+        unplayed: Color,
+        secondaryLine: Color,
+        primarySRGB: SRGBColor = SRGBColor(rgbHex: 0x3898FF)
+    ) {
+        self.primary = primary
+        self.secondary = secondary
+        self.glow = glow
+        self.unplayed = unplayed
+        self.secondaryLine = secondaryLine
+        self.primarySRGB = primarySRGB
+    }
 
     public static func resolve(
         theme: LyricHighlightTheme,
@@ -27,7 +44,8 @@ public struct LyricThemeColorPair: Hashable, Sendable {
                 secondary: sSRGB.swiftUIColor,
                 glow: pSRGB.withAlpha(0.55).swiftUIColor,
                 unplayed: Color.white.opacity(0.42),
-                secondaryLine: Color.white.opacity(0.70)
+                secondaryLine: Color.white.opacity(0.70),
+                primarySRGB: pSRGB
             )
         default:
             let p = Color(argbHex: theme.primaryHex)
@@ -37,7 +55,8 @@ public struct LyricThemeColorPair: Hashable, Sendable {
                 secondary: s,
                 glow: p.opacity(0.52),
                 unplayed: Color.white.opacity(0.42),
-                secondaryLine: Color.white.opacity(0.70)
+                secondaryLine: Color.white.opacity(0.70),
+                primarySRGB: SRGBColor(argbHex: theme.primaryHex)
             )
         }
     }
@@ -179,11 +198,25 @@ private struct KaraokeLyricLineView: View {
         }
     }
 
+    private var scaleAnchor: UnitPoint {
+        switch preferences.alignment {
+        case .left: return .leading
+        case .center: return .center
+        case .right: return .trailing
+        }
+    }
+
     var body: some View {
+        // 统一字号排版 + GPU 合成 .scaleEffect 弹簧放大，彻底消除切句时因换行高度变化导致的整屏跳行抖动
         let baseFontSize = CGFloat(min(max(preferences.fontSize, 16), 34))
-        let displayFontSize = isActive ? baseFontSize * 1.06 : baseFontSize * 0.88
+        let unifiedFontSize = baseFontSize * 0.94
         let transFontSize = max(12.5, baseFontSize * CGFloat(min(max(preferences.translationScale, 0.65), 1.0)) * 0.76)
         let phoneticFontSize = max(11.5, baseFontSize * 0.56)
+        let targetScale: CGFloat = isActive ? 1.07 : 0.96
+        let scaleAnim: Animation? = BreezeMotion.resolved(
+            .spring(response: 0.34, dampingFraction: 0.78),
+            reducedMotion: reduceMotion
+        )
 
         VStack(alignment: horizontalAlign, spacing: 5) {
             // 1. 罗马音 / 音译注音行（位于主歌词上方，与 Android 保持一致）
@@ -195,12 +228,12 @@ private struct KaraokeLyricLineView: View {
                     .frame(maxWidth: .infinity, alignment: frameAlignment)
             }
 
-            // 2. 主歌词行（活跃行启用逐字流光扫光，非活跃行零逐字布局轻量绘制）
+            // 2. 主歌词行（活跃行启用逐字流光扫光，非活跃行零逐字布局轻量绘制，统一字号防跳行）
             if isActive {
-                activePrimaryLyric(fontSize: displayFontSize)
+                activePrimaryLyric(fontSize: unifiedFontSize)
             } else {
                 Text(line.text)
-                    .font(.system(size: displayFontSize, weight: .semibold, design: .rounded))
+                    .font(.system(size: unifiedFontSize, weight: .semibold, design: .rounded))
                     .foregroundStyle(isPast ? Color.white.opacity(0.46) : themeColors.unplayed)
                     .multilineTextAlignment(textAlignment)
                     .frame(maxWidth: .infinity, alignment: frameAlignment)
@@ -216,6 +249,8 @@ private struct KaraokeLyricLineView: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: frameAlignment)
+        .scaleEffect(targetScale, anchor: scaleAnchor)
+        .animation(scaleAnim, value: isActive)
     }
 
     @ViewBuilder
@@ -731,6 +766,7 @@ public struct DedicatedLyricView: View {
     public let roles: CoverColorRoles
     public let meshColors: CoverMeshColors
     public let isLandscapeCompactPane: Bool
+    public let routeMonitor: PlayerAudioRouteMonitor?
     public let onTapReturnToCover: (() -> Void)?
     public let onOpenLyricSettings: () -> Void
     public let onOpenLyricPoster: () -> Void
@@ -751,6 +787,7 @@ public struct DedicatedLyricView: View {
         roles: CoverColorRoles,
         meshColors: CoverMeshColors,
         isLandscapeCompactPane: Bool = false,
+        routeMonitor: PlayerAudioRouteMonitor? = nil,
         onTapReturnToCover: (() -> Void)? = nil,
         onOpenLyricSettings: @escaping () -> Void,
         onOpenLyricPoster: @escaping () -> Void
@@ -759,6 +796,7 @@ public struct DedicatedLyricView: View {
         self.roles = roles
         self.meshColors = meshColors
         self.isLandscapeCompactPane = isLandscapeCompactPane
+        self.routeMonitor = routeMonitor
         self.onTapReturnToCover = onTapReturnToCover
         self.onOpenLyricSettings = onOpenLyricSettings
         self.onOpenLyricPoster = onOpenLyricPoster
@@ -777,12 +815,15 @@ public struct DedicatedLyricView: View {
         )
         let showTransBtn = song.map { PlayerFormatting.shouldShowTranslationButton(song: $0, lyricData: state.lyricData) } ?? false
         let showPhoneticBtn = song.map { PlayerFormatting.shouldShowPhoneticButton(song: $0, lyricData: state.lyricData) } ?? false
-        let shouldTick = state.isPlaying && !timeline.isEmpty && scenePhase == .active && !reduceMotion
+        let shouldTickActiveRow = state.isPlaying && !timeline.isEmpty && scenePhase == .active && !reduceMotion
+        let coarseEffectivePos = max(0, state.positionMs + state.effectiveLyricOffsetMs)
+        let activeTimelineIdx = timeline.itemIndex(at: coarseEffectivePos)
         let rowLeadingPadding: CGFloat = isLandscapeCompactPane ? 16 : 24
         let rowTrailingPadding: CGFloat = isLandscapeCompactPane ? 56 : (prefs.alignment == .center ? 24 : 64)
+        let depthAnim: Animation? = BreezeMotion.resolved(.easeOut(duration: 0.28), reducedMotion: reduceMotion)
 
         VStack(spacing: 0) {
-            // 1. 核心全表面歌词滚屏舞台 + 拖动定位虚线准星 + 右上偏移徽章 + 右下工具栈
+            // 1. 核心全表面歌词滚屏舞台（外层脱离高频 TimelineView，仅当前活跃卡拉 OK 行内部 120Hz 刷帧）
             GeometryReader { stageGeo in
                 let stageHeight = max(stageGeo.size.height, 200)
                 let verticalInset = stageHeight * 0.36
@@ -791,134 +832,132 @@ public struct DedicatedLyricView: View {
                     if timeline.isEmpty {
                         emptyLyricPlaceholder(song: song)
                     } else {
-                        TimelineView(.animation(paused: !shouldTick)) { _ in
-                            let rawPos = state.isPlaying ? bindings.actions.livePositionMsProvider() : state.positionMs
-                            let effectivePos = max(0, rawPos + state.effectiveLyricOffsetMs)
-                            let activeTimelineIdx = timeline.itemIndex(at: effectivePos)
+                        ScrollViewReader { scrollProxy in
+                            ScrollView(.vertical, showsIndicators: false) {
+                                LazyVStack(spacing: CGFloat(max(8, prefs.lineSpacing))) {
+                                    Color.clear.frame(height: verticalInset)
 
-                            ScrollViewReader { scrollProxy in
-                                ScrollView(.vertical, showsIndicators: false) {
-                                    LazyVStack(spacing: CGFloat(max(8, prefs.lineSpacing))) {
-                                        Color.clear.frame(height: verticalInset)
+                                    ForEach(Array(timeline.items.enumerated()), id: \.element.id) { idx, item in
+                                        let distance = activeTimelineIdx >= 0 ? abs(idx - activeTimelineIdx) : idx
+                                        let isCurrent = idx == activeTimelineIdx
+                                        let isPast = activeTimelineIdx >= 0 && idx < activeTimelineIdx
+                                        let blurRadius = resolvedDepthBlur(
+                                            distance: distance,
+                                            prefs: prefs,
+                                            isScrubbing: isUserScrubbing
+                                        )
 
-                                        ForEach(Array(timeline.items.enumerated()), id: \.element.id) { idx, item in
-                                            let distance = activeTimelineIdx >= 0 ? abs(idx - activeTimelineIdx) : idx
-                                            let isCurrent = idx == activeTimelineIdx
-                                            let isPast = activeTimelineIdx >= 0 && idx < activeTimelineIdx
-                                            let blurRadius = resolvedDepthBlur(
-                                                distance: distance,
-                                                prefs: prefs,
-                                                isScrubbing: isUserScrubbing
-                                            )
-
-                                            timelineRowView(
-                                                item: item,
-                                                timeline: timeline,
-                                                itemIndex: idx,
-                                                isCurrent: isCurrent,
-                                                isPast: isPast,
-                                                effectivePositionMs: effectivePos,
-                                                prefs: prefs,
-                                                themeColors: themeColors,
-                                                showTranslation: prefs.showTranslation && showTransBtn,
-                                                showPhonetic: prefs.showPhonetic && showPhoneticBtn
-                                            )
-                                            .blur(radius: blurRadius)
-                                            .opacity(isUserScrubbing ? (idx == scrubTargetIndex ? 1.0 : 0.62) : (isCurrent ? 1.0 : max(0.36, 0.78 - Double(distance) * 0.14)))
-                                            .padding(.leading, rowLeadingPadding)
-                                            .padding(.trailing, rowTrailingPadding)
-                                            .background {
-                                                if isUserScrubbing {
-                                                    GeometryReader { rowGeo in
-                                                        Color.clear.preference(
-                                                            key: LyricRowCenterPreferenceKey.self,
-                                                            value: [LyricRowGeometryMetric(
-                                                                index: idx,
-                                                                startTimeMs: item.startTimeMs,
-                                                                midY: rowGeo.frame(in: .named("breezeLyricStage")).midY
-                                                            )]
-                                                        )
-                                                    }
+                                        timelineRowView(
+                                            item: item,
+                                            timeline: timeline,
+                                            itemIndex: idx,
+                                            isCurrent: isCurrent,
+                                            isPast: isPast,
+                                            coarseEffectivePositionMs: coarseEffectivePos,
+                                            shouldTickActiveRow: shouldTickActiveRow,
+                                            effectiveLyricOffsetMs: state.effectiveLyricOffsetMs,
+                                            isPlaying: state.isPlaying,
+                                            prefs: prefs,
+                                            themeColors: themeColors,
+                                            showTranslation: prefs.showTranslation && showTransBtn,
+                                            showPhonetic: prefs.showPhonetic && showPhoneticBtn
+                                        )
+                                        .blur(radius: blurRadius)
+                                        .opacity(isUserScrubbing ? (idx == scrubTargetIndex ? 1.0 : 0.62) : (isCurrent ? 1.0 : max(0.32, 0.78 - Double(distance) * 0.14)))
+                                        .animation(depthAnim, value: activeTimelineIdx)
+                                        .padding(.leading, rowLeadingPadding)
+                                        .padding(.trailing, rowTrailingPadding)
+                                        .background {
+                                            if isUserScrubbing {
+                                                GeometryReader { rowGeo in
+                                                    Color.clear.preference(
+                                                        key: LyricRowCenterPreferenceKey.self,
+                                                        value: [LyricRowGeometryMetric(
+                                                            index: idx,
+                                                            startTimeMs: item.startTimeMs,
+                                                            midY: rowGeo.frame(in: .named("breezeLyricStage")).midY
+                                                        )]
+                                                    )
                                                 }
                                             }
-                                            .id(item.id)
                                         }
+                                        .id(item.id)
+                                    }
 
-                                        Color.clear.frame(height: verticalInset)
-                                    }
-                                    .frame(minHeight: stageHeight)
-                                    .background {
-                                        if onTapReturnToCover != nil || isUserScrubbing {
-                                            Color.clear
-                                                .contentShape(Rectangle())
-                                                .onTapGesture {
-                                                    handleEmptyStageTap()
-                                                }
-                                        }
+                                    Color.clear.frame(height: verticalInset)
+                                }
+                                .frame(minHeight: stageHeight)
+                                .background {
+                                    if onTapReturnToCover != nil || isUserScrubbing {
+                                        Color.clear
+                                            .contentShape(Rectangle())
+                                            .onTapGesture {
+                                                handleEmptyStageTap()
+                                            }
                                     }
                                 }
-                                .coordinateSpace(name: "breezeLyricStage")
-                                .simultaneousGesture(
-                                    DragGesture(minimumDistance: 8)
-                                        .onChanged { _ in
-                                            beginScrubMode()
-                                        }
-                                        .onEnded { _ in
-                                            scheduleScrubExit()
-                                        }
+                            }
+                            .coordinateSpace(name: "breezeLyricStage")
+                            .simultaneousGesture(
+                                DragGesture(minimumDistance: 8)
+                                    .onChanged { _ in
+                                        beginScrubMode()
+                                    }
+                                    .onEnded { _ in
+                                        scheduleScrubExit()
+                                    }
+                            )
+                            .onPreferenceChange(LyricRowCenterPreferenceKey.self) { metrics in
+                                guard isUserScrubbing, !metrics.isEmpty else { return }
+                                let targetY = stageHeight * 0.44
+                                if let closest = metrics.min(by: { abs($0.midY - targetY) < abs($1.midY - targetY) }) {
+                                    if closest.index != scrubTargetIndex {
+                                        scrubTargetIndex = closest.index
+                                        scrubTargetTimeMs = closest.startTimeMs
+                                        BreezeHaptics.selection()
+                                    }
+                                }
+                            }
+                            .mask {
+                                // 上下柔和羽化边缘，消除硬截断
+                                LinearGradient(
+                                    gradient: Gradient(stops: [
+                                        .init(color: .clear, location: 0.00),
+                                        .init(color: .white, location: 0.12),
+                                        .init(color: .white, location: 0.86),
+                                        .init(color: .clear, location: 1.00)
+                                    ]),
+                                    startPoint: .top,
+                                    endPoint: .bottom
                                 )
-                                .onPreferenceChange(LyricRowCenterPreferenceKey.self) { metrics in
-                                    guard isUserScrubbing, !metrics.isEmpty else { return }
-                                    let targetY = stageHeight * 0.44
-                                    if let closest = metrics.min(by: { abs($0.midY - targetY) < abs($1.midY - targetY) }) {
-                                        if closest.index != scrubTargetIndex {
-                                            scrubTargetIndex = closest.index
-                                            scrubTargetTimeMs = closest.startTimeMs
-                                            BreezeHaptics.selection()
-                                        }
-                                    }
+                            }
+                            .onChange(of: song?.id) { _, _ in
+                                scrubHideTask?.cancel()
+                                scrubHideTask = nil
+                                isUserScrubbing = false
+                                scrubTargetIndex = 0
+                                scrubTargetTimeMs = 0
+                                lastAutoScrolledKey = ""
+                                if let firstKey = timeline.items.first?.id {
+                                    scrollProxy.scrollTo(firstKey, anchor: UnitPoint(x: 0.5, y: 0.42))
                                 }
-                                .mask {
-                                    // 上下柔和羽化边缘，消除硬截断
-                                    LinearGradient(
-                                        gradient: Gradient(stops: [
-                                            .init(color: .clear, location: 0.00),
-                                            .init(color: .white, location: 0.12),
-                                            .init(color: .white, location: 0.86),
-                                            .init(color: .clear, location: 1.00)
-                                        ]),
-                                        startPoint: .top,
-                                        endPoint: .bottom
-                                    )
+                            }
+                            .onChange(of: activeTimelineIdx) { _, newIdx in
+                                guard !isUserScrubbing,
+                                      newIdx >= 0,
+                                      timeline.items.indices.contains(newIdx) else { return }
+                                let key = timeline.items[newIdx].id
+                                guard key != lastAutoScrolledKey else { return }
+                                lastAutoScrolledKey = key
+                                withAnimation(BreezeMotion.resolved(BreezeMotion.lyricSmoothScroll, reducedMotion: reduceMotion)) {
+                                    scrollProxy.scrollTo(key, anchor: UnitPoint(x: 0.5, y: 0.42))
                                 }
-                                .onChange(of: song?.id) { _, _ in
-                                    scrubHideTask?.cancel()
-                                    scrubHideTask = nil
-                                    isUserScrubbing = false
-                                    scrubTargetIndex = 0
-                                    scrubTargetTimeMs = 0
-                                    lastAutoScrolledKey = ""
-                                    if let firstKey = timeline.items.first?.id {
-                                        scrollProxy.scrollTo(firstKey, anchor: UnitPoint(x: 0.5, y: 0.42))
-                                    }
-                                }
-                                .onChange(of: activeTimelineIdx) { _, newIdx in
-                                    guard !isUserScrubbing,
-                                          newIdx >= 0,
-                                          timeline.items.indices.contains(newIdx) else { return }
-                                    let key = timeline.items[newIdx].id
-                                    guard key != lastAutoScrolledKey else { return }
+                            }
+                            .onAppear {
+                                if activeTimelineIdx >= 0, timeline.items.indices.contains(activeTimelineIdx) {
+                                    let key = timeline.items[activeTimelineIdx].id
                                     lastAutoScrolledKey = key
-                                    withAnimation(BreezeMotion.resolved(BreezeMotion.lyricSmoothScroll, reducedMotion: reduceMotion)) {
-                                        scrollProxy.scrollTo(key, anchor: UnitPoint(x: 0.5, y: 0.42))
-                                    }
-                                }
-                                .onAppear {
-                                    if activeTimelineIdx >= 0, timeline.items.indices.contains(activeTimelineIdx) {
-                                        let key = timeline.items[activeTimelineIdx].id
-                                        lastAutoScrolledKey = key
-                                        scrollProxy.scrollTo(key, anchor: UnitPoint(x: 0.5, y: 0.42))
-                                    }
+                                    scrollProxy.scrollTo(key, anchor: UnitPoint(x: 0.5, y: 0.42))
                                 }
                             }
                         }
@@ -1029,119 +1068,127 @@ public struct DedicatedLyricView: View {
         showTransBtn: Bool,
         showPhoneticBtn: Bool
     ) -> some View {
-        VStack(spacing: 12) {
-            LyricRightDockGlassButton(
-                active: state.isFavorite,
-                activeColor: Color(rgbHex: 0xFF4D6D)
-            ) {
-                BreezeHaptics.favoritePop()
-                bindings.actions.onToggleFavorite()
-            } content: {
-                PlumpHeartGlyph(
-                    isFavorite: state.isFavorite,
-                    color: state.isFavorite ? Color(rgbHex: 0xFF4D6D) : Color.white.opacity(0.88),
-                    size: 20
-                )
-            }
-            .accessibilityLabel(
-                breezeText(
-                    state.isFavorite ? "取消喜欢" : "喜欢此曲",
-                    state.isFavorite ? "Remove from Favorites" : "Favorite",
-                    isEnglish: isEnglish
-                )
-            )
+        let heartTintSRGB = SRGBColor(rgbHex: 0xFF4D6D)
 
-            if showTransBtn {
+        return BreezeGlassEffectContainer(spacing: 12) {
+            VStack(spacing: 12) {
                 LyricRightDockGlassButton(
-                    active: prefs.showTranslation,
-                    activeColor: themeColors.primary
+                    active: state.isFavorite,
+                    activeColor: Color(rgbHex: 0xFF4D6D),
+                    activeTintSRGB: heartTintSRGB
                 ) {
-                    var next = prefs
-                    next.showTranslation.toggle()
-                    BreezeHaptics.selection()
-                    bindings.actions.onUpdateLyricPreferences(next)
+                    BreezeHaptics.favoritePop()
+                    bindings.actions.onToggleFavorite()
                 } content: {
-                    ZStack {
-                        Text("译")
-                            .font(.system(size: 13.5, weight: .heavy, design: .rounded))
-                            .foregroundStyle(prefs.showTranslation ? Color.white : Color.white.opacity(0.76))
-
-                        if prefs.showTranslation {
-                            VStack {
-                                Spacer(minLength: 0)
-                                Capsule(style: .continuous)
-                                    .fill(themeColors.primary)
-                                    .frame(width: 10, height: 2.5)
-                                    .padding(.bottom, 5)
-                            }
-                        }
-                    }
+                    PlumpHeartGlyph(
+                        isFavorite: state.isFavorite,
+                        color: state.isFavorite ? Color(rgbHex: 0xFF4D6D) : Color.white.opacity(0.90),
+                        size: 20
+                    )
                 }
                 .accessibilityLabel(
                     breezeText(
-                        prefs.showTranslation ? "关闭翻译" : "显示翻译",
-                        prefs.showTranslation ? "Hide translation" : "Show translation",
+                        state.isFavorite ? "取消喜欢" : "喜欢此曲",
+                        state.isFavorite ? "Remove from Favorites" : "Favorite",
                         isEnglish: isEnglish
                     )
                 )
-                .transition(.scale.combined(with: .opacity))
-            }
 
-            if showPhoneticBtn {
-                LyricRightDockGlassButton(
-                    active: prefs.showPhonetic,
-                    activeColor: themeColors.primary
-                ) {
-                    var next = prefs
-                    next.showPhonetic.toggle()
-                    BreezeHaptics.selection()
-                    bindings.actions.onUpdateLyricPreferences(next)
-                } content: {
-                    ZStack {
-                        Text("音")
-                            .font(.system(size: 13.5, weight: .heavy, design: .rounded))
-                            .foregroundStyle(prefs.showPhonetic ? Color.white : Color.white.opacity(0.76))
+                if showTransBtn {
+                    LyricRightDockGlassButton(
+                        active: prefs.showTranslation,
+                        activeColor: themeColors.primary,
+                        activeTintSRGB: themeColors.primarySRGB
+                    ) {
+                        var next = prefs
+                        next.showTranslation.toggle()
+                        BreezeHaptics.selection()
+                        bindings.actions.onUpdateLyricPreferences(next)
+                    } content: {
+                        ZStack {
+                            Text("译")
+                                .font(.system(size: 13.5, weight: .heavy, design: .rounded))
+                                .foregroundStyle(prefs.showTranslation ? Color.white : Color.white.opacity(0.78))
 
-                        if prefs.showPhonetic {
-                            VStack {
-                                Spacer(minLength: 0)
-                                Capsule(style: .continuous)
-                                    .fill(themeColors.primary)
-                                    .frame(width: 10, height: 2.5)
-                                    .padding(.bottom, 5)
+                            if prefs.showTranslation {
+                                VStack {
+                                    Spacer(minLength: 0)
+                                    Capsule(style: .continuous)
+                                        .fill(themeColors.primary)
+                                        .frame(width: 10, height: 2.5)
+                                        .padding(.bottom, 5)
+                                }
                             }
                         }
                     }
+                    .accessibilityLabel(
+                        breezeText(
+                            prefs.showTranslation ? "关闭翻译" : "显示翻译",
+                            prefs.showTranslation ? "Hide translation" : "Show translation",
+                            isEnglish: isEnglish
+                        )
+                    )
+                    .transition(.scale.combined(with: .opacity))
+                }
+
+                if showPhoneticBtn {
+                    LyricRightDockGlassButton(
+                        active: prefs.showPhonetic,
+                        activeColor: themeColors.primary,
+                        activeTintSRGB: themeColors.primarySRGB
+                    ) {
+                        var next = prefs
+                        next.showPhonetic.toggle()
+                        BreezeHaptics.selection()
+                        bindings.actions.onUpdateLyricPreferences(next)
+                    } content: {
+                        ZStack {
+                            Text("音")
+                                .font(.system(size: 13.5, weight: .heavy, design: .rounded))
+                                .foregroundStyle(prefs.showPhonetic ? Color.white : Color.white.opacity(0.78))
+
+                            if prefs.showPhonetic {
+                                VStack {
+                                    Spacer(minLength: 0)
+                                    Capsule(style: .continuous)
+                                        .fill(themeColors.primary)
+                                        .frame(width: 10, height: 2.5)
+                                        .padding(.bottom, 5)
+                                }
+                            }
+                        }
+                    }
+                    .accessibilityLabel(
+                        breezeText(
+                            prefs.showPhonetic ? "关闭注音" : "显示注音",
+                            prefs.showPhonetic ? "Hide phonetic" : "Show phonetic",
+                            isEnglish: isEnglish
+                        )
+                    )
+                    .transition(.scale.combined(with: .opacity))
+                }
+
+                LyricRightDockGlassButton(
+                    active: false,
+                    activeColor: themeColors.primary,
+                    activeTintSRGB: themeColors.primarySRGB
+                ) {
+                    BreezeHaptics.selection()
+                    onOpenLyricSettings()
+                } content: {
+                    LyricSettingsSliderGlyph(
+                        accentColor: themeColors.primary,
+                        size: 19,
+                        strokeWidth: 2.1,
+                        knobRadius: 3.0,
+                        lineOpacity: 0.92
+                    )
                 }
                 .accessibilityLabel(
-                    breezeText(
-                        prefs.showPhonetic ? "关闭注音" : "显示注音",
-                        prefs.showPhonetic ? "Hide phonetic" : "Show phonetic",
-                        isEnglish: isEnglish
-                    )
+                    breezeText("歌词样式与校准设置", "Lyric style and sync settings", isEnglish: isEnglish)
                 )
-                .transition(.scale.combined(with: .opacity))
+                .accessibilityIdentifier("breeze.player.lyric.settings")
             }
-
-            LyricRightDockGlassButton(
-                active: false,
-                activeColor: themeColors.primary
-            ) {
-                BreezeHaptics.selection()
-                onOpenLyricSettings()
-            } content: {
-                LyricSettingsSliderGlyph(
-                    accentColor: themeColors.primary,
-                    size: 19,
-                    strokeWidth: 2.1,
-                    knobRadius: 3.0,
-                    lineOpacity: 0.90
-                )
-            }
-            .accessibilityLabel(
-                breezeText("歌词样式与校准设置", "Lyric style and sync settings", isEnglish: isEnglish)
-            )
-            .accessibilityIdentifier("breeze.player.lyric.settings")
         }
     }
 
@@ -1212,6 +1259,35 @@ public struct DedicatedLyricView: View {
                 .transition(.scale.combined(with: .opacity))
             }
 
+            if let routeMonitor {
+                let routeDisplayLabel = routeMonitor.displayLabel(isEnglish: isEnglish)
+                ZStack {
+                    Image(systemName: routeMonitor.routeSymbolName)
+                        .font(.system(size: 17.5, weight: .semibold))
+                        .foregroundStyle(
+                            routeMonitor.isExternalBluetoothOrAirPlay
+                                ? themeColors.primary
+                                : Color.white.opacity(0.84)
+                        )
+                        .contentTransition(.symbolEffect(.replace))
+                        .frame(width: 36, height: 36)
+
+                    BreezeAirPlayRoutePickerView(tintColor: .clear, activeTintColor: .clear)
+                        .opacity(0.02)
+                        .frame(width: 44, height: 44)
+                }
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
+                .accessibilityLabel(
+                    breezeText(
+                        "音频输出路由：\(routeDisplayLabel)",
+                        "Audio output route: \(routeDisplayLabel)",
+                        isEnglish: isEnglish
+                    )
+                )
+                .accessibilityIdentifier("breeze.player.route")
+            }
+
             Button {
                 BreezeHaptics.selection()
                 onOpenLyricSettings()
@@ -1241,7 +1317,10 @@ public struct DedicatedLyricView: View {
         itemIndex: Int,
         isCurrent: Bool,
         isPast: Bool,
-        effectivePositionMs: Int64,
+        coarseEffectivePositionMs: Int64,
+        shouldTickActiveRow: Bool,
+        effectiveLyricOffsetMs: Int64,
+        isPlaying: Bool,
         prefs: LyricDisplayPreferences,
         themeColors: LyricThemeColorPair,
         showTranslation: Bool,
@@ -1249,18 +1328,36 @@ public struct DedicatedLyricView: View {
     ) -> some View {
         switch item {
         case let .vocal(lyricLineIndex, line, endTimeMs):
-            KaraokeLyricLineView(
-                line: line,
-                nextLineStartMs: endTimeMs,
-                isActive: isCurrent,
-                isPast: isPast,
-                effectivePositionMs: effectivePositionMs,
-                preferences: prefs,
-                themeColors: themeColors,
-                showTranslation: showTranslation,
-                showPhonetic: showPhonetic
-            )
-            .padding(.vertical, isCurrent ? 8 : 5)
+            Group {
+                if isCurrent {
+                    ActiveKaraokeTimelineRow(
+                        line: line,
+                        nextLineStartMs: endTimeMs,
+                        fallbackEffectivePositionMs: coarseEffectivePositionMs,
+                        effectiveLyricOffsetMs: effectiveLyricOffsetMs,
+                        isPlaying: isPlaying,
+                        shouldTick: shouldTickActiveRow,
+                        livePositionMsProvider: bindings.actions.livePositionMsProvider,
+                        preferences: prefs,
+                        themeColors: themeColors,
+                        showTranslation: showTranslation,
+                        showPhonetic: showPhonetic
+                    )
+                } else {
+                    KaraokeLyricLineView(
+                        line: line,
+                        nextLineStartMs: endTimeMs,
+                        isActive: false,
+                        isPast: isPast,
+                        effectivePositionMs: coarseEffectivePositionMs,
+                        preferences: prefs,
+                        themeColors: themeColors,
+                        showTranslation: showTranslation,
+                        showPhonetic: showPhonetic
+                    )
+                }
+            }
+            .padding(.vertical, 6)
             .contentShape(Rectangle())
             .onTapGesture {
                 BreezeHaptics.lightImpact(intensity: 0.65)
@@ -1270,21 +1367,43 @@ public struct DedicatedLyricView: View {
             }
 
         case let .interlude(_, _, _, endTimeMs, nextVocalLineIndex):
-            let prog = Double(timeline.interludeProgress(atItemIndex: itemIndex, positionMs: effectivePositionMs))
-            LyricInterludeDotsView(
-                progress: isCurrent ? prog : (isPast ? 1.0 : 0.0),
-                alignment: prefs.alignment,
-                primaryColor: themeColors.primary,
-                secondaryColor: themeColors.secondary,
-                dotSize: isCurrent ? 10.5 : 8.0,
-                isActive: isCurrent
-            ) {
-                isUserScrubbing = false
-                scrubHideTask?.cancel()
-                if let nextLine = nextVocalLineIndex {
-                    bindings.actions.onSeekToLyricLine(nextLine)
-                } else {
-                    bindings.actions.onSeekToMs(endTimeMs)
+            if isCurrent {
+                ActiveInterludeTimelineRow(
+                    timeline: timeline,
+                    itemIndex: itemIndex,
+                    fallbackEffectivePositionMs: coarseEffectivePositionMs,
+                    effectiveLyricOffsetMs: effectiveLyricOffsetMs,
+                    isPlaying: isPlaying,
+                    shouldTick: shouldTickActiveRow,
+                    livePositionMsProvider: bindings.actions.livePositionMsProvider,
+                    alignment: prefs.alignment,
+                    primaryColor: themeColors.primary,
+                    secondaryColor: themeColors.secondary
+                ) {
+                    isUserScrubbing = false
+                    scrubHideTask?.cancel()
+                    if let nextLine = nextVocalLineIndex {
+                        bindings.actions.onSeekToLyricLine(nextLine)
+                    } else {
+                        bindings.actions.onSeekToMs(endTimeMs)
+                    }
+                }
+            } else {
+                LyricInterludeDotsView(
+                    progress: isPast ? 1.0 : 0.0,
+                    alignment: prefs.alignment,
+                    primaryColor: themeColors.primary,
+                    secondaryColor: themeColors.secondary,
+                    dotSize: 8.5,
+                    isActive: false
+                ) {
+                    isUserScrubbing = false
+                    scrubHideTask?.cancel()
+                    if let nextLine = nextVocalLineIndex {
+                        bindings.actions.onSeekToLyricLine(nextLine)
+                    } else {
+                        bindings.actions.onSeekToMs(endTimeMs)
+                    }
                 }
             }
         }
@@ -1474,9 +1593,9 @@ public struct DedicatedLyricView: View {
         let intensity = CGFloat(min(max(prefs.blurIntensity, 0), 1.4))
         switch distance {
         case 0: return 0
-        case 1: return 0.55 * intensity
-        case 2: return 1.25 * intensity
-        default: return 1.95 * intensity
+        case 1: return 1.1 * intensity
+        case 2: return 2.2 * intensity
+        default: return 3.4 * intensity
         }
     }
 
@@ -1500,24 +1619,105 @@ private struct LyricRowCenterPreferenceKey: PreferenceKey {
     }
 }
 
-// MARK: - Lyric Dock Components & Minimalist Single-Row Bottom Bar (1:1 Android)
+// MARK: - Isolated High-Frequency Active Lyric & Interlude Rows (Zero Full-Scroll Redraw)
 
-/// 歌词页右下悬浮无边框磨砂圆角按钮（42×42，连续圆角 16pt，零外描边）。
+/// 仅对「当前活跃卡拉 OK 行」独立挂载 120Hz `TimelineView`，彻底解放外层 `ScrollView + LazyVStack`。
+private struct ActiveKaraokeTimelineRow: View {
+    let line: LyricLine
+    let nextLineStartMs: Int64?
+    let fallbackEffectivePositionMs: Int64
+    let effectiveLyricOffsetMs: Int64
+    let isPlaying: Bool
+    let shouldTick: Bool
+    let livePositionMsProvider: @MainActor () -> Int64
+    let preferences: LyricDisplayPreferences
+    let themeColors: LyricThemeColorPair
+    let showTranslation: Bool
+    let showPhonetic: Bool
+
+    var body: some View {
+        TimelineView(.animation(paused: !shouldTick)) { _ in
+            let liveEffectivePos: Int64 = isPlaying
+                ? max(0, livePositionMsProvider() + effectiveLyricOffsetMs)
+                : fallbackEffectivePositionMs
+            KaraokeLyricLineView(
+                line: line,
+                nextLineStartMs: nextLineStartMs,
+                isActive: true,
+                isPast: false,
+                effectivePositionMs: liveEffectivePos,
+                preferences: preferences,
+                themeColors: themeColors,
+                showTranslation: showTranslation,
+                showPhonetic: showPhonetic
+            )
+        }
+    }
+}
+
+/// 仅对「当前活跃器乐间奏行」独立驱动呼吸光点，非活跃间奏保持静态零重绘。
+private struct ActiveInterludeTimelineRow: View {
+    let timeline: LyricTimeline
+    let itemIndex: Int
+    let fallbackEffectivePositionMs: Int64
+    let effectiveLyricOffsetMs: Int64
+    let isPlaying: Bool
+    let shouldTick: Bool
+    let livePositionMsProvider: @MainActor () -> Int64
+    let alignment: LyricAlignment
+    let primaryColor: Color
+    let secondaryColor: Color
+    let onTapSkipToNextVocal: () -> Void
+
+    var body: some View {
+        TimelineView(.animation(paused: !shouldTick)) { _ in
+            let liveEffectivePos: Int64 = isPlaying
+                ? max(0, livePositionMsProvider() + effectiveLyricOffsetMs)
+                : fallbackEffectivePositionMs
+            let prog = Double(timeline.interludeProgress(atItemIndex: itemIndex, positionMs: liveEffectivePos))
+            LyricInterludeDotsView(
+                progress: prog,
+                alignment: alignment,
+                primaryColor: primaryColor,
+                secondaryColor: secondaryColor,
+                dotSize: 10.5,
+                isActive: true,
+                onTapSkipToNextVocal: onTapSkipToNextVocal
+            )
+        }
+    }
+}
+
+// MARK: - Lyric Dock Components & Minimalist Single-Row Bottom Bar
+
+/// 歌词页右下悬浮 Liquid Glass / 通透毛玻璃圆角控制按钮（44×44，连续圆角 16pt）。
 private struct LyricRightDockGlassButton<Content: View>: View {
     let active: Bool
     let activeColor: Color
+    let activeTintSRGB: SRGBColor
     let action: () -> Void
     @ViewBuilder let content: () -> Content
 
     var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
         Button(action: action) {
-            ZStack {
-                RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    .fill(active ? activeColor.opacity(0.28) : Color.white.opacity(0.11))
-                content()
+            BreezeFrostedSurface(
+                variant: .floatingCapsule,
+                shape: shape,
+                coverTint: active ? activeTintSRGB : nil,
+                isInteractive: true
+            ) {
+                ZStack {
+                    if active {
+                        shape.fill(activeColor.opacity(0.24))
+                    }
+                    content()
+                }
+                .frame(width: 44, height: 44)
             }
-            .frame(width: 42, height: 42)
-            .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .frame(width: 44, height: 44)
+            .contentShape(shape)
+            .environment(\.breezeIsDarkTheme, true)
             .animation(.easeInOut(duration: 0.2), value: active)
         }
         .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.86))
@@ -1676,11 +1876,15 @@ private struct LyricPageMinimalBottomBar: View {
                 )
 
                 VStack(spacing: 3) {
+                    let elapsedSecBucket = Int(displayPosMs / 1000)
+                    let numAnim: Animation? = reduceMotion ? nil : .snappy(duration: 0.16)
                     HStack {
                         Text(PlayerFormatting.formatDuration(displayPosMs))
                             .font(.system(size: 10.5, weight: isDragging ? .bold : .medium, design: .rounded))
                             .foregroundStyle(isDragging ? accentColor : Color.white.opacity(0.58))
                             .monospacedDigit()
+                            .contentTransition(.numericText())
+                            .animation(numAnim, value: elapsedSecBucket)
 
                         Spacer(minLength: 8)
 
@@ -1694,9 +1898,9 @@ private struct LyricPageMinimalBottomBar: View {
                     GeometryReader { railGeo in
                         let trackWidth = max(railGeo.size.width, 1)
                         let activeWidth = trackWidth * CGFloat(effectiveFraction)
-                        let railHeight: CGFloat = isDragging ? 6.5 : 3.5
-                        let cursorWidth: CGFloat = isDragging ? 13.0 : 8.5
-                        let cursorHeight: CGFloat = isDragging ? 8.5 : 5.0
+                        let railHeight: CGFloat = isDragging ? 7.5 : 3.8
+                        let cursorWidth: CGFloat = isDragging ? 13.0 : 0.01
+                        let cursorHeight: CGFloat = isDragging ? 9.0 : 0.01
                         let cursorX = min(max(activeWidth - cursorWidth * 0.5, 0), max(0, trackWidth - cursorWidth))
                         let railAnimation: Animation? = reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.74)
 
@@ -1710,7 +1914,7 @@ private struct LyricPageMinimalBottomBar: View {
                                     .fill(
                                         LinearGradient(
                                             colors: [
-                                                accentColor.opacity(0.55),
+                                                accentColor.opacity(0.58),
                                                 accentColor,
                                                 Color.white
                                             ],
@@ -1724,9 +1928,10 @@ private struct LyricPageMinimalBottomBar: View {
                             Capsule(style: .continuous)
                                 .fill(Color.white)
                                 .frame(width: cursorWidth, height: cursorHeight)
+                                .opacity(isDragging ? 1.0 : 0.0)
                                 .shadow(
-                                    color: Color.white.opacity(isDragging ? 0.68 : 0.45),
-                                    radius: isDragging ? 6 : 3.5,
+                                    color: Color.white.opacity(isDragging ? 0.68 : 0.0),
+                                    radius: isDragging ? 6 : 0,
                                     x: 0,
                                     y: 0
                                 )

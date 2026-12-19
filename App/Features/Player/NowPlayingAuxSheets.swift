@@ -45,14 +45,7 @@ internal struct BreezePlayerSheetScaffold<HeaderTrailing: View, Content: View>: 
                 .ignoresSafeArea()
 
             VStack(spacing: 0) {
-                // 顶部抓取把手
-                Capsule(style: .continuous)
-                    .fill(primaryInk.opacity(0.22))
-                    .frame(width: 38, height: 4.5)
-                    .padding(.top, 10)
-                    .padding(.bottom, 10)
-
-                // 标题栏（无底部分隔线，纯留白呼吸分离）
+                // 标题栏（采用系统标准 .presentationDragIndicator(.visible)，不再重复手绘抓手条）
                 HStack(spacing: 10) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(title)
@@ -77,16 +70,20 @@ internal struct BreezePlayerSheetScaffold<HeaderTrailing: View, Content: View>: 
                     } label: {
                         Image(systemName: "xmark")
                             .font(.system(size: 13, weight: .bold))
-                            .foregroundStyle(primaryInk.opacity(0.82))
+                            .foregroundStyle(primaryInk.opacity(0.84))
                             .frame(width: 30, height: 30)
                             .background(Circle().fill(primaryInk.opacity(roles.isDark ? 0.12 : 0.08)))
+                            .frame(width: 44, height: 44)
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(BreezeSoftPressButtonStyle())
                     .accessibilityLabel(breezeText("关闭\(title)", "Close \(title)", isEnglish: isEnglish))
                     .accessibilityIdentifier("breeze.player.sheet.close")
                 }
-                .padding(.horizontal, 20)
-                .padding(.bottom, 10)
+                .padding(.top, 18)
+                .padding(.leading, 20)
+                .padding(.trailing, 13)
+                .padding(.bottom, 8)
 
                 content()
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -261,8 +258,8 @@ public struct PlayQueueSheet: View {
                                 .padding(.horizontal, 28)
                         }
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    } else if isEditingOrder {
-                        // 仅拖拽排序模式挂载系统 List + .onMove，零系统分隔线
+                    } else {
+                        // Apple Music 式透明背景原生 List：常规态即支持左滑移除 (.swipeActions) + 长按拖拽重排 (.onMove)，切换排序态展开三道杠手柄
                         ScrollViewReader { proxy in
                             List {
                                 ForEach(Array(state.queue.enumerated()), id: \.element.id) { idx, song in
@@ -272,11 +269,30 @@ public struct PlayQueueSheet: View {
                                         song: song,
                                         isCurrent: isCurrent,
                                         isPlaying: state.isPlaying,
-                                        showRemoveButton: false,
+                                        showRemoveButton: !isEditingOrder,
                                         primaryInk: primaryInk,
                                         secondaryInk: secondaryInk
                                     )
-                                    .listRowInsets(EdgeInsets(top: 3, leading: 14, bottom: 3, trailing: 14))
+                                    .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                                    .onTapGesture {
+                                        guard !isEditingOrder else { return }
+                                        BreezeHaptics.selection()
+                                        bindings.actions.onPlayQueueSong(song)
+                                    }
+                                    .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+                                        if !isEditingOrder {
+                                            Button(role: .destructive) {
+                                                BreezeHaptics.lightImpact(intensity: 0.65)
+                                                bindings.actions.onRemoveFromQueue(song)
+                                            } label: {
+                                                Label(
+                                                    breezeText("移除", "Remove", isEnglish: isEnglish),
+                                                    systemImage: "trash"
+                                                )
+                                            }
+                                        }
+                                    }
+                                    .listRowInsets(EdgeInsets(top: 3, leading: 12, bottom: 3, trailing: 12))
                                     .listRowBackground(Color.clear)
                                     .listRowSeparator(.hidden)
                                     .id(song.id)
@@ -292,48 +308,8 @@ public struct PlayQueueSheet: View {
                             }
                             .listStyle(.plain)
                             .scrollContentBackground(.hidden)
-                            .environment(\.editMode, .constant(.active))
-                            .onAppear {
-                                if let curId = state.currentSong?.id {
-                                    proxy.scrollTo(curId, anchor: .center)
-                                }
-                            }
-                            .onChange(of: locateTrigger) { _, _ in
-                                if let curId = state.currentSong?.id {
-                                    withAnimation(BreezeMotion.lyricSmoothScroll) {
-                                        proxy.scrollTo(curId, anchor: .center)
-                                    }
-                                }
-                            }
-                        }
-                    } else {
-                        // 常规浏览模式：无边框 ScrollView + LazyVStack，彻底消除系统 List 分隔线与高亮铬皮
-                        ScrollViewReader { proxy in
-                            ScrollView(.vertical, showsIndicators: false) {
-                                LazyVStack(spacing: 4) {
-                                    ForEach(Array(state.queue.enumerated()), id: \.element.id) { idx, song in
-                                        let isCurrent = song.id == state.currentSong?.id || idx == state.currentIndex
-                                        queueTrackRow(
-                                            index: idx,
-                                            song: song,
-                                            isCurrent: isCurrent,
-                                            isPlaying: state.isPlaying,
-                                            showRemoveButton: true,
-                                            primaryInk: primaryInk,
-                                            secondaryInk: secondaryInk
-                                        )
-                                        .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-                                        .onTapGesture {
-                                            BreezeHaptics.selection()
-                                            bindings.actions.onPlayQueueSong(song)
-                                        }
-                                        .id(song.id)
-                                    }
-                                }
-                                .padding(.horizontal, 12)
-                                .padding(.top, 4)
-                                .padding(.bottom, 22)
-                            }
+                            .contentMargins(.bottom, 20, for: .scrollContent)
+                            .environment(\.editMode, .constant(isEditingOrder ? .active : .inactive))
                             .onAppear {
                                 if let curId = state.currentSong?.id {
                                     proxy.scrollTo(curId, anchor: .center)
@@ -486,8 +462,9 @@ public struct PlayQueueSheet: View {
                         .font(.system(size: 11.5, weight: .semibold))
                         .foregroundStyle(secondaryInk)
                         .frame(width: 28, height: 28)
+                        .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.borderless)
                 .accessibilityLabel(breezeText("从队列移除 \(song.title)", "Remove \(song.title)", isEnglish: isEnglish))
             }
         }
@@ -970,10 +947,10 @@ public struct PlayerMoreControlSheet: View {
     private func sleepTimerShortBadge(_ timer: SleepTimerState) -> String? {
         guard timer.isActive else { return nil }
         if timer.pendingStopAtTrackEnd && timer.remainingSeconds == 0 {
-            return "播完停"
+            return breezeText("播完停", "End", isEnglish: isEnglish)
         }
         let m = max(1, (timer.remainingSeconds + 59) / 60)
-        return "\(m)分"
+        return breezeText("\(m)分", "\(m)m", isEnglish: isEnglish)
     }
 }
 
@@ -1061,13 +1038,23 @@ public struct QualitySelectSheet: View {
     private func qualitySubtitle(_ quality: AudioQuality, supported: Bool) -> String {
         let base: String
         switch quality {
-        case .standard: base = "128 kbps · 极省流量快速起播"
-        case .high: base = "320 kbps · 均衡清晰高品流"
-        case .lossless: base = "FLAC 无损 · CD 级母带细节保留"
-        case .hiRes: base = "24-bit 高解析 · 丰富高频泛音延伸"
-        case .viperAtmos: base = "全景声多维空间封装"
+        case .standard:
+            base = breezeText("128 kbps · 极省流量快速起播", "128 kbps · Data-saving fast start", isEnglish: isEnglish)
+        case .high:
+            base = breezeText("320 kbps · 均衡清晰高品流", "320 kbps · Crisp high-bitrate stream", isEnglish: isEnglish)
+        case .lossless:
+            base = breezeText("FLAC 无损 · CD 级母带细节保留", "FLAC Lossless · CD-grade master detail", isEnglish: isEnglish)
+        case .hiRes:
+            base = breezeText("24-bit 高解析 · 丰富高频泛音延伸", "24-bit Hi-Res · Extended harmonic detail", isEnglish: isEnglish)
+        case .viperAtmos:
+            base = breezeText("全景声多维空间封装", "Spatial Atmos multi-dimensional mix", isEnglish: isEnglish)
         }
-        return supported ? base : "\(base)（如当前曲无此档将自动顺滑回退）"
+        if supported { return base }
+        return breezeText(
+            "\(base)（如当前曲无此档将自动顺滑回退）",
+            "\(base) (auto-fallback if unavailable)",
+            isEnglish: isEnglish
+        )
     }
 }
 
@@ -1164,7 +1151,7 @@ public struct SpeedPitchSheet: View {
                     // 2. 独立半音升降调模块 (-12 .. +12 st)
                     VStack(alignment: .leading, spacing: 10) {
                         HStack {
-                            Text("升降调（半音）")
+                            Text(breezeText("升降调（半音）", "Pitch (Semitones)", isEnglish: isEnglish))
                                 .font(.system(size: 15, weight: .bold, design: .rounded))
                                 .foregroundStyle(primaryInk)
                             Spacer()
@@ -1197,7 +1184,7 @@ public struct SpeedPitchSheet: View {
                                     BreezeHaptics.selection()
                                     bindings.actions.onSetPitchSemitones(st)
                                 } label: {
-                                    Text(st == 0 ? "原调" : String(format: "%+.0f", st))
+                                    Text(st == 0 ? breezeText("原调", "0", isEnglish: isEnglish) : String(format: "%+.0f", st))
                                         .font(.system(size: 12, weight: .semibold, design: .rounded).monospacedDigit())
                                         .foregroundStyle(selected ? roles.onPrimary : primaryInk)
                                         .frame(maxWidth: .infinity)
@@ -1214,10 +1201,10 @@ public struct SpeedPitchSheet: View {
                     // 3. 变速连带变调（复古磁带/黑胶加速感）
                     HStack {
                         VStack(alignment: .leading, spacing: 3) {
-                            Text("变速连带变调")
+                            Text(breezeText("变速连带变调", "Link Pitch to Speed", isEnglish: isEnglish))
                                 .font(.system(size: 14.5, weight: .semibold))
                                 .foregroundStyle(primaryInk)
-                            Text("模拟实体黑胶变速时音高随转速同步变化的听感")
+                            Text(breezeText("模拟实体黑胶变速时音高随转速同步变化的听感", "Simulate analog vinyl pitch shift as speed changes", isEnglish: isEnglish))
                                 .font(.system(size: 12))
                                 .foregroundStyle(secondaryInk)
                         }
@@ -1284,12 +1271,15 @@ public struct SleepTimerSheet: View {
                                 Text(activeStatusText(timer))
                                     .font(.system(size: 16, weight: .bold, design: .rounded).monospacedDigit())
                                     .foregroundStyle(primaryInk)
-                                Text(timer.isInFinalFade ? "最后 5 秒平滑渐弱淡出中…" : "将在倒计时结束时自动平滑停播")
+                                Text(timer.isInFinalFade
+                                    ? breezeText("最后 5 秒平滑渐弱淡出中…", "Fading out smoothly over the last 5s…", isEnglish: isEnglish)
+                                    : breezeText("将在倒计时结束时自动平滑停播", "Will gently pause when countdown ends", isEnglish: isEnglish)
+                                )
                                     .font(.system(size: 12))
                                     .foregroundStyle(secondaryInk)
                             }
                             Spacer()
-                            Button("取消定时") {
+                            Button(breezeText("取消定时", "Cancel", isEnglish: isEnglish)) {
                                 BreezeHaptics.selection()
                                 bindings.actions.onCancelSleepTimer()
                             }
@@ -1314,7 +1304,7 @@ public struct SleepTimerSheet: View {
                                 VStack(spacing: 2) {
                                     Text("\(mins)")
                                         .font(.system(size: 20, weight: .bold, design: .rounded))
-                                    Text("分钟")
+                                    Text(breezeText("分钟", "min", isEnglish: isEnglish))
                                         .font(.system(size: 11.5))
                                         .foregroundStyle(secondaryInk)
                                 }
@@ -1333,7 +1323,7 @@ public struct SleepTimerSheet: View {
                             VStack(spacing: 2) {
                                 Image(systemName: "music.note")
                                     .font(.system(size: 18, weight: .semibold))
-                                Text("播完本曲")
+                                Text(breezeText("播完本曲", "End Track", isEnglish: isEnglish))
                                     .font(.system(size: 11.5, weight: .semibold))
                             }
                             .foregroundStyle(timer.pendingStopAtTrackEnd && timer.remainingSeconds == 0 ? roles.onPrimary : primaryInk)
@@ -1350,11 +1340,11 @@ public struct SleepTimerSheet: View {
                     // 自定义分钟滑块
                     VStack(alignment: .leading, spacing: 10) {
                         HStack {
-                            Text("自定义时长")
+                            Text(breezeText("自定义时长", "Custom Duration", isEnglish: isEnglish))
                                 .font(.system(size: 14.5, weight: .semibold))
                                 .foregroundStyle(primaryInk)
                             Spacer()
-                            Text("\(Int(customMinutes)) 分钟")
+                            Text(breezeText("\(Int(customMinutes)) 分钟", "\(Int(customMinutes)) min", isEnglish: isEnglish))
                                 .font(.system(size: 14, weight: .bold, design: .rounded).monospacedDigit())
                                 .foregroundStyle(roles.controlAccent)
                         }
@@ -1364,7 +1354,7 @@ public struct SleepTimerSheet: View {
                             BreezeHaptics.lightImpact()
                             bindings.actions.onSetSleepTimer(Int(customMinutes), timer.stopAfterCurrentSong)
                         } label: {
-                            Text("启用 \(Int(customMinutes)) 分钟定时关闭")
+                            Text(breezeText("启用 \(Int(customMinutes)) 分钟定时关闭", "Start \(Int(customMinutes)) min Timer", isEnglish: isEnglish))
                                 .font(.system(size: 14, weight: .bold, design: .rounded))
                                 .foregroundStyle(roles.onPrimary)
                                 .frame(maxWidth: .infinity)
@@ -1379,10 +1369,10 @@ public struct SleepTimerSheet: View {
                     // 倒计时结束后播完当前曲停止开关
                     HStack {
                         VStack(alignment: .leading, spacing: 3) {
-                            Text("倒计时结束播完当前歌曲再停")
+                            Text(breezeText("倒计时结束播完当前歌曲再停", "Finish Current Track", isEnglish: isEnglish))
                                 .font(.system(size: 14.5, weight: .semibold))
                                 .foregroundStyle(primaryInk)
-                            Text("避免在副歌高潮处突然中断")
+                            Text(breezeText("避免在副歌高潮处突然中断", "Avoid pausing abruptly mid-chorus", isEnglish: isEnglish))
                                 .font(.system(size: 12))
                                 .foregroundStyle(secondaryInk)
                         }
@@ -1409,9 +1399,11 @@ public struct SleepTimerSheet: View {
         if timer.remainingSeconds > 0 {
             let mins = timer.remainingSeconds / 60
             let secs = timer.remainingSeconds % 60
-            return String(format: "剩余 %02lld:%02lld", mins, secs)
+            return isEnglish
+                ? String(format: "%02lld:%02lld left", mins, secs)
+                : String(format: "剩余 %02lld:%02lld", mins, secs)
         }
-        return "待当前歌曲播完后自动暂停"
+        return breezeText("待当前歌曲播完后自动暂停", "Pauses after current track ends", isEnglish: isEnglish)
     }
 }
 
@@ -1440,16 +1432,16 @@ public struct SongDetailSheet: View {
         let cardFill = primaryInk.opacity(roles.isDark ? 0.07 : 0.05)
 
         let rows: [(String, String)] = [
-            ("歌曲名", song.title),
-            ("歌手", detail.singerName),
-            ("专辑", detail.albumName),
-            ("音质规格", detail.audioQuality),
-            ("采样 / 位深", detail.sampleRate),
-            ("参考码率", detail.bitRate),
-            ("文件体积", detail.fileSize),
-            ("发行时间", detail.publishTime),
-            ("发行厂牌", detail.company),
-            ("音频标识", detail.fileHash.isEmpty ? song.id : detail.fileHash)
+            (breezeText("歌曲名", "Title", isEnglish: isEnglish), song.title),
+            (breezeText("歌手", "Artist", isEnglish: isEnglish), detail.singerName),
+            (breezeText("专辑", "Album", isEnglish: isEnglish), detail.albumName),
+            (breezeText("音质规格", "Audio Quality", isEnglish: isEnglish), detail.audioQuality),
+            (breezeText("采样 / 位深", "Sample / Depth", isEnglish: isEnglish), detail.sampleRate),
+            (breezeText("参考码率", "Bitrate", isEnglish: isEnglish), detail.bitRate),
+            (breezeText("文件体积", "File Size", isEnglish: isEnglish), detail.fileSize),
+            (breezeText("发行时间", "Release Date", isEnglish: isEnglish), detail.publishTime),
+            (breezeText("发行厂牌", "Label", isEnglish: isEnglish), detail.company),
+            (breezeText("音频标识", "Audio ID", isEnglish: isEnglish), detail.fileHash.isEmpty ? song.id : detail.fileHash)
         ]
 
         BreezePlayerSheetScaffold(
@@ -1498,7 +1490,7 @@ public struct SongDetailSheet: View {
                                 Spacer(minLength: 8)
 
                                 Text(pair.1.isEmpty ? "—" : pair.1)
-                                    .font(.system(size: 13.5, weight: .semibold, design: pair.0 == "音频标识" ? .monospaced : .default))
+                                    .font(.system(size: 13.5, weight: .semibold, design: idx == rows.count - 1 ? .monospaced : .default))
                                     .foregroundStyle(primaryInk)
                                     .multilineTextAlignment(.trailing)
                                     .lineLimit(2)
@@ -1511,7 +1503,7 @@ public struct SongDetailSheet: View {
                                 UIPasteboard.general.string = pair.1
                                 #endif
                                 BreezeHaptics.selection()
-                                onToast("已复制\(pair.0)")
+                                onToast(breezeText("已复制\(pair.0)", "Copied \(pair.0)", isEnglish: isEnglish))
                             }
 
                             if idx < rows.count - 1 {
@@ -1567,10 +1559,10 @@ public struct SongDownloadSheet: View {
                     Image(systemName: "lock.shield")
                         .font(.system(size: 36))
                         .foregroundStyle(secondaryInk)
-                    Text("下载功能已关闭")
+                    Text(breezeText("下载功能已关闭", "Downloads Disabled", isEnglish: isEnglish))
                         .font(.system(size: 16, weight: .bold))
                         .foregroundStyle(primaryInk)
-                    Text("如需使用，请前往「设置 → 权限与隐私中心」手动开启。")
+                    Text(breezeText("如需使用，请前往「设置 → 权限与隐私中心」手动开启。", "Enable this manually in Settings → Permissions & Privacy.", isEnglish: isEnglish))
                         .font(.system(size: 13))
                         .foregroundStyle(secondaryInk)
                         .multilineTextAlignment(.center)
@@ -1580,7 +1572,7 @@ public struct SongDownloadSheet: View {
                 ScrollView {
                     VStack(spacing: 16) {
                         VStack(alignment: .leading, spacing: 8) {
-                            Text("选择下载音质")
+                            Text(breezeText("选择下载音质", "Select Download Quality", isEnglish: isEnglish))
                                 .font(.system(size: 13, weight: .semibold))
                                 .foregroundStyle(secondaryInk)
 
@@ -1612,9 +1604,9 @@ public struct SongDownloadSheet: View {
                         }
 
                         VStack(spacing: 10) {
-                            downloadToggleRow("内嵌 1000P 高清专辑封面", isOn: $options.embedHdCover, primaryInk: primaryInk)
-                            downloadToggleRow("内嵌同步双语歌词标签", isOn: $options.embedLyrics, primaryInk: primaryInk)
-                            downloadToggleRow("额外保存独立 .lrc 歌词文件", isOn: $options.saveStandaloneLrcFile, primaryInk: primaryInk)
+                            downloadToggleRow(breezeText("内嵌 1000P 高清专辑封面", "Embed 1000P HD Artwork", isEnglish: isEnglish), isOn: $options.embedHdCover, primaryInk: primaryInk)
+                            downloadToggleRow(breezeText("内嵌同步双语歌词标签", "Embed Synced Lyrics Tag", isEnglish: isEnglish), isOn: $options.embedLyrics, primaryInk: primaryInk)
+                            downloadToggleRow(breezeText("额外保存独立 .lrc 歌词文件", "Save Standalone .lrc File", isEnglish: isEnglish), isOn: $options.saveStandaloneLrcFile, primaryInk: primaryInk)
                         }
                         .padding(14)
                         .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(cardFill))
@@ -1629,7 +1621,7 @@ public struct SongDownloadSheet: View {
                         } label: {
                             HStack(spacing: 6) {
                                 Image(systemName: "arrow.down.circle.fill")
-                                Text("开始下载 · \(selectedQuality.shortBadge)")
+                                Text(breezeText("开始下载 · \(selectedQuality.shortBadge)", "Download · \(selectedQuality.shortBadge)", isEnglish: isEnglish))
                             }
                             .font(.system(size: 15, weight: .bold, design: .rounded))
                             .foregroundStyle(roles.onPrimary)
@@ -1744,8 +1736,8 @@ public struct LyricSettingsSheet: View {
                         LazyVGrid(columns: gridCols, spacing: 10) {
                             gridToggleCard(
                                 icon: "sparkles",
-                                title: "逐字流光",
-                                subtitle: "KRC 逐字扫光微抬",
+                                title: breezeText("逐字流光", "Karaoke Glow", isEnglish: isEnglish),
+                                subtitle: breezeText("KRC 逐字扫光微抬", "Word-by-word sweep & lift", isEnglish: isEnglish),
                                 isOn: prefs.wordByWord,
                                 primaryInk: primaryInk,
                                 secondaryInk: secondaryInk,
@@ -1758,8 +1750,8 @@ public struct LyricSettingsSheet: View {
 
                             gridToggleCard(
                                 icon: "camera.aperture",
-                                title: "景深模糊",
-                                subtitle: "非焦点行距离虚化",
+                                title: breezeText("景深模糊", "Depth Blur", isEnglish: isEnglish),
+                                subtitle: breezeText("非焦点行距离虚化", "Distance-based bokeh blur", isEnglish: isEnglish),
                                 isOn: prefs.blurEnabled,
                                 primaryInk: primaryInk,
                                 secondaryInk: secondaryInk,
@@ -1772,8 +1764,8 @@ public struct LyricSettingsSheet: View {
 
                             gridToggleCard(
                                 icon: "character.book.closed",
-                                title: "双语译文",
-                                subtitle: "外语歌曲译文对照",
+                                title: breezeText("双语译文", "Translation", isEnglish: isEnglish),
+                                subtitle: breezeText("外语歌曲译文对照", "Bilingual translated lines", isEnglish: isEnglish),
                                 isOn: prefs.showTranslation,
                                 primaryInk: primaryInk,
                                 secondaryInk: secondaryInk,
@@ -1786,8 +1778,8 @@ public struct LyricSettingsSheet: View {
 
                             gridToggleCard(
                                 icon: "abc",
-                                title: "罗马音注音",
-                                subtitle: "日韩粤拼辅助跟唱",
+                                title: breezeText("罗马音注音", "Phonetics", isEnglish: isEnglish),
+                                subtitle: breezeText("日韩粤拼辅助跟唱", "Romaji & pronunciation guide", isEnglish: isEnglish),
                                 isOn: prefs.showPhonetic,
                                 primaryInk: primaryInk,
                                 secondaryInk: secondaryInk,
@@ -1803,7 +1795,7 @@ public struct LyricSettingsSheet: View {
                     // 3. 排版对齐 & 字号/行距调节
                     VStack(spacing: 12) {
                         HStack {
-                            Text("排版对齐")
+                            Text(breezeText("排版对齐", "Alignment", isEnglish: isEnglish))
                                 .font(.system(size: 14, weight: .semibold))
                                 .foregroundStyle(primaryInk)
                             Spacer()
@@ -1829,7 +1821,7 @@ public struct LyricSettingsSheet: View {
                         }
 
                         lyricSliderRow(
-                            title: "主歌词字号",
+                            title: breezeText("主歌词字号", "Lyric Font Size", isEnglish: isEnglish),
                             valueText: "\(Int(prefs.fontSize)) pt",
                             value: Binding(
                                 get: { Double(prefs.fontSize) },
@@ -1845,7 +1837,7 @@ public struct LyricSettingsSheet: View {
                         )
 
                         lyricSliderRow(
-                            title: "歌词行距",
+                            title: breezeText("歌词行距", "Line Spacing", isEnglish: isEnglish),
                             valueText: "\(Int(prefs.lineSpacing)) pt",
                             value: Binding(
                                 get: { Double(prefs.lineSpacing) },
@@ -1861,7 +1853,7 @@ public struct LyricSettingsSheet: View {
                         )
 
                         lyricSliderRow(
-                            title: "背景压暗",
+                            title: breezeText("背景压暗", "Background Dim", isEnglish: isEnglish),
                             valueText: "\(Int((prefs.backgroundDim * 100).rounded()))%",
                             value: Binding(
                                 get: { Double(prefs.backgroundDim) },
@@ -1883,10 +1875,13 @@ public struct LyricSettingsSheet: View {
                     VStack(alignment: .leading, spacing: 12) {
                         HStack {
                             VStack(alignment: .leading, spacing: 2) {
-                                Text("蓝牙延迟自动校准")
+                                Text(breezeText("蓝牙延迟自动校准", "Bluetooth Latency Sync", isEnglish: isEnglish))
                                     .font(.system(size: 14.5, weight: .semibold))
                                     .foregroundStyle(primaryInk)
-                                Text(extras.isBluetoothOutputConnected ? "蓝牙音频已连接 · 实时补偿生效" : "未连接蓝牙 · 连接后自动叠加生效")
+                                Text(extras.isBluetoothOutputConnected
+                                    ? breezeText("蓝牙音频已连接 · 实时补偿生效", "Bluetooth connected · Live offset active", isEnglish: isEnglish)
+                                    : breezeText("未连接蓝牙 · 连接后自动叠加生效", "No Bluetooth · Applies when connected", isEnglish: isEnglish)
+                                )
                                     .font(.system(size: 11.5))
                                     .foregroundStyle(extras.isBluetoothOutputConnected ? roles.controlAccent : secondaryInk)
                             }
@@ -1905,7 +1900,7 @@ public struct LyricSettingsSheet: View {
                         }
 
                         lyricSliderRow(
-                            title: "蓝牙补偿值",
+                            title: breezeText("蓝牙补偿值", "Bluetooth Offset", isEnglish: isEnglish),
                             valueText: String(format: "%+lld ms", prefs.bluetoothOffsetMs),
                             value: Binding(
                                 get: { Double(prefs.bluetoothOffsetMs) },
@@ -1926,7 +1921,7 @@ public struct LyricSettingsSheet: View {
                         .opacity(prefs.bluetoothOffsetEnabled ? 1.0 : 0.45)
 
                         lyricSliderRow(
-                            title: "本曲手动偏移",
+                            title: breezeText("本曲手动偏移", "Track Manual Offset", isEnglish: isEnglish),
                             valueText: String(format: "%+lld ms", prefs.offsetMs),
                             value: Binding(
                                 get: { Double(prefs.offsetMs) },
@@ -1952,10 +1947,10 @@ public struct LyricSettingsSheet: View {
                     VStack(spacing: 12) {
                         HStack {
                             VStack(alignment: .leading, spacing: 2) {
-                                Text("画中画 (PiP) 悬浮逐字歌词")
+                                Text(breezeText("画中画 (PiP) 悬浮逐字歌词", "PiP Floating Karaoke Lyrics", isEnglish: isEnglish))
                                     .font(.system(size: 14.5, weight: .semibold))
                                     .foregroundStyle(primaryInk)
-                                Text("切到桌面或其他 App 时悬浮展示 60fps 逐字歌词")
+                                Text(breezeText("切到桌面或其他 App 时悬浮展示 60fps 逐字歌词", "Float 60fps word-synced lyrics over other apps", isEnglish: isEnglish))
                                     .font(.system(size: 11.5))
                                     .foregroundStyle(secondaryInk)
                             }
@@ -1975,10 +1970,10 @@ public struct LyricSettingsSheet: View {
 
                         HStack {
                             VStack(alignment: .leading, spacing: 2) {
-                                Text("锁屏与蓝牙 AVRCP 标题歌词")
+                                Text(breezeText("锁屏与蓝牙 AVRCP 标题歌词", "Lock Screen & AVRCP Lyrics", isEnglish: isEnglish))
                                     .font(.system(size: 14.5, weight: .semibold))
                                     .foregroundStyle(primaryInk)
-                                Text("通过系统媒体元数据向车载屏幕或蓝牙仪表同步当前句")
+                                Text(breezeText("通过系统媒体元数据向车载屏幕或蓝牙仪表同步当前句", "Sync current lyric line to Bluetooth displays", isEnglish: isEnglish))
                                     .font(.system(size: 11.5))
                                     .foregroundStyle(secondaryInk)
                             }
@@ -1998,10 +1993,10 @@ public struct LyricSettingsSheet: View {
 
                         HStack {
                             VStack(alignment: .leading, spacing: 2) {
-                                Text("歌词页保持屏幕常亮")
+                                Text(breezeText("歌词页保持屏幕常亮", "Keep Screen Awake on Lyrics", isEnglish: isEnglish))
                                     .font(.system(size: 14.5, weight: .semibold))
                                     .foregroundStyle(primaryInk)
-                                Text("跟唱或练歌期间自动防止熄屏")
+                                Text(breezeText("跟唱或练歌期间自动防止熄屏", "Prevent auto-lock while reading lyrics", isEnglish: isEnglish))
                                     .font(.system(size: 11.5))
                                     .foregroundStyle(secondaryInk)
                             }

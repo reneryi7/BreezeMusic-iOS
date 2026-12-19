@@ -72,7 +72,7 @@ public struct AudioEffectWorkbenchView: View {
                         accent: accent
                     )
                     .padding(.horizontal, 16)
-                    .padding(.top, 12)
+                    .padding(.top, 20)
                     .padding(.bottom, 8)
 
                     // 2. 四维声学进度条总览卡片 (1:1 Android CompactAcousticSummaryStrip)

@@ -329,7 +329,7 @@ public struct MasterVinylTurntableView: View {
                     guard canSwipeSwitch else { return }
                     let dx = value.translation.width
                     let dy = value.translation.height
-                    guard abs(dx) > abs(dy) * 1.25 else { return }
+                    guard abs(dx) > abs(dy) * 1.35 else { return }
                     if !isSwipeDragging {
                         isSwipeDragging = true
                         animateTonearm(engaged: false)
@@ -1193,7 +1193,7 @@ public struct PrismSquareCoverView: View {
                         guard canSwipeSwitch else { return }
                         let dx = value.translation.width
                         let dy = value.translation.height
-                        guard abs(dx) > abs(dy) * 1.25 else { return }
+                        guard abs(dx) > abs(dy) * 1.35 else { return }
                         swipeOffsetX = CGFloat(tanh(Double(dx) / 135.0)) * (size * 0.24)
                         let crossed = abs(dx) >= 72
                         if crossed != swipeCrossed {
@@ -1203,8 +1203,10 @@ public struct PrismSquareCoverView: View {
                     }
                     .onEnded { value in
                         let dx = value.translation.width
-                        let prev = canSwipeSwitch && dx >= 72
-                        let next = canSwipeSwitch && dx <= -72
+                        let dy = value.translation.height
+                        let isHorizontalDominant = abs(dx) > abs(dy) * 1.35
+                        let prev = canSwipeSwitch && isHorizontalDominant && dx >= 72
+                        let next = canSwipeSwitch && isHorizontalDominant && dx <= -72
                         swipeCrossed = false
                         withAnimation(BreezeMotion.resolved(BreezeMotion.gentleBounce, reducedMotion: reduceMotion)) {
                             swipeOffsetX = 0
