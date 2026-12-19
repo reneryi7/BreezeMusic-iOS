@@ -4,9 +4,9 @@ import XCTest
 /// Automated cold-start UI smoke & multi-screen visual acceptance suite for BreezeMusic-iOS.
 ///
 /// Launches the real app with `-BreezeUITestMode` and deterministic offline preview state
-/// (`-BreezeUITestSeedDemoPlayer`) so CI can verify core navigation flows and export full-resolution
-/// PNG screenshots for both iPhone (Dark & Light) and iPad Landscape Dual-Pane without requiring a
-/// physical iOS device or third-party account login.
+/// (`-BreezeUITestSeedDemoPlayer`) so CI can verify core navigation flows, secondary detail pages,
+/// live bilingual switching, and export 29 full-resolution PNG screenshots across iPhone (Dark &
+/// Light) and iPad (Landscape Dual-Pane & Portrait Side Nav) without requiring a physical device.
 final class BreezeMusicUITests: XCTestCase {
 
     override func setUpWithError() throws {
@@ -41,6 +41,48 @@ final class BreezeMusicUITests: XCTestCase {
         )
         captureScreenshot(named: "01_iphone_dark_discover")
 
+        // 1b. Discover Secondary Pages (P3: Daily Recommend, New Song Express, Rank Square, Radio Square, Inspiration Playlists)
+        let dailyBanner = app.descendants(matching: .any)["breeze.discover.dailyBanner"].firstMatch
+        XCTAssertTrue(dailyBanner.waitForExistence(timeout: 10), "Daily Recommend hero banner should appear")
+        dailyBanner.coordinate(withNormalizedOffset: CGVector(dx: 0.40, dy: 0.50)).tap()
+        let dailyBackButton = app.buttons["breeze.daily.back"].firstMatch
+        XCTAssertTrue(dailyBackButton.waitForExistence(timeout: 10), "DailyRecommendView back button should appear")
+        captureScreenshot(named: "20_iphone_dark_daily_recommend")
+        tapSafely(dailyBackButton, description: "DailyRecommendView back button")
+        XCTAssertTrue(discoverTab.waitForExistence(timeout: 10), "Discover tab should return after Daily Recommend")
+
+        let newSongsMore = app.buttons["breeze.discover.newSongs.more"].firstMatch
+        scrollIntoSafeTapZoneAndTap(newSongsMore, in: app, description: "Discover New Song Express More button")
+        let newSongBackButton = app.buttons["breeze.newsong.back"].firstMatch
+        XCTAssertTrue(newSongBackButton.waitForExistence(timeout: 10), "NewSongExpressView back button should appear")
+        captureScreenshot(named: "21_iphone_dark_new_song_express")
+        tapSafely(newSongBackButton, description: "NewSongExpressView back button")
+        XCTAssertTrue(discoverTab.waitForExistence(timeout: 10), "Discover tab should return after New Song Express")
+
+        let ranksMore = app.buttons["breeze.discover.ranks.more"].firstMatch
+        scrollIntoSafeTapZoneAndTap(ranksMore, in: app, description: "Discover Top Ranks More button")
+        let rankBackButton = app.buttons["breeze.rank.back"].firstMatch
+        XCTAssertTrue(rankBackButton.waitForExistence(timeout: 10), "RankSquareAndDetailView back button should appear")
+        captureScreenshot(named: "22_iphone_dark_rank_square")
+        tapSafely(rankBackButton, description: "RankSquareAndDetailView back button")
+        XCTAssertTrue(discoverTab.waitForExistence(timeout: 10), "Discover tab should return after Rank Square")
+
+        let radioMore = app.buttons["breeze.discover.radio.more"].firstMatch
+        scrollIntoSafeTapZoneAndTap(radioMore, in: app, description: "Discover Radio Square More button")
+        let radioBackButton = app.buttons["breeze.radio.back"].firstMatch
+        XCTAssertTrue(radioBackButton.waitForExistence(timeout: 10), "RadioSquareView back button should appear")
+        captureScreenshot(named: "23_iphone_dark_radio_square")
+        tapSafely(radioBackButton, description: "RadioSquareView back button")
+        XCTAssertTrue(discoverTab.waitForExistence(timeout: 10), "Discover tab should return after Radio Square")
+
+        let inspirationMore = app.buttons["breeze.discover.inspiration.more"].firstMatch
+        scrollIntoSafeTapZoneAndTap(inspirationMore, in: app, description: "Discover Inspiration Playlists More button")
+        let inspirationBackButton = app.buttons["breeze.inspiration.back"].firstMatch
+        XCTAssertTrue(inspirationBackButton.waitForExistence(timeout: 10), "InspirationPlaylistView back button should appear")
+        captureScreenshot(named: "24_iphone_dark_inspiration_playlists")
+        tapSafely(inspirationBackButton, description: "InspirationPlaylistView back button")
+        XCTAssertTrue(discoverTab.waitForExistence(timeout: 10), "Discover tab should return after Inspiration Playlists")
+
         // 2. Switch to Library home (Dark)
         let libraryTab = app.buttons["breeze.tab.library"].firstMatch
         tapSafely(libraryTab, description: "Library bottom tab")
@@ -56,12 +98,33 @@ final class BreezeMusicUITests: XCTestCase {
         captureScreenshot(named: "03_iphone_dark_search")
         tapSafely(searchBackButton, description: "Search back button")
 
-        // 4. Open Settings screen and dismiss
+        // 4. Open Settings screen, inspect Appearance subpage (P3), and dismiss
         XCTAssertTrue(librarySettingsButton.waitForExistence(timeout: 10), "Library screen should reappear after leaving search")
         tapSafely(librarySettingsButton, description: "Library settings button")
         waitForSettingsScreen(in: app)
         captureScreenshot(named: "04_iphone_dark_settings")
+
+        let appearanceCategoryRow = app.buttons["breeze.settings.category.appearance"].firstMatch
+        tapSafely(appearanceCategoryRow, description: "Settings Appearance category row (dark)")
+        let settingsSubpageBack = app.buttons["breeze.settings.subpage.back"].firstMatch
+        XCTAssertTrue(settingsSubpageBack.waitForExistence(timeout: 10), "SettingsAppearanceView back button should appear")
+        let englishLanguageOption = app.descendants(matching: .any)["breeze.settings.language.en"].firstMatch
+        XCTAssertTrue(englishLanguageOption.waitForExistence(timeout: 8), "In-app English language option should appear in Appearance settings")
+        captureScreenshot(named: "26_iphone_dark_settings_appearance")
+        tapSafely(settingsSubpageBack, description: "SettingsAppearanceView back button (dark)")
+        waitForSettingsScreen(in: app)
         dismissSettings(in: app)
+        XCTAssertTrue(librarySettingsButton.waitForExistence(timeout: 10), "Library screen should reappear after dismissing settings")
+        Thread.sleep(forTimeInterval: 0.45)
+
+        // 4b. Open Demo Playlist Detail from Library (P3: 8 offline Hi-Res demo tracks)
+        let demoPlaylistRow = app.buttons["breeze.library.playlist.demo_created_1"].firstMatch
+        scrollIntoSafeTapZoneAndTap(demoPlaylistRow, in: app, description: "Library demo created playlist row")
+        let playlistBackButton = app.buttons["breeze.playlist.back"].firstMatch
+        XCTAssertTrue(playlistBackButton.waitForExistence(timeout: 10), "PlaylistDetailView back button should appear")
+        captureScreenshot(named: "25_iphone_dark_playlist_detail")
+        tapSafely(playlistBackButton, description: "PlaylistDetailView back button")
+        XCTAssertTrue(libraryTab.waitForExistence(timeout: 10), "Library tab should return after Playlist Detail")
 
         // 5. Expand MiniPlayerBar into full-screen NowPlayingSheet (Cover Stage)
         let miniPlayerTitle = app.descendants(matching: .any)["breeze.miniplayer.title"].firstMatch
@@ -162,9 +225,45 @@ final class BreezeMusicUITests: XCTestCase {
         XCTAssertTrue(librarySettingsButton.waitForExistence(timeout: 10), "Library settings button should appear in light theme")
         captureScreenshot(named: "09_iphone_light_library")
 
+        // Light Search with FlowRow hot search tag cloud (P3)
+        let librarySearchButton = app.buttons["breeze.library.search"].firstMatch
+        tapSafely(librarySearchButton, description: "Library search button (light)")
+        let searchBackButton = app.buttons["breeze.search.back"].firstMatch
+        XCTAssertTrue(searchBackButton.waitForExistence(timeout: 10), "Search back button should appear in light theme")
+        captureScreenshot(named: "27_iphone_light_search")
+        tapSafely(searchBackButton, description: "Search back button (light)")
+        XCTAssertTrue(librarySettingsButton.waitForExistence(timeout: 10), "Library screen should reappear after light search")
+
+        // Light Settings root + Appearance subpage + Live Bilingual (ZH -> EN -> ZH) verification (P3)
         tapSafely(librarySettingsButton, description: "Library settings button (light)")
         waitForSettingsScreen(in: app)
         captureScreenshot(named: "10_iphone_light_settings")
+
+        let appearanceCategoryRow = app.buttons["breeze.settings.category.appearance"].firstMatch
+        tapSafely(appearanceCategoryRow, description: "Settings Appearance category row (light)")
+        let settingsSubpageBack = app.buttons["breeze.settings.subpage.back"].firstMatch
+        XCTAssertTrue(settingsSubpageBack.waitForExistence(timeout: 10), "SettingsAppearanceView back button should appear (light)")
+        captureScreenshot(named: "28_iphone_light_settings_appearance")
+
+        let englishLanguageOption = app.descendants(matching: .any)["breeze.settings.language.en"].firstMatch
+        tapSafely(englishLanguageOption, description: "Settings English language option")
+        let englishHeader = app.staticTexts["Appearance & Player Style"].firstMatch
+        XCTAssertTrue(
+            englishHeader.waitForExistence(timeout: 8),
+            "Appearance settings title should live-switch to English immediately"
+        )
+        captureScreenshot(named: "29_iphone_light_settings_english")
+
+        let chineseLanguageOption = app.descendants(matching: .any)["breeze.settings.language.zh"].firstMatch
+        tapSafely(chineseLanguageOption, description: "Settings Chinese language option")
+        let chineseHeader = app.staticTexts["外观与播放样式"].firstMatch
+        XCTAssertTrue(
+            chineseHeader.waitForExistence(timeout: 8),
+            "Appearance settings title should live-switch back to Simplified Chinese"
+        )
+
+        tapSafely(settingsSubpageBack, description: "SettingsAppearanceView back button (light)")
+        waitForSettingsScreen(in: app)
         dismissSettings(in: app)
 
         XCTAssertEqual(app.state, .runningForeground)
@@ -259,6 +358,53 @@ final class BreezeMusicUITests: XCTestCase {
             Thread.sleep(forTimeInterval: 0.15)
         }
         if element.isHittable {
+            element.tap()
+        } else {
+            element.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        }
+    }
+
+    @MainActor
+    private func scrollIntoSafeTapZoneAndTap(
+        _ element: XCUIElement,
+        in app: XCUIApplication,
+        description: String,
+        maxSwipes: Int = 8
+    ) {
+        // Allow any preceding NavigationStack pop / sheet dismiss transition to settle before dragging.
+        Thread.sleep(forTimeInterval: 0.35)
+        let appFrame = app.frame
+        let safeTop = max(112.0, appFrame.height * 0.14)
+        let safeBottom = max(safeTop + 140.0, appFrame.height - 178.0)
+
+        func isInSafeTapBand() -> Bool {
+            guard element.exists else { return false }
+            let frame = element.frame
+            guard !frame.isEmpty else { return false }
+            return frame.minY >= safeTop && frame.maxY <= safeBottom
+        }
+
+        for _ in 0 ..< maxSwipes {
+            if isInSafeTapBand() && element.isHittable {
+                break
+            }
+            if element.exists && !element.frame.isEmpty && element.frame.minY < safeTop {
+                let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.30))
+                let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.68))
+                start.press(forDuration: 0.04, thenDragTo: end)
+            } else {
+                let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.72))
+                let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.28))
+                start.press(forDuration: 0.04, thenDragTo: end)
+            }
+            Thread.sleep(forTimeInterval: 0.42)
+        }
+
+        XCTAssertTrue(
+            element.waitForExistence(timeout: 4),
+            "Expected '\(description)' to exist after scrolling into safe tap zone"
+        )
+        if element.isHittable && isInSafeTapBand() {
             element.tap()
         } else {
             element.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()

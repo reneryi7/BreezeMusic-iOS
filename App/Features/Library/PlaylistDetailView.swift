@@ -98,6 +98,27 @@ public final class PlaylistDetailViewModel {
         errorMessage = nil
         activeUserId = await kugouClient.sessionManager.currentAccountState().currentId ?? ""
 
+        if ProcessInfo.processInfo.arguments.contains("-BreezeUITestMode"), !playlist.isPureLocalPlaylist {
+            let covers = BreezeUITestSeedSupport.ensureGeneratedDemoCoverURLs()
+            let pickCover: (Int) -> String = { idx in
+                covers.isEmpty ? "" : covers[idx % covers.count]
+            }
+            cloudSongs = [
+                Song(id: "uitest_pl_song_1", hash: "UITESTPL0001", title: "微风序曲 · Breeze Overture", artist: "微风概念测试乐团", album: "深夜无损心流", coverUrl: pickCover(0), durationMs: 245_000, isLossless: true, isHiRes: true),
+                Song(id: "uitest_pl_song_2", hash: "UITESTPL0002", title: "海岸线回响", artist: "周深", album: "深蓝纪", coverUrl: pickCover(1), durationMs: 231_000, isLossless: true, isHiRes: true),
+                Song(id: "uitest_pl_song_3", hash: "UITESTPL0003", title: "富士山下", artist: "陈奕迅", album: "What's Going On...?", coverUrl: pickCover(2), durationMs: 259_000, isLossless: true, isHiRes: true),
+                Song(id: "uitest_pl_song_4", hash: "UITESTPL0004", title: "落日微风", artist: "林俊杰", album: "微风序曲", coverUrl: pickCover(3), durationMs: 242_000, isLossless: true, isHiRes: true),
+                Song(id: "uitest_pl_song_5", hash: "UITESTPL0005", title: "夜曲", artist: "周杰伦", album: "十一月的萧邦", coverUrl: pickCover(4), durationMs: 226_000, isLossless: true),
+                Song(id: "uitest_pl_song_6", hash: "UITESTPL0006", title: "晴空来信", artist: "毛不易", album: "平淡日子里的光", coverUrl: pickCover(5), durationMs: 256_000, isLossless: true),
+                Song(id: "uitest_pl_song_7", hash: "UITESTPL0007", title: "盛夏未眠", artist: "郭顶", album: "飞行器的执行周期", coverUrl: pickCover(6), durationMs: 263_000, isLossless: true, isHiRes: true),
+                Song(id: "uitest_pl_song_8", hash: "UITESTPL0008", title: "维港夜雨", artist: "陈奕迅", album: "海风集", coverUrl: pickCover(7), durationMs: 251_000, isLossless: true, isHiRes: true)
+            ]
+            rebuildMergedSongs()
+            playlist.trackCount = max(playlist.trackCount, mergedSongs.count)
+            isLoading = false
+            return
+        }
+
         if playlist.isPureLocalPlaylist {
             if let record = localPlaylistStore.localPlaylistRecord(id: playlist.id) {
                 playlist = record.toPlaylist()
@@ -1178,6 +1199,7 @@ public struct PlaylistDetailView: View {
                 }
                 .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.88))
                 .accessibilityLabel("返回")
+                .accessibilityIdentifier("breeze.playlist.back")
             }
 
             Text(viewModel.isReordering ? "调整歌曲顺序" : (viewModel.isSelectionMode ? "已选 \(viewModel.selectedKeys.count) 首" : viewModel.playlist.title))

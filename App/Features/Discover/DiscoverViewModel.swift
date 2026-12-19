@@ -1087,6 +1087,7 @@ public final class DiscoverViewModel {
     }
 
     public func loadDailyHistoryEntries(force: Bool = false) async {
+        if isUITestPreviewSeeded && !dailyHistoryEntries.isEmpty { return }
         if !force && !dailyHistoryEntries.isEmpty { return }
         let gen = accountGeneration
         let entries = await kugouClient.discoverAndRank.fetchDailyHistoryEntries()
@@ -1706,6 +1707,9 @@ public final class DiscoverViewModel {
     }
 
     public func loadPlaylistTags(forceRefresh: Bool = false) async -> [PlaylistTagItem] {
+        if isUITestPreviewSeeded && !playlistTags.isEmpty {
+            return playlistTags
+        }
         let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
         if !forceRefresh,
            playlistTags.count > 2,
@@ -2604,6 +2608,12 @@ public final class DiscoverViewModel {
         rawTodayDailySongs = seededDaily
         dailyRecommendSongs = seededDaily
         dailyFilteredOutCount = 0
+        let threeDaysAgoStr = DiscoverFormatters.todayIsoDate(now: cal.date(byAdding: .day, value: -3, to: now) ?? now)
+        dailyHistoryEntries = [
+            DailyHistoryEntry(historyName: "uitest_hist_1", dateLabel: yesterdayStr, displayTitle: "昨日精选"),
+            DailyHistoryEntry(historyName: "uitest_hist_2", dateLabel: twoDaysAgoStr, displayTitle: "前日精选"),
+            DailyHistoryEntry(historyName: "uitest_hist_3", dateLabel: threeDaysAgoStr, displayTitle: "三日前精选")
+        ]
 
         // 2. 猜你喜欢（4 首，带可解释推荐理由与封面）
         let seededFmCards: [RecommendedSongCard] = [
@@ -2824,6 +2834,9 @@ public final class DiscoverViewModel {
         for channel in seededRadios {
             radioSongsCache[channel.id] = seededDaily
         }
+        selectedRadioStationId = seededRadios.first?.id ?? "hot"
+        radioStationSongs = seededDaily
+        radioStationLoading = false
 
         // 6. 灵感歌单 · 精选歌单预览（6 张带播放量与封面）
         let seededPlaylists: [PlaylistItem] = [
@@ -2928,6 +2941,15 @@ public final class DiscoverViewModel {
                 songCount: 36
             )
         ]
+        playlistTags = [
+            PlaylistTagItem(id: 1001, name: "华语", category: "语种"),
+            PlaylistTagItem(id: 1002, name: "粤语", category: "语种"),
+            PlaylistTagItem(id: 1003, name: "欧美", category: "语种"),
+            PlaylistTagItem(id: 2001, name: "夜晚", category: "场景"),
+            PlaylistTagItem(id: 2002, name: "轻音乐", category: "风格"),
+            PlaylistTagItem(id: 2003, name: "民谣", category: "风格")
+        ]
+        playlistTagsCachedAtMs = nowMs
         sceneCategories = seededScenes
         sceneCategoriesCachedAtMs = nowMs
         selectedSceneId = seededScenes.first?.id ?? ""

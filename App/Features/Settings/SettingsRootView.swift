@@ -1223,7 +1223,11 @@ public struct SettingsRootView: View {
         case .audioQuality:
             return viewModel.playbackPreferences.defaultOnlineQuality.shortBadge
         case .playbackControl:
-            return viewModel.playbackPreferences.audioFocusMode.label
+            switch viewModel.playbackPreferences.audioFocusMode {
+            case .exclusive: return breezeText("独占播放", "Exclusive", isEnglish: isEnglish)
+            case .duck: return breezeText("自动闪避", "Ducking", isEnglish: isEnglish)
+            case .mix: return breezeText("同时播放", "Mix", isEnglish: isEnglish)
+            }
         case .recommendation:
             let pref = viewModel.recommendationBinding.preference
             let blockedCount = pref.blacklistedSongs.count + pref.blacklistedSingers.count

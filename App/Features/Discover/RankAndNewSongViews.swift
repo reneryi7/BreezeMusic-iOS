@@ -198,6 +198,7 @@ public struct RankSquareAndDetailView: View {
             }
             .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.88))
             .accessibilityLabel("返回")
+            .accessibilityIdentifier("breeze.rank.back")
 
             Text(isDetail ? (currentRank?.rankName ?? "巅峰榜单") : "巅峰榜单")
                 .font(.system(size: 19, weight: .heavy, design: .rounded))
@@ -1413,6 +1414,7 @@ public struct NewSongExpressView: View {
             }
             .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.88))
             .accessibilityLabel("返回")
+            .accessibilityIdentifier("breeze.newsong.back")
 
             HStack(alignment: .firstTextBaseline, spacing: 6) {
                 Text("新歌速递")

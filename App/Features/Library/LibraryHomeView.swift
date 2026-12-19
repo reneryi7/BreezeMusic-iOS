@@ -1632,6 +1632,7 @@ public struct LibraryHomeView: View {
                         onEdit: canManage ? { editingPlaylist = pl } : nil,
                         onDelete: canManage ? { deletingPlaylist = pl } : nil
                     )
+                    .accessibilityIdentifier("breeze.library.playlist.\(pl.id)")
 
                     if idx < items.count - 1 {
                         Rectangle()

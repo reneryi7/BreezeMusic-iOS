@@ -23,7 +23,8 @@ public struct SettingsAppearanceView: View {
     public var body: some View {
         BreezeSettingsPageContainer(
             title: breezeText("外观与播放样式", "Appearance & Player Style", isEnglish: isEnglish),
-            showsBackButton: !embeddedInSplit
+            showsBackButton: !embeddedInSplit,
+            backAccessibilityIdentifier: "breeze.settings.subpage.back"
         ) {
             // 1. 语言 / Language (1:1 Android Top Section)
             BreezeSettingsSectionCard(

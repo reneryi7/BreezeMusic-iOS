@@ -272,6 +272,7 @@ public struct InspirationPlaylistView: View {
             }
             .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.88))
             .accessibilityLabel("返回")
+            .accessibilityIdentifier("breeze.inspiration.back")
 
             HStack(alignment: .firstTextBaseline, spacing: 6) {
                 Text("灵感歌单")

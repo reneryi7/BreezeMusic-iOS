@@ -480,6 +480,7 @@ public struct DiscoverHomeView: View {
         }
         .accessibilityElement(children: .contain)
         .accessibilityLabel(breezeText("每日推荐", "Daily Picks", isEnglish: isEnglish))
+        .accessibilityIdentifier("breeze.discover.dailyBanner")
     }
 
     // MARK: - 3. Personal FM Compact Stage Card (1:1 Android PersonalFmPlayerCard)
@@ -650,6 +651,7 @@ public struct DiscoverHomeView: View {
                         .padding(.vertical, 4)
                     }
                     .buttonStyle(.plain)
+                    .accessibilityIdentifier("breeze.discover.newSongs.more")
                 }
             }
             .padding(.bottom, 6)
@@ -871,6 +873,7 @@ public struct DiscoverHomeView: View {
                     .padding(.vertical, 4)
                 }
                 .buttonStyle(.plain)
+                .accessibilityIdentifier("breeze.discover.ranks.more")
             }
             .padding(.bottom, 10)
 
@@ -972,6 +975,7 @@ public struct DiscoverHomeView: View {
                     .padding(.vertical, 4)
                 }
                 .buttonStyle(.plain)
+                .accessibilityIdentifier("breeze.discover.radio.more")
             }
 
             ScrollView(.horizontal, showsIndicators: false) {
@@ -1185,6 +1189,7 @@ public struct DiscoverHomeView: View {
                         .padding(.vertical, 4)
                     }
                     .buttonStyle(.plain)
+                    .accessibilityIdentifier("breeze.discover.inspiration.more")
                 }
             }
             .padding(.bottom, 6)

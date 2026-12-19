@@ -153,6 +153,7 @@ public struct RadioSquareView: View {
             }
             .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.88))
             .accessibilityLabel("返回")
+            .accessibilityIdentifier("breeze.radio.back")
 
             Text("随心听电台")
                 .font(.system(size: 19, weight: .heavy, design: .rounded))

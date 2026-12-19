@@ -113,7 +113,7 @@ public enum SettingsCategory: String, CaseIterable, Identifiable, Hashable, Send
         case .appearance: return "语言双语 · 主题色彩 · 唱片样式"
         case .lyrics: return "字号排版 · 逐字流光 · 蓝牙延迟"
         case .widgets: return "多规格预览 · 桌面与锁屏小组件"
-        case .audioQuality: return "默认音质 · 64-bit 调音 · 响度均衡"
+        case .audioQuality: return "默认音质 · 64-bit 调音 · 均衡"
         case .playbackControl: return "淡入淡出 · 声音共存 · 耳机控制"
         case .recommendation: return "推荐模式 · 语种曲风 · 屏蔽名单"
         case .carInterconnect: return "车机识别 · 座舱声学 · 中控歌词"

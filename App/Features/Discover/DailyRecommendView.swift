@@ -188,6 +188,7 @@ public struct DailyRecommendView: View {
             }
             .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.88))
             .accessibilityLabel("返回")
+            .accessibilityIdentifier("breeze.daily.back")
 
             VStack(alignment: .leading, spacing: 1) {
                 Text(isHistoryMode ? "历史日推" : "每日推荐")
