@@ -837,7 +837,7 @@ public struct SettingsRootView: View {
                         }
                         .scrollDismissesKeyboard(.interactively)
                     }
-                    .frame(width: 356)
+                    .frame(width: 368)
 
                     Rectangle()
                         .fill(palette.divider.opacity(0.55))
@@ -1081,7 +1081,7 @@ public struct SettingsRootView: View {
                                         && resolvedDetailCategory() == categories[idx + 1]
                                     categoryRowButton(category: category, isMasterSidebar: isMasterSidebar)
                                     if idx < categories.count - 1 && !isRowSelected && !nextRowSelected {
-                                        BreezeSettingsRowDivider(leadingInset: 64)
+                                        BreezeSettingsRowDivider(leadingInset: isMasterSidebar ? 62 : 64)
                                             .padding(.trailing, 14)
                                     }
                                 }
@@ -1194,7 +1194,7 @@ public struct SettingsRootView: View {
             BreezeHaptics.selection()
             navigate(to: .category(category), isMasterSidebar: isMasterSidebar)
         } label: {
-            HStack(spacing: 14) {
+            HStack(spacing: isMasterSidebar ? 10 : 14) {
                 categoryIconBadge(for: category)
 
                 VStack(alignment: .leading, spacing: 2.5) {
@@ -1202,6 +1202,7 @@ public struct SettingsRootView: View {
                         .font(.system(size: 15, weight: .bold))
                         .foregroundStyle(isSelected ? accent : palette.textPrimary)
                         .lineLimit(1)
+                        .minimumScaleFactor(0.92)
 
                     if !isEnglish {
                         Text(category.subtitle)
@@ -1217,7 +1218,7 @@ public struct SettingsRootView: View {
                         .font(.system(size: 12.2, weight: .semibold, design: .rounded).monospacedDigit())
                         .foregroundStyle(accent)
                         .lineLimit(1)
-                        .frame(maxWidth: isEnglish ? 124 : 108, alignment: .trailing)
+                        .truncationMode(.tail)
                 }
 
                 Image(systemName: "chevron.right")
