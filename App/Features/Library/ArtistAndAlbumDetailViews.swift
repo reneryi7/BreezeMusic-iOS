@@ -322,7 +322,6 @@ public struct ArtistDetailView: View {
     public let onDownloadSong: ((Song) -> Void)?
 
     @State private var actionSheetSong: Song?
-    @State private var showSortPopup: Bool = false
 
     private static let artistTopAnchorId = "artist_detail_top_anchor"
 
@@ -434,27 +433,6 @@ public struct ArtistDetailView: View {
             }
         }
         .toolbar(.hidden, for: .navigationBar)
-        .breezeAnchoredPopupOverlay(
-            isPresented: $showSortPopup,
-            width: 170,
-            anchor: .topTrailing,
-            edgeInsets: EdgeInsets(top: 230, leading: 16, bottom: 16, trailing: 16)
-        ) { dismissPopup in
-            VStack(spacing: 2) {
-                ForEach(ArtistSongSortOrder.allCases) { order in
-                    BreezePopupMenuItemRow(
-                        title: order.label,
-                        dotColor: palette.brandPrimary,
-                        accentColor: palette.brandPrimary,
-                        isSelected: viewModel.sortOrder == order
-                    ) {
-                        BreezeHaptics.selection()
-                        dismissPopup()
-                        Task { await viewModel.switchSortOrder(order) }
-                    }
-                }
-            }
-        }
         .task(id: viewModel.artistId) {
             if viewModel.songs.isEmpty && viewModel.albums.isEmpty {
                 await viewModel.loadInitial()
@@ -674,9 +652,19 @@ public struct ArtistDetailView: View {
             .padding(.vertical, 8)
             .background(palette.elevatedCardSurface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
 
-            Button {
-                BreezeHaptics.selection()
-                showSortPopup.toggle()
+            Menu {
+                ForEach(ArtistSongSortOrder.allCases) { order in
+                    Button {
+                        BreezeHaptics.selection()
+                        Task { await viewModel.switchSortOrder(order) }
+                    } label: {
+                        if viewModel.sortOrder == order {
+                            Label(order.label, systemImage: "checkmark")
+                        } else {
+                            Text(order.label)
+                        }
+                    }
+                }
             } label: {
                 Label(viewModel.sortOrder.label, systemImage: "arrow.up.arrow.down")
                     .breezeFont(.labelMedium)
@@ -685,7 +673,6 @@ public struct ArtistDetailView: View {
                     .padding(.vertical, 8)
                     .background(palette.elevatedCardSurface, in: Capsule())
             }
-            .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.93))
         }
 
         if (viewModel.isLoading || viewModel.isReloadingSongs) && viewModel.filteredSongs.isEmpty {
@@ -698,7 +685,7 @@ public struct ArtistDetailView: View {
                 .padding(.vertical, 40)
         } else {
             let list = viewModel.filteredSongs
-            ForEach(Array(list.enumerated()), id: \.offset) { idx, song in
+            ForEach(Array(list.enumerated()), id: \.element.id) { idx, song in
                 BreezeSongItemRow(
                     song: song,
                     indexNumber: idx + 1,
@@ -707,6 +694,29 @@ public struct ArtistDetailView: View {
                     onTap: { onPlaySongs(list, idx) },
                     onMoreTap: { actionSheetSong = song }
                 )
+                .contextMenu {
+                    Button("立即播放", systemImage: "play.fill") {
+                        onPlaySongs(list, idx)
+                    }
+                    Button("下一首播放", systemImage: "text.insert") {
+                        onPlayNext([song])
+                    }
+                    if let onAddToPlaylist {
+                        Button("添加到歌单", systemImage: "text.badge.plus") {
+                            onAddToPlaylist([song])
+                        }
+                    }
+                    if !song.albumId.isEmpty {
+                        Button("查看专辑", systemImage: "opticaldisc") {
+                            onOpenAlbum(song.albumId)
+                        }
+                    }
+                    if let onShareSong {
+                        Button("分享", systemImage: "square.and.arrow.up") {
+                            onShareSong(song)
+                        }
+                    }
+                }
                 .onAppear {
                     Task { await viewModel.loadMoreSongsIfNeeded(currentIndex: idx) }
                 }
@@ -1229,7 +1239,7 @@ public struct AlbumDetailView: View {
             .padding(.vertical, 40)
         } else {
             let list = viewModel.filteredSongs
-            ForEach(Array(list.enumerated()), id: \.offset) { idx, song in
+            ForEach(Array(list.enumerated()), id: \.element.id) { idx, song in
                 BreezeSongItemRow(
                     song: song,
                     indexNumber: idx + 1,
@@ -1238,6 +1248,29 @@ public struct AlbumDetailView: View {
                     onTap: { onPlaySongs(list, idx) },
                     onMoreTap: { actionSheetSong = song }
                 )
+                .contextMenu {
+                    Button("立即播放", systemImage: "play.fill") {
+                        onPlaySongs(list, idx)
+                    }
+                    Button("下一首播放", systemImage: "text.insert") {
+                        onPlayNext([song])
+                    }
+                    if let onAddToPlaylist {
+                        Button("添加到歌单", systemImage: "text.badge.plus") {
+                            onAddToPlaylist([song])
+                        }
+                    }
+                    if !song.artistId.isEmpty {
+                        Button("查看歌手", systemImage: "person.wave.2") {
+                            onOpenArtist(song.artistId, song.artist)
+                        }
+                    }
+                    if let onShareSong {
+                        Button("分享", systemImage: "square.and.arrow.up") {
+                            onShareSong(song)
+                        }
+                    }
+                }
             }
         }
     }

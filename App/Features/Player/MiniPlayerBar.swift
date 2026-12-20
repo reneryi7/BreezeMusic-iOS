@@ -22,6 +22,8 @@ public struct MiniPlayerBar: View {
     @Environment(\.breezeIsEnglishUI) private var isEnglish
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
+    @ScaledMetric(relativeTo: .subheadline) private var titleFontSize: CGFloat = 14
+    @ScaledMetric(relativeTo: .caption2) private var subtitleFontSize: CGFloat = 11.5
 
     @State private var cachedPalette: CoverMeshColors = .defaultStatic
     @State private var swipeOffsetX: CGFloat = 0
@@ -88,7 +90,7 @@ public struct MiniPlayerBar: View {
                                             ? breezeText("未知曲目", "Unknown Track", isEnglish: isEnglish)
                                             : song.title
                                     )
-                                    .font(.system(size: 14, weight: .semibold))
+                                    .font(.system(size: min(titleFontSize, 17), weight: .semibold))
                                     .foregroundStyle(titleInk)
                                     .lineLimit(1)
                                     .truncationMode(.tail)
@@ -295,7 +297,7 @@ public struct MiniPlayerBar: View {
         }()
 
         Text(subtitleText)
-            .font(.system(size: 11.5, weight: willTriggerSwitch ? .bold : .medium))
+            .font(.system(size: min(subtitleFontSize, 14.5), weight: willTriggerSwitch ? .bold : .medium))
             .foregroundStyle(willTriggerSwitch ? themePalette.brandPrimary : subTextColor)
             .lineLimit(1)
             .truncationMode(.tail)

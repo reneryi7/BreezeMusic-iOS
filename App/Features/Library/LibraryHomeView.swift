@@ -535,19 +535,6 @@ public final class LibraryHomeViewModel {
     }
 }
 
-// MARK: - Anchor Preference Key for Borderless Asset Popup Menu
-
-private struct LibraryAssetMenuAnchorPreferenceKey: PreferenceKey {
-    static let defaultValue: CGFloat = 0
-
-    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
-        let next = nextValue()
-        if next > 0 {
-            value = next
-        }
-    }
-}
-
 // MARK: - LibraryHomeView (1:1 Android LibraryScreen Visual Parity)
 
 /// 「我的」主页（自动适配 iPhone 单列与 iPad `dualPaneHome` 右栏）。
@@ -580,8 +567,6 @@ public struct LibraryHomeView: View {
     @State private var showCreateSheet = false
     @State private var editingPlaylist: Playlist?
     @State private var deletingPlaylist: Playlist?
-    @State private var showAssetToolsMenu = false
-    @State private var assetMenuAnchorBottomY: CGFloat = 0
     @State private var gradeSyncSpinTrigger: Int = 0
     @State private var assetRefreshSpinTrigger: Int = 0
     @State private var emptyFollowSyncSpinTrigger: Int = 0
@@ -685,12 +670,6 @@ public struct LibraryHomeView: View {
         isDualPaneRightColumn ? 16 : adaptiveLayout.horizontalContentPadding
     }
 
-    private var resolvedAssetPopupTopInset: CGFloat {
-        let maxTop = max(140, adaptiveLayout.windowSize.height - 220)
-        guard assetMenuAnchorBottomY > 0 else { return min(360, maxTop) }
-        return min(max(assetMenuAnchorBottomY + 4, 68), maxTop)
-    }
-
     public var body: some View {
         BreezeStageBackground {
             ScrollView {
@@ -720,54 +699,10 @@ public struct LibraryHomeView: View {
                 .frame(maxWidth: isDualPaneRightColumn ? .infinity : (adaptiveLayout.singleColumnMaxWidth ?? .infinity))
                 .frame(maxWidth: .infinity)
             }
+            .breezeSoftTopScrollEdge()
             .breezeSoftBottomScrollEdge()
             .refreshable {
                 await viewModel.refreshAll()
-            }
-        }
-        .coordinateSpace(name: "breeze.library.stage")
-        .onPreferenceChange(LibraryAssetMenuAnchorPreferenceKey.self) { bottomY in
-            if bottomY > 0 && abs(bottomY - assetMenuAnchorBottomY) > 1.0 {
-                assetMenuAnchorBottomY = bottomY
-            }
-        }
-        .breezeAnchoredPopupOverlay(
-            isPresented: $showAssetToolsMenu,
-            width: isEnglish ? 228 : 206,
-            cornerRadius: 18,
-            anchor: .topTrailing,
-            alignment: .topTrailing,
-            edgeInsets: EdgeInsets(
-                top: resolvedAssetPopupTopInset,
-                leading: 16,
-                bottom: 16,
-                trailing: horizontalContentPadding
-            )
-        ) { dismissPopup in
-            VStack(spacing: 2) {
-                BreezePopupMenuItemRow(
-                    title: viewModel.isGridView
-                        ? breezeText("切换为列表视图", "List View", isEnglish: isEnglish)
-                        : breezeText("切换为网格视图", "Grid View", isEnglish: isEnglish),
-                    systemImage: viewModel.isGridView ? "list.bullet" : "square.grid.2x2"
-                ) {
-                    dismissPopup()
-                    BreezeHaptics.selection()
-                    withAnimation(BreezeMotion.resolved(BreezeMotion.categoryContent, reducedMotion: reducedMotion)) {
-                        viewModel.isGridView.toggle()
-                    }
-                }
-
-                if viewModel.selectedSegment == .created {
-                    BreezePopupMenuItemRow(
-                        title: breezeText("已购与关注 / 黑名单中心", "Assets & Blacklist Hub", isEnglish: isEnglish),
-                        systemImage: "star.square.on.square"
-                    ) {
-                        dismissPopup()
-                        BreezeHaptics.selection()
-                        onOpenUserAssetsHub()
-                    }
-                }
             }
         }
         .task {
@@ -1477,9 +1412,32 @@ public struct LibraryHomeView: View {
                         }
 
                         if viewModel.selectedSegment == .created || viewModel.selectedSegment == .favorites {
-                            Button {
-                                BreezeHaptics.lightImpact()
-                                showAssetToolsMenu.toggle()
+                            Menu {
+                                Button {
+                                    BreezeHaptics.selection()
+                                    withAnimation(BreezeMotion.resolved(BreezeMotion.categoryContent, reducedMotion: reducedMotion)) {
+                                        viewModel.isGridView.toggle()
+                                    }
+                                } label: {
+                                    Label(
+                                        viewModel.isGridView
+                                            ? breezeText("切换为列表视图", "List View", isEnglish: isEnglish)
+                                            : breezeText("切换为网格视图", "Grid View", isEnglish: isEnglish),
+                                        systemImage: viewModel.isGridView ? "list.bullet" : "square.grid.2x2"
+                                    )
+                                }
+
+                                if viewModel.selectedSegment == .created {
+                                    Button {
+                                        BreezeHaptics.selection()
+                                        onOpenUserAssetsHub()
+                                    } label: {
+                                        Label(
+                                            breezeText("已购与关注 / 黑名单中心", "Assets & Blacklist Hub", isEnglish: isEnglish),
+                                            systemImage: "star.square.on.square"
+                                        )
+                                    }
+                                }
                             } label: {
                                 Image(systemName: "ellipsis")
                                     .font(.system(size: isEnglish ? 16 : 17, weight: .semibold))
@@ -1488,18 +1446,7 @@ public struct LibraryHomeView: View {
                                     .frame(width: actionBtnWidth, height: 40)
                                     .contentShape(Rectangle())
                             }
-                            .buttonStyle(.plain)
                             .accessibilityLabel(breezeText("歌单管理选项", "Playlist Options", isEnglish: isEnglish))
-                            .background {
-                                if showAssetToolsMenu {
-                                    GeometryReader { proxy in
-                                        Color.clear.preference(
-                                            key: LibraryAssetMenuAnchorPreferenceKey.self,
-                                            value: proxy.frame(in: .named("breeze.library.stage")).maxY
-                                        )
-                                    }
-                                }
-                            }
                         } else {
                             Button {
                                 BreezeHaptics.lightImpact()
@@ -1537,9 +1484,6 @@ public struct LibraryHomeView: View {
     }
 
     private func selectAssetSegment(_ segment: LibraryPlaylistSegment) {
-        if showAssetToolsMenu {
-            showAssetToolsMenu = false
-        }
         withAnimation(BreezeMotion.resolved(BreezeMotion.categoryContent, reducedMotion: reducedMotion)) {
             viewModel.selectedSegment = segment
         }
@@ -1613,7 +1557,7 @@ public struct LibraryHomeView: View {
             let colCount = adaptiveLayout.useTwoColumnSongOrCardGrid && !isDualPaneRightColumn ? 3 : 2
             let cols = Array(repeating: GridItem(.flexible(), spacing: 12), count: colCount)
             LazyVGrid(columns: cols, spacing: 12) {
-                ForEach(Array(items.enumerated()), id: \.offset) { _, pl in
+                ForEach(items, id: \.id) { pl in
                     let canManage = pl.isCreatedByMe || pl.isPureLocalPlaylist
                     BreezePlaylistGridCard(
                         playlist: pl,
@@ -1626,7 +1570,7 @@ public struct LibraryHomeView: View {
             .padding(.top, 4)
         } else {
             LazyVStack(spacing: 0) {
-                ForEach(Array(items.enumerated()), id: \.offset) { idx, pl in
+                ForEach(Array(items.enumerated()), id: \.element.id) { idx, pl in
                     let canManage = pl.isCreatedByMe || pl.isPureLocalPlaylist
                     BreezePlaylistListRow(
                         playlist: pl,
@@ -1710,7 +1654,7 @@ public struct LibraryHomeView: View {
             .padding(.vertical, 36)
         } else {
             LazyVStack(spacing: 0) {
-                ForEach(Array(viewModel.followedArtists.enumerated()), id: \.offset) { idx, artist in
+                ForEach(Array(viewModel.followedArtists.enumerated()), id: \.element.id) { idx, artist in
                     Button {
                         BreezeHaptics.selection()
                         if !artist.id.isEmpty {
@@ -1859,7 +1803,7 @@ public struct LibraryHomeView: View {
                     .padding(.bottom, 4)
                     .padding(.leading, 4)
 
-                    ForEach(Array(viewModel.purchasedAlbums.enumerated()), id: \.offset) { idx, album in
+                    ForEach(Array(viewModel.purchasedAlbums.enumerated()), id: \.element.id) { idx, album in
                         Button {
                             BreezeHaptics.selection()
                             if !album.albumId.isEmpty {
@@ -1934,7 +1878,7 @@ public struct LibraryHomeView: View {
                     .padding(.bottom, 4)
                     .padding(.leading, 4)
 
-                    ForEach(Array(viewModel.purchasedSongs.enumerated()), id: \.offset) { idx, item in
+                    ForEach(Array(viewModel.purchasedSongs.enumerated()), id: \.element.id) { idx, item in
                         let songObj = item.song
                         Button {
                             BreezeHaptics.selection()

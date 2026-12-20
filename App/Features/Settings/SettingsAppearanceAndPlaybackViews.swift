@@ -35,7 +35,11 @@ public struct SettingsAppearanceView: View {
                 languageOptionRow(
                     mode: .followSystem,
                     title: "跟随系统 / System",
-                    subtitle: "系统为英文时自动展示极简英文界面"
+                    subtitle: breezeText(
+                        "系统为英文时自动展示极简英文界面",
+                        "Automatically follows system language",
+                        isEnglish: isEnglish
+                    )
                 )
                 languageOptionRow(
                     mode: .chinese,
@@ -45,7 +49,11 @@ public struct SettingsAppearanceView: View {
                 languageOptionRow(
                     mode: .english,
                     title: "English",
-                    subtitle: "极简英文界面（保留高频项）"
+                    subtitle: breezeText(
+                        "极简英文界面（保留高频项）",
+                        "Streamlined English UI",
+                        isEnglish: isEnglish
+                    )
                 )
             }
 
@@ -280,7 +288,11 @@ public struct SettingsLyricsView: View {
                         value: Binding(
                             get: { Double(prefs.fontSize) },
                             set: { val in
-                                viewModel.updateLyricPreferences { $0.fontSize = Float(val) }
+                                let stepped = Float(val.rounded())
+                                if stepped != prefs.fontSize {
+                                    BreezeHaptics.selection()
+                                }
+                                viewModel.updateLyricPreferences { $0.fontSize = stepped }
                             }
                         ),
                         in: 16 ... 34,
@@ -405,7 +417,11 @@ public struct SettingsLyricsView: View {
                             value: Binding(
                                 get: { Double(prefs.bluetoothOffsetMs) },
                                 set: { v in
-                                    viewModel.updateLyricPreferences { $0.bluetoothOffsetMs = Int64(v) }
+                                    let stepped = Int64((v / 50.0).rounded() * 50.0)
+                                    if stepped != prefs.bluetoothOffsetMs {
+                                        BreezeHaptics.selection()
+                                    }
+                                    viewModel.updateLyricPreferences { $0.bluetoothOffsetMs = stepped }
                                 }
                             ),
                             in: -5000 ... 5000,
@@ -826,7 +842,14 @@ public struct SettingsWidgetStudioView: View {
                     Slider(
                         value: Binding(
                             get: { Double(cfg.sanitizedBackgroundAlpha) },
-                            set: { v in viewModel.updateWidgetConfig { $0.backgroundAlpha = Float(v) } }
+                            set: { v in
+                                let prevPercent = Int(round(cfg.sanitizedBackgroundAlpha * 100))
+                                let nextPercent = Int(round(v * 100))
+                                if prevPercent != nextPercent {
+                                    BreezeHaptics.selection()
+                                }
+                                viewModel.updateWidgetConfig { $0.backgroundAlpha = Float(v) }
+                            }
                         ),
                         in: Double(BreezeWidgetConfig.minBackgroundAlpha) ... Double(BreezeWidgetConfig.maxBackgroundAlpha),
                         step: 0.02
@@ -1397,7 +1420,11 @@ public struct SettingsPlaybackControlView: View {
                         value: Binding(
                             get: { Double(prefs.crossfadeSeconds) },
                             set: { v in
-                                viewModel.updatePlaybackPreferences { $0.crossfadeSeconds = Int(round(v)) }
+                                let stepped = Int(round(v))
+                                if stepped != prefs.crossfadeSeconds {
+                                    BreezeHaptics.selection()
+                                }
+                                viewModel.updatePlaybackPreferences { $0.crossfadeSeconds = stepped }
                             }
                         ),
                         in: 0 ... 12,

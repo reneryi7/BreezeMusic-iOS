@@ -291,26 +291,36 @@ public struct AudioRecognizeView: View {
                 BreezeHaptics.warning()
             }
         }
-        .breezeAdaptiveBottomSheetOverlay(isPresented: $showHistorySheet, maxCardWidth: 460) { dismissSheet in
-            RecognizedHistoryDrawerSheet(
-                records: viewModel.recentHistory,
-                currentSong: currentSong,
-                onSongClick: { song, list in
-                    dismissSheet()
-                    onSongClick(song, list)
-                },
-                onMoreClick: { song in
-                    dismissSheet()
-                    onSongMoreClick(song)
-                },
-                onRemove: { record in
-                    viewModel.removeHistoryRecord(record)
-                },
-                onClearAll: {
-                    viewModel.clearHistory()
-                },
-                onClose: dismissSheet
-            )
+        .sheet(isPresented: $showHistorySheet) {
+            BreezeStageBackground {
+                RecognizedHistoryDrawerSheet(
+                    records: viewModel.recentHistory,
+                    currentSong: currentSong,
+                    onSongClick: { song, list in
+                        showHistorySheet = false
+                        onSongClick(song, list)
+                    },
+                    onMoreClick: { song in
+                        showHistorySheet = false
+                        onSongMoreClick(song)
+                    },
+                    onRemove: { record in
+                        viewModel.removeHistoryRecord(record)
+                    },
+                    onClearAll: {
+                        viewModel.clearHistory()
+                    },
+                    onClose: {
+                        showHistorySheet = false
+                    }
+                )
+                .padding(.horizontal, 18)
+                .padding(.top, 20)
+                .padding(.bottom, 12)
+            }
+            .presentationDetents([.medium, .large])
+            .presentationDragIndicator(.visible)
+            .presentationCornerRadius(28)
         }
     }
 

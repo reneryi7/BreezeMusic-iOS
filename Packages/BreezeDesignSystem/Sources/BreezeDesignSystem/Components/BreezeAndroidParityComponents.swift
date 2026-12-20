@@ -97,6 +97,8 @@ public struct BreezeSlidingCategoryTabItem<Key: Hashable & Sendable>: Identifiab
 public struct BreezeSlidingCategoryTabs<Key: Hashable & Sendable, TrailingContent: View>: View {
     @Environment(\.breezeThemePalette) private var palette
     @Environment(\.accessibilityReduceMotion) private var reducedMotion
+    @ScaledMetric(relativeTo: .body) private var dynamicTypeScaleProbe: CGFloat = 17
+    @ScaledMetric(relativeTo: .caption2) private var scaledBadgeFontSize: CGFloat = 11
 
     @Namespace private var indicatorNamespace
 
@@ -146,6 +148,11 @@ public struct BreezeSlidingCategoryTabs<Key: Hashable & Sendable, TrailingConten
         BreezeMotion.resolved(BreezeMotion.expressiveMicro, reducedMotion: reducedMotion)
     }
 
+    private var resolvedScaledFontSize: CGFloat {
+        let ratio = min(max(dynamicTypeScaleProbe / 17.0, 0.92), 1.32)
+        return fontSize * ratio
+    }
+
     public var body: some View {
         if !tabs.isEmpty {
             HStack(alignment: .bottom, spacing: hasTrailingContent ? 10 : 0) {
@@ -160,6 +167,7 @@ public struct BreezeSlidingCategoryTabs<Key: Hashable & Sendable, TrailingConten
                     trailingContent()
                 }
             }
+            .dynamicTypeSize(...DynamicTypeSize.accessibility1)
             .animation(activeAnimation, value: selectedKey)
         }
     }
@@ -168,9 +176,23 @@ public struct BreezeSlidingCategoryTabs<Key: Hashable & Sendable, TrailingConten
         ScrollViewReader { proxy in
             ScrollView(.horizontal, showsIndicators: false) {
                 tabsRow
-                    .padding(.leading, 2)
-                    .padding(.trailing, 6)
+                    .padding(.leading, 4)
+                    .padding(.trailing, 18)
             }
+            .mask {
+                // 横滑模式左右边缘软羽化遮罩，平滑消隐被裁切文字
+                LinearGradient(
+                    gradient: Gradient(stops: [
+                        .init(color: .clear, location: 0.0),
+                        .init(color: .white, location: 0.015),
+                        .init(color: .white, location: 0.91),
+                        .init(color: .clear, location: 1.0)
+                    ]),
+                    startPoint: .leading,
+                    endPoint: .trailing
+                )
+            }
+            .padding(.leading, -4)
             .onChange(of: selectedKey) { _, newKey in
                 withAnimation(activeAnimation) {
                     proxy.scrollTo(newKey, anchor: .center)
@@ -206,14 +228,14 @@ public struct BreezeSlidingCategoryTabs<Key: Hashable & Sendable, TrailingConten
             VStack(alignment: .center, spacing: 5) {
                 HStack(alignment: .firstTextBaseline, spacing: 3) {
                     Text(item.label)
-                        .font(.system(size: fontSize, weight: isSelected ? .bold : .medium))
+                        .font(.system(size: resolvedScaledFontSize, weight: isSelected ? .bold : .medium))
                         .foregroundStyle(isSelected ? palette.textPrimary : palette.textSecondary.opacity(0.78))
                         .lineLimit(1)
                         .fixedSize(horizontal: true, vertical: true)
 
                     if let badge = item.badgeText, !badge.isEmpty {
                         Text(badge)
-                            .font(.system(size: 11, weight: .bold).monospacedDigit())
+                            .font(.system(size: min(scaledBadgeFontSize, 15), weight: .bold).monospacedDigit())
                             .foregroundStyle(isSelected ? item.accentColor : palette.textSecondary.opacity(0.58))
                             .lineLimit(1)
                             .fixedSize(horizontal: true, vertical: true)
@@ -1067,25 +1089,36 @@ public struct BreezeAnchoredPopup<PopupContent: View>: View {
     }
 
     public var body: some View {
-        ZStack(alignment: effectiveAlignment) {
-            // Permanent 0x0 render node guarantees `.onChange(of: isPresented)` always fires even when closed.
-            Color.clear
-                .frame(width: 0, height: 0)
-                .allowsHitTesting(false)
+        GeometryReader { viewport in
+            let safeW = max(viewport.size.width, 200)
+            let safeH = max(viewport.size.height, 200)
+            let clampedWidth = min(width, max(168, safeW - 24))
+            let clampedInsets = resolvedClampedInsets(
+                viewportSize: CGSize(width: safeW, height: safeH),
+                cardWidth: clampedWidth
+            )
 
-            if isMounted {
+            ZStack(alignment: effectiveAlignment) {
+                // Permanent 0x0 render node guarantees `.onChange(of: isPresented)` always fires even when closed.
                 Color.clear
-                    .contentShape(Rectangle())
-                    .ignoresSafeArea()
-                    .allowsHitTesting(isPresented)
-                    .onTapGesture {
-                        dismissPopup()
-                    }
+                    .frame(width: 0, height: 0)
+                    .allowsHitTesting(false)
 
-                popupCard
-                    .padding(contentInsets)
-                    .allowsHitTesting(isPresented)
+                if isMounted {
+                    Color.clear
+                        .contentShape(Rectangle())
+                        .ignoresSafeArea()
+                        .allowsHitTesting(isPresented)
+                        .onTapGesture {
+                            dismissPopup()
+                        }
+
+                    popupCard(resolvedWidth: clampedWidth)
+                        .padding(clampedInsets)
+                        .allowsHitTesting(isPresented)
+                }
             }
+            .frame(width: viewport.size.width, height: viewport.size.height)
         }
         .onAppear {
             if isPresented {
@@ -1101,31 +1134,37 @@ public struct BreezeAnchoredPopup<PopupContent: View>: View {
         }
     }
 
-    private var popupCard: some View {
+    private func resolvedClampedInsets(viewportSize: CGSize, cardWidth: CGFloat) -> EdgeInsets {
+        let minMargin: CGFloat = 12
+        let maxLeading = max(minMargin, viewportSize.width - cardWidth - minMargin)
+        let maxTrailing = max(minMargin, viewportSize.width - cardWidth - minMargin)
+        let maxTop = max(minMargin, viewportSize.height - 220)
+        let maxBottom = max(minMargin, viewportSize.height - 220)
+
+        let leading = contentInsets.leading > 0 ? min(max(contentInsets.leading, minMargin), maxLeading) : contentInsets.leading
+        let trailing = contentInsets.trailing > 0 ? min(max(contentInsets.trailing, minMargin), maxTrailing) : contentInsets.trailing
+        let top = contentInsets.top > 0 ? min(max(contentInsets.top, minMargin), maxTop) : contentInsets.top
+        let bottom = contentInsets.bottom > 0 ? min(max(contentInsets.bottom, minMargin), maxBottom) : contentInsets.bottom
+        return EdgeInsets(top: top, leading: leading, bottom: bottom, trailing: trailing)
+    }
+
+    private func popupCard(resolvedWidth: CGFloat) -> some View {
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
         let shadowProgress: Double = isRevealed ? 1.0 : 0.0
 
-        return content {
-            dismissPopup()
-        }
-        .padding(8)
-        .frame(width: width)
-        .background {
-            ZStack(alignment: .top) {
-                shape.fill(surfaceFillColor)
-                if isDark {
-                    // Subtle top ambient diffuse lift without any hairline border
-                    LinearGradient(
-                        colors: [Color.white.opacity(0.055), .clear],
-                        startPoint: .top,
-                        endPoint: .bottom
-                    )
-                    .frame(height: 24)
-                    .allowsHitTesting(false)
-                }
+        return BreezeFrostedSurface(
+            variant: .floatingCapsule,
+            shape: shape,
+            isInteractive: false
+        ) {
+            content {
+                dismissPopup()
             }
-            .clipShape(shape)
+            .padding(8)
+            .frame(width: resolvedWidth)
+            .background(surfaceFillColor.opacity(isDark ? 0.56 : 0.64))
         }
+        .frame(width: resolvedWidth)
         .contentShape(shape)
         .onTapGesture {
             // Consume taps on non-interactive card padding so they do not dismiss through to backdrop.
@@ -1136,13 +1175,6 @@ public struct BreezeAnchoredPopup<PopupContent: View>: View {
             radius: isDark ? 20 : 18,
             x: 0,
             y: isDark ? 8 : 7
-        )
-        .shadow(
-            color: (isDark ? Color.black.opacity(0.28) : Color(rgbHex: 0x0F172A, alpha: 0.06))
-                .opacity(shadowProgress),
-            radius: isDark ? 5 : 4,
-            x: 0,
-            y: isDark ? 2 : 1
         )
         .scaleEffect(isRevealed || reducedMotion ? 1.0 : 0.86, anchor: anchor)
         .offset(y: isRevealed || reducedMotion ? 0 : (anchor.y > 0.66 ? 10 : -10))
@@ -1669,11 +1701,12 @@ public struct BreezeFloatingScrollToTopButton: View {
     }
 }
 
-// MARK: - 12. BreezeCompactToggleStyle (Borderless Compact Capsule Switch Matching Android)
+// MARK: - 12. BreezeCompactToggleStyle (iOS-Proportioned Tactile Capsule Switch 48×28pt)
 
-/// Compact borderless capsule toggle switch (`44×24pt`) matching Android BreezeMusic's understated
-/// switch proportions and preventing iOS 26's oversized bright-white Liquid Glass `Toggle` from
-/// clashing with dark abyss / dynamic cover sheets.
+/// Native-feeling borderless capsule toggle switch (`48×28pt`, `44pt` vertical hit area):
+/// - Supports both tap and horizontal swipe scrubbing, thumb elongation on press, selection haptics,
+///   and iOS 17+ `.isToggle` bilingual VoiceOver accessibility while staying harmonized with Dark Abyss
+///   & dynamic cover sheets.
 public struct BreezeCompactToggleStyle: ToggleStyle {
     private let onColor: Color
     private let offTrackColor: Color?
@@ -1704,6 +1737,7 @@ public struct BreezeCompactToggleStyle: ToggleStyle {
 
     private struct CompactSwitchBody: View {
         @Environment(\.breezeIsDarkTheme) private var isDark
+        @Environment(\.breezeIsEnglishUI) private var isEnglish
         @Environment(\.accessibilityReduceMotion) private var reducedMotion
 
         let configuration: Configuration
@@ -1712,8 +1746,11 @@ public struct BreezeCompactToggleStyle: ToggleStyle {
         let thumbColor: Color
         let showsLabel: Bool
 
+        @State private var dragTargetOn: Bool? = nil
+
         var body: some View {
             let trackOff = offTrackColor ?? (isDark ? Color.white.opacity(0.18) : Color(rgbHex: 0x0F172A, alpha: 0.16))
+            let effectiveIsOn = dragTargetOn ?? configuration.isOn
             let motion = BreezeMotion.resolved(BreezeMotion.expressiveMicro, reducedMotion: reducedMotion)
 
             HStack(spacing: 10) {
@@ -1723,43 +1760,114 @@ public struct BreezeCompactToggleStyle: ToggleStyle {
                 }
 
                 Button {
+                    BreezeHaptics.selection()
                     withAnimation(motion) {
                         configuration.isOn.toggle()
                     }
                 } label: {
-                    ZStack(alignment: configuration.isOn ? .trailing : .leading) {
-                        Capsule(style: .continuous)
-                            .fill(configuration.isOn ? onColor : trackOff)
-                            .frame(width: 44, height: 24)
-
-                        Circle()
-                            .fill(thumbColor)
-                            .frame(width: 18, height: 18)
-                            .shadow(
-                                color: Color.black.opacity(isDark ? 0.30 : 0.16),
-                                radius: 2.5,
-                                x: 0,
-                                y: 1
-                            )
-                            .padding(3)
-                    }
-                    .frame(minWidth: 44, minHeight: 32)
-                    .contentShape(Rectangle())
+                    EmptyView()
                 }
-                .buttonStyle(.plain)
-                .accessibilityValue(configuration.isOn ? "开" : "关")
+                .buttonStyle(
+                    CompactCapsuleSwitchButtonStyle(
+                        isOn: effectiveIsOn,
+                        isDragging: dragTargetOn != nil,
+                        onColor: onColor,
+                        offTrackColor: trackOff,
+                        thumbColor: thumbColor,
+                        isDark: isDark,
+                        reducedMotion: reducedMotion,
+                        motion: motion
+                    )
+                )
+                .simultaneousGesture(
+                    DragGesture(minimumDistance: 10)
+                        .onChanged { value in
+                            let dx = value.translation.width
+                            let dy = value.translation.height
+                            guard abs(dx) > abs(dy) * 1.2 else { return }
+                            let desired = dx > 0
+                            if dragTargetOn != desired {
+                                dragTargetOn = desired
+                            }
+                        }
+                        .onEnded { value in
+                            let dx = value.translation.width
+                            let dy = value.translation.height
+                            let resolvedTarget = dragTargetOn ?? (abs(dx) > abs(dy) * 1.2 ? (dx > 0) : nil)
+                            dragTargetOn = nil
+                            if let target = resolvedTarget, target != configuration.isOn {
+                                BreezeHaptics.selection()
+                                withAnimation(motion) {
+                                    configuration.isOn = target
+                                }
+                            }
+                        }
+                )
+                .accessibilityElement(children: .ignore)
+                .accessibilityAddTraits(.isToggle)
+                .accessibilityValue(
+                    configuration.isOn
+                        ? breezeText("开", "On", isEnglish: isEnglish)
+                        : breezeText("关", "Off", isEnglish: isEnglish)
+                )
+                .accessibilityAction {
+                    BreezeHaptics.selection()
+                    withAnimation(motion) {
+                        configuration.isOn.toggle()
+                    }
+                }
             }
+        }
+    }
+
+    private struct CompactCapsuleSwitchButtonStyle: ButtonStyle {
+        let isOn: Bool
+        let isDragging: Bool
+        let onColor: Color
+        let offTrackColor: Color
+        let thumbColor: Color
+        let isDark: Bool
+        let reducedMotion: Bool
+        let motion: Animation
+
+        func makeBody(configuration: Configuration) -> some View {
+            let stretched = (configuration.isPressed || isDragging) && !reducedMotion
+            let thumbWidth: CGFloat = stretched ? 26 : 22
+
+            ZStack(alignment: isOn ? .trailing : .leading) {
+                Capsule(style: .continuous)
+                    .fill(isOn ? onColor : offTrackColor)
+                    .frame(width: 48, height: 28)
+
+                Capsule(style: .continuous)
+                    .fill(thumbColor)
+                    .frame(width: thumbWidth, height: 22)
+                    .shadow(
+                        color: Color.black.opacity(isDark ? 0.30 : 0.16),
+                        radius: 3,
+                        x: 0,
+                        y: 1.2
+                    )
+                    .padding(3)
+            }
+            .frame(minWidth: 48, minHeight: 44)
+            .contentShape(Rectangle())
+            .animation(motion, value: isOn)
+            .animation(motion, value: stretched)
         }
     }
 }
 
-// MARK: - 13. Borderless Android-Parity Settings Components (Zero Native InsetGrouped Chrome)
+// MARK: - 13. Native iOS-Polished Borderless Settings Components
 
 /// Full-canvas settings page scaffold backed by `BreezeStageBackground` with a borderless back header.
 /// Automatically omits the back button when embedded inside iPad Landscape Master-Detail split view.
 public struct BreezeSettingsPageContainer<Trailing: View, Content: View>: View {
     @Environment(\.breezeThemePalette) private var palette
+    @Environment(\.breezeIsEnglishUI) private var isEnglish
     @Environment(\.dismiss) private var dismiss
+    @ScaledMetric(relativeTo: .title3) private var titleFontSize: CGFloat = 20
+    @ScaledMetric(relativeTo: .caption) private var subtitleFontSize: CGFloat = 12
 
     private let title: String
     private let subtitle: String?
@@ -1806,18 +1914,18 @@ public struct BreezeSettingsPageContainer<Trailing: View, Content: View>: View {
                                 .contentShape(Rectangle())
                         }
                         .buttonStyle(BreezeSoftPressButtonStyle(pressScale: 0.88))
-                        .accessibilityLabel("返回")
+                        .accessibilityLabel(breezeText("返回", "Back", isEnglish: isEnglish))
                         .modifier(OptionalAccessibilityIdentifierModifier(identifier: backAccessibilityIdentifier))
                     }
 
                     VStack(alignment: .leading, spacing: 2) {
                         Text(title)
-                            .font(.system(size: 20, weight: .heavy, design: .rounded))
+                            .font(.system(size: min(titleFontSize, 26), weight: .heavy, design: .rounded))
                             .foregroundStyle(palette.textPrimary)
                             .lineLimit(1)
                         if let subtitle, !subtitle.isEmpty {
                             Text(subtitle)
-                                .font(.system(size: 12, weight: .medium))
+                                .font(.system(size: min(subtitleFontSize, 16), weight: .medium))
                                 .foregroundStyle(palette.textSecondary)
                                 .lineLimit(1)
                         }
@@ -1839,6 +1947,7 @@ public struct BreezeSettingsPageContainer<Trailing: View, Content: View>: View {
                     .padding(.top, 4)
                     .padding(.bottom, 34)
                 }
+                .scrollDismissesKeyboard(.interactively)
             }
         }
         .toolbar(.hidden, for: .navigationBar)
@@ -1877,10 +1986,12 @@ private struct OptionalAccessibilityIdentifierModifier: ViewModifier {
     }
 }
 
-/// 22pt borderless floating card with Android's colored vertical accent bar + symbol section header.
+/// 22pt borderless floating settings card with pure iOS SF Symbol section header (zero Android vertical bar).
 public struct BreezeSettingsSectionCard<Content: View>: View {
     @Environment(\.breezeThemePalette) private var palette
     @Environment(\.breezeIsDarkTheme) private var isDark
+    @ScaledMetric(relativeTo: .headline) private var headerFontSize: CGFloat = 15.5
+    @ScaledMetric(relativeTo: .caption) private var footerFontSize: CGFloat = 11.5
 
     private let title: String
     private let symbolName: String
@@ -1905,19 +2016,17 @@ public struct BreezeSettingsSectionCard<Content: View>: View {
     public var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 8) {
-                Capsule(style: .continuous)
-                    .fill(accentColor)
-                    .frame(width: 3.5, height: 16)
-
                 Image(systemName: symbolName)
-                    .font(.system(size: 16, weight: .semibold))
+                    .font(.system(size: min(headerFontSize, 20), weight: .semibold))
                     .foregroundStyle(accentColor)
+                    .frame(width: 22, alignment: .center)
 
                 Text(title)
-                    .font(.system(size: 15, weight: .heavy, design: .rounded))
+                    .font(.system(size: min(headerFontSize, 20), weight: .bold, design: .rounded))
                     .foregroundStyle(palette.textPrimary)
                     .lineLimit(1)
             }
+            .padding(.bottom, 1)
 
             VStack(alignment: .leading, spacing: 10) {
                 content()
@@ -1925,7 +2034,7 @@ public struct BreezeSettingsSectionCard<Content: View>: View {
 
             if let footerNote, !footerNote.isEmpty {
                 Text(footerNote)
-                    .font(.system(size: 11.5, weight: .regular))
+                    .font(.system(size: min(footerFontSize, 15.5), weight: .regular))
                     .foregroundStyle(palette.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(.top, 2)
@@ -1946,10 +2055,13 @@ public struct BreezeSettingsSectionCard<Content: View>: View {
     }
 }
 
-/// Borderless radio selection card row matching Android `04b_android_settings_appearance.png`.
+/// Native iOS single-selection card row using spring-animated `checkmark` indicator (zero Material radio rings).
 public struct BreezeSettingsRadioCardRow<Leading: View>: View {
     @Environment(\.breezeThemePalette) private var palette
     @Environment(\.breezeIsDarkTheme) private var isDark
+    @Environment(\.accessibilityReduceMotion) private var reducedMotion
+    @ScaledMetric(relativeTo: .body) private var titleFontSize: CGFloat = 14.5
+    @ScaledMetric(relativeTo: .caption) private var subtitleFontSize: CGFloat = 12
 
     private let title: String
     private let subtitle: String?
@@ -1978,6 +2090,8 @@ public struct BreezeSettingsRadioCardRow<Leading: View>: View {
     }
 
     public var body: some View {
+        let checkMotion = BreezeMotion.resolved(BreezeMotion.expressiveMicro, reducedMotion: reducedMotion)
+
         Button {
             BreezeHaptics.selection()
             onSelect()
@@ -1988,9 +2102,9 @@ public struct BreezeSettingsRadioCardRow<Leading: View>: View {
                 VStack(alignment: .leading, spacing: 2.5) {
                     HStack(spacing: 6) {
                         Text(title)
-                            .font(.system(size: 14.5, weight: isSelected ? .bold : .semibold, design: .rounded))
+                            .font(.system(size: min(titleFontSize, 20), weight: isSelected ? .bold : .semibold, design: .rounded))
                             .foregroundStyle(isSelected ? accentColor : palette.textPrimary)
-                            .lineLimit(1)
+                            .lineLimit(2)
 
                         if let badgeText, !badgeText.isEmpty {
                             Text(badgeText)
@@ -2004,24 +2118,20 @@ public struct BreezeSettingsRadioCardRow<Leading: View>: View {
 
                     if let subtitle, !subtitle.isEmpty {
                         Text(subtitle)
-                            .font(.system(size: 12, weight: .regular))
+                            .font(.system(size: min(subtitleFontSize, 16), weight: .regular))
                             .foregroundStyle(palette.textSecondary)
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
 
-                ZStack {
-                    Circle()
-                        .stroke(isSelected ? accentColor : palette.textTertiary.opacity(0.65), lineWidth: 2)
-                        .frame(width: 20, height: 20)
-
-                    if isSelected {
-                        Circle()
-                            .fill(accentColor)
-                            .frame(width: 10, height: 10)
-                    }
-                }
+                Image(systemName: "checkmark")
+                    .font(.system(size: 14.5, weight: .bold))
+                    .foregroundStyle(accentColor)
+                    .frame(width: 22, height: 22)
+                    .scaleEffect(isSelected ? 1.0 : (reducedMotion ? 1.0 : 0.52))
+                    .opacity(isSelected ? 1.0 : 0.0)
+                    .animation(checkMotion, value: isSelected)
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 12)
@@ -2029,13 +2139,14 @@ public struct BreezeSettingsRadioCardRow<Leading: View>: View {
                 RoundedRectangle(cornerRadius: 16, style: .continuous)
                     .fill(
                         isSelected
-                            ? accentColor.opacity(isDark ? 0.20 : 0.12)
+                            ? accentColor.opacity(isDark ? 0.18 : 0.11)
                             : Color.clear
                     )
             )
             .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
         }
         .buttonStyle(BreezeSoftPressButtonStyle(pressScale: 0.975))
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 }
 
@@ -2060,10 +2171,11 @@ public extension BreezeSettingsRadioCardRow where Leading == EmptyView {
     }
 }
 
-/// Borderless tonal choice pill matching Android `ConceptBorderlessChoicePill` (zero outer stroke).
+/// Borderless tonal choice pill with iOS native checkmark accent (zero outer stroke).
 public struct BreezeBorderlessChoicePill: View {
     @Environment(\.breezeThemePalette) private var palette
     @Environment(\.breezeIsDarkTheme) private var isDark
+    @ScaledMetric(relativeTo: .subheadline) private var pillFontSize: CGFloat = 12.5
 
     private let label: String
     private let isSelected: Bool
@@ -2093,16 +2205,16 @@ public struct BreezeBorderlessChoicePill: View {
             HStack(spacing: 5.5) {
                 if let leadingSymbol {
                     Image(systemName: leadingSymbol)
-                        .font(.system(size: 12.5, weight: .semibold))
+                        .font(.system(size: min(pillFontSize, 16), weight: .semibold))
                         .foregroundStyle(isSelected ? accentColor : palette.textSecondary)
                 } else if isSelected {
-                    Circle()
-                        .fill(accentColor)
-                        .frame(width: 5.5, height: 5.5)
+                    Image(systemName: "checkmark")
+                        .font(.system(size: 10, weight: .heavy))
+                        .foregroundStyle(accentColor)
                 }
 
                 Text(label)
-                    .font(.system(size: 12.5, weight: isSelected ? .heavy : .semibold, design: .rounded))
+                    .font(.system(size: min(pillFontSize, 16.5), weight: isSelected ? .heavy : .semibold, design: .rounded))
                     .foregroundStyle(isSelected ? accentColor : palette.textSecondary)
                     .lineLimit(1)
             }
@@ -2118,12 +2230,15 @@ public struct BreezeBorderlessChoicePill: View {
             )
         }
         .buttonStyle(BreezeSoftPressButtonStyle(pressScale: 0.93))
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 }
 
 /// Borderless toggle row using `BreezeCompactToggleStyle` (matches Android `SettingToggleRow`).
 public struct BreezeSettingsToggleRow: View {
     @Environment(\.breezeThemePalette) private var palette
+    @ScaledMetric(relativeTo: .body) private var titleFontSize: CGFloat = 14.5
+    @ScaledMetric(relativeTo: .caption) private var subtitleFontSize: CGFloat = 12
 
     private let title: String
     private let subtitle: String?
@@ -2153,7 +2268,7 @@ public struct BreezeSettingsToggleRow: View {
             VStack(alignment: .leading, spacing: 2.5) {
                 HStack(spacing: 6) {
                     Text(title)
-                        .font(.system(size: 14.5, weight: .semibold))
+                        .font(.system(size: min(titleFontSize, 20), weight: .semibold))
                         .foregroundStyle(palette.textPrimary)
                     if let badgeText, !badgeText.isEmpty {
                         Text(badgeText)
@@ -2166,14 +2281,14 @@ public struct BreezeSettingsToggleRow: View {
                 }
                 if let subtitle, !subtitle.isEmpty {
                     Text(subtitle)
-                        .font(.system(size: 12))
+                        .font(.system(size: min(subtitleFontSize, 16)))
                         .foregroundStyle(palette.textSecondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
 
-            Toggle("", isOn: $isOn)
+            Toggle(title, isOn: $isOn)
                 .labelsHidden()
                 .toggleStyle(BreezeCompactToggleStyle(onColor: accentColor))
                 .disabled(isDisabled)

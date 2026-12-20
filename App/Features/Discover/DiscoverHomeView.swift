@@ -205,6 +205,7 @@ public struct DiscoverHomeView: View {
                     .frame(maxWidth: adaptiveLayout.navigationMode == .dualPaneHome ? .infinity : 920)
                     .frame(maxWidth: .infinity)
                 }
+                .breezeSoftTopScrollEdge()
                 .breezeSoftBottomScrollEdge()
                 .refreshable {
                     await viewModel.refreshAll(forceNetwork: true)
@@ -715,9 +716,13 @@ public struct DiscoverHomeView: View {
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 24)
             } else {
+                let keyedColumns: [(key: String, group: [Song])] = columns.enumerated().map { idx, group in
+                    (key: group.first?.id ?? "new_song_col_\(idx)", group: group)
+                }
                 ScrollView(.horizontal, showsIndicators: false) {
                     LazyHStack(alignment: .top, spacing: 20) {
-                        ForEach(Array(columns.enumerated()), id: \.offset) { _, group in
+                        ForEach(keyedColumns, id: \.key) { col in
+                            let group = col.group
                             VStack(spacing: 4) {
                                 ForEach(Array(group.enumerated()), id: \.element.id) { rowIdx, song in
                                     let isPlayingTrack = DiscoverFormatters.isSameSong(currentSong, song)
@@ -831,6 +836,25 @@ public struct DiscoverHomeView: View {
             BreezeHaptics.lightImpact()
             onTap()
         }
+        .contextMenu {
+            Button(breezeText("立即播放", "Play Now", isEnglish: isEnglish), systemImage: "play.fill") {
+                BreezeHaptics.lightImpact()
+                onTap()
+            }
+            if let onToggleFavoriteSong {
+                Button(
+                    breezeText(song.isFavorite ? "取消喜欢" : "收藏喜欢", song.isFavorite ? "Remove Favorite" : "Favorite", isEnglish: isEnglish),
+                    systemImage: song.isFavorite ? "heart.slash" : "heart"
+                ) {
+                    BreezeHaptics.favoritePop()
+                    onToggleFavoriteSong(song)
+                }
+            }
+            Button(breezeText("更多操作", "More Actions", isEnglish: isEnglish), systemImage: "ellipsis.circle") {
+                BreezeHaptics.selection()
+                onMore()
+            }
+        }
     }
 
     // MARK: - 5. Official Top Ranks Preview Section (BreezeSlidingCategoryTabs)
@@ -928,6 +952,26 @@ public struct DiscoverHomeView: View {
                             }
                         )
                         .frame(width: 268)
+                        .contextMenu {
+                            Button(breezeText("播放榜单", "Play Chart", isEnglish: isEnglish), systemImage: "play.fill") {
+                                Task {
+                                    loadingRankPlayId = rank.rankId
+                                    let songs = await viewModel.loadRankSongsForPlayback(
+                                        rankId: rank.rankId,
+                                        apiRankType: rank.apiRankType
+                                    )
+                                    loadingRankPlayId = nil
+                                    if let first = songs.first {
+                                        onPlaySongs(first, songs, "rank:\(rank.rankId)")
+                                    } else {
+                                        viewModel.showToast(breezeText("榜单歌曲加载失败", "Failed to load chart tracks", isEnglish: isEnglish))
+                                    }
+                                }
+                            }
+                            Button(breezeText("查看榜单详情", "Open Chart", isEnglish: isEnglish), systemImage: "list.number") {
+                                onOpenRankSquare(rank.rankId)
+                            }
+                        }
                     }
                 }
                 .scrollTargetLayout()
@@ -1093,6 +1137,25 @@ public struct DiscoverHomeView: View {
             .padding(.horizontal, 2)
         }
         .frame(width: coverSize)
+        .contextMenu {
+            Button(breezeText("播放电台", "Play Station", isEnglish: isEnglish), systemImage: "play.fill") {
+                BreezeHaptics.mediumImpact()
+                Task {
+                    let songs = await viewModel.fetchAndPlayRadioStation(channel)
+                    if let first = songs.first {
+                        onPlaySongs(first, songs, "radio:\(channel.id)")
+                    } else {
+                        viewModel.showToast(breezeText("电台暂未拉取到曲目", "No tracks loaded for this station", isEnglish: isEnglish))
+                    }
+                }
+            }
+            Button(breezeText("预览曲目", "Preview Tracks", isEnglish: isEnglish), systemImage: "music.note.list") {
+                openQuickRadioSheet(channel)
+            }
+            Button(breezeText("前往电台广场", "Open Radio Square", isEnglish: isEnglish), systemImage: "radio") {
+                onOpenRadioSquare(channel.id)
+            }
+        }
     }
 
     private func openQuickRadioSheet(_ channel: FmChannel) {
@@ -1321,6 +1384,16 @@ public struct DiscoverHomeView: View {
             .clipShape(shape)
         }
         .buttonStyle(.plain)
+        .contextMenu {
+            Button(breezeText("打开歌单", "Open Playlist", isEnglish: isEnglish), systemImage: "music.note.list") {
+                BreezeHaptics.selection()
+                onOpenPlaylist(item.id)
+            }
+            Button(breezeText("更多精选歌单", "Browse Featured", isEnglish: isEnglish), systemImage: "sparkles") {
+                BreezeHaptics.selection()
+                onOpenInspirationPlaylists(.featured, "")
+            }
+        }
     }
 
     private func pureCoverSceneGalleryCard(scene: SceneCategoryItem, aspectRatio: CGFloat = 1.0) -> some View {
@@ -1368,6 +1441,12 @@ public struct DiscoverHomeView: View {
             .clipShape(shape)
         }
         .buttonStyle(.plain)
+        .contextMenu {
+            Button(breezeText("探索场景氛围", "Explore Mood", isEnglish: isEnglish), systemImage: "sparkles") {
+                BreezeHaptics.selection()
+                onOpenInspirationPlaylists(.scenes, scene.id)
+            }
+        }
     }
 
     // MARK: - Dislike Undo & Toast Banners
@@ -2302,7 +2381,7 @@ private struct QuickRadioPreviewSheet: View {
                 } else {
                     ScrollView {
                         LazyVStack(spacing: 4) {
-                            ForEach(Array(songs.enumerated()), id: \.offset) { idx, song in
+                            ForEach(Array(songs.enumerated()), id: \.element.id) { idx, song in
                                 DiscoverSongRow(
                                     song: song,
                                     orderIndex: idx + 1,
@@ -2569,6 +2648,9 @@ internal struct DiscoverQualityBadge: View {
 
 internal struct DiscoverSongRow: View {
     @Environment(\.breezeThemePalette) private var palette
+    @Environment(\.breezeIsEnglishUI) private var isEnglish
+    @ScaledMetric(relativeTo: .body) private var titleFontSize: CGFloat = 14.5
+    @ScaledMetric(relativeTo: .caption) private var subtitleFontSize: CGFloat = 12
     var song: Song
     var orderIndex: Int? = nil
     var isPlaying: Bool = false
@@ -2577,6 +2659,7 @@ internal struct DiscoverSongRow: View {
     var trend: RankSongTrend? = nil
     var onTap: () -> Void
     var onMore: () -> Void
+    var onToggleFavorite: (() -> Void)? = nil
 
     var body: some View {
         let accent = accentColor ?? palette.brandPrimary
@@ -2618,7 +2701,7 @@ internal struct DiscoverSongRow: View {
             VStack(alignment: .leading, spacing: 3.5) {
                 HStack(spacing: 6) {
                     Text(song.title)
-                        .font(.system(size: 14.5, weight: isPlaying ? .heavy : .semibold))
+                        .font(.system(size: min(titleFontSize, 20), weight: isPlaying ? .heavy : .semibold))
                         .foregroundStyle(isPlaying ? accent : palette.textPrimary)
                         .lineLimit(1)
 
@@ -2636,7 +2719,7 @@ internal struct DiscoverSongRow: View {
                 HStack(spacing: 4) {
                     DiscoverQualityBadge(song: song)
                     Text(subtitleText)
-                        .font(.system(size: 12))
+                        .font(.system(size: min(subtitleFontSize, 16)))
                         .foregroundStyle(palette.textSecondary)
                         .lineLimit(1)
                 }
@@ -2653,7 +2736,7 @@ internal struct DiscoverSongRow: View {
                     .frame(width: 36, height: 36)
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("更多操作")
+            .accessibilityLabel(breezeText("更多操作", "More actions", isEnglish: isEnglish))
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 7)
@@ -2665,6 +2748,25 @@ internal struct DiscoverSongRow: View {
         .onTapGesture {
             BreezeHaptics.lightImpact()
             onTap()
+        }
+        .contextMenu {
+            Button(breezeText("立即播放", "Play Now", isEnglish: isEnglish), systemImage: "play.fill") {
+                BreezeHaptics.lightImpact()
+                onTap()
+            }
+            if let onToggleFavorite {
+                Button(
+                    breezeText(song.isFavorite ? "取消喜欢" : "收藏喜欢", song.isFavorite ? "Remove Favorite" : "Favorite", isEnglish: isEnglish),
+                    systemImage: song.isFavorite ? "heart.slash" : "heart"
+                ) {
+                    BreezeHaptics.favoritePop()
+                    onToggleFavorite()
+                }
+            }
+            Button(breezeText("更多操作", "More Actions", isEnglish: isEnglish), systemImage: "ellipsis.circle") {
+                BreezeHaptics.selection()
+                onMore()
+            }
         }
     }
 

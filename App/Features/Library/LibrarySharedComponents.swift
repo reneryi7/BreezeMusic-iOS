@@ -818,6 +818,9 @@ public struct BreezePlayingWaveIndicator: View {
 /// zero-upload local track tag, batch multi-selection checkbox, and more-action button.
 public struct BreezeSongItemRow: View {
     @Environment(\.breezeThemePalette) private var palette
+    @Environment(\.breezeIsEnglishUI) private var isEnglish
+    @ScaledMetric(relativeTo: .body) private var titleFontSize: CGFloat = 15
+    @ScaledMetric(relativeTo: .caption) private var subtitleFontSize: CGFloat = 12
 
     public let song: Song
     public let indexNumber: Int?
@@ -895,8 +898,8 @@ public struct BreezeSongItemRow: View {
 
                 VStack(alignment: .leading, spacing: 4) {
                     HStack(spacing: 5) {
-                        Text(song.title.isEmpty ? "未知歌曲" : song.title)
-                            .breezeFont(.titleMedium)
+                        Text(song.title.isEmpty ? breezeText("未知歌曲", "Unknown Track", isEnglish: isEnglish) : song.title)
+                            .font(.system(size: min(titleFontSize, 21), weight: isCurrentPlaying ? .bold : .semibold))
                             .foregroundStyle(isCurrentPlaying ? palette.brandPrimary : palette.textPrimary)
                             .lineLimit(1)
 
@@ -908,7 +911,7 @@ public struct BreezeSongItemRow: View {
                     HStack(spacing: 5) {
                         qualityBadges
                         Text(subtitleText)
-                            .breezeFont(.bodySmall)
+                            .font(.system(size: min(subtitleFontSize, 16)))
                             .foregroundStyle(palette.textSecondary)
                             .lineLimit(1)
                     }
@@ -933,7 +936,7 @@ public struct BreezeSongItemRow: View {
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel("更多操作")
+                    .accessibilityLabel(breezeText("更多操作", "More actions", isEnglish: isEnglish))
                 }
             }
             .padding(.horizontal, 12)
@@ -1051,6 +1054,7 @@ public struct BreezePlaylistGridCard: View {
         }
         .buttonStyle(.plain)
         .contextMenu {
+            Button("打开歌单", systemImage: "music.note.list", action: onTap)
             if let onEdit {
                 Button("编辑歌单信息", systemImage: "pencil", action: onEdit)
             }
@@ -1205,6 +1209,11 @@ public struct BreezePlaylistListRow: View {
         }
         .buttonStyle(.plain)
         .contextMenu {
+            Button(
+                breezeText("打开歌单", "Open Playlist", isEnglish: isEnglish),
+                systemImage: "music.note.list",
+                action: onTap
+            )
             if let onEdit {
                 Button(
                     breezeText("编辑歌单信息", "Edit Playlist", isEnglish: isEnglish),

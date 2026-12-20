@@ -1164,6 +1164,34 @@ public struct SearchScreenView: View {
             isSearchFieldFocused = false
             onPlaySong(song, contextQueue)
         }
+        .contextMenu {
+            Button(breezeText("立即播放", "Play Now", isEnglish: isEnglish), systemImage: "play.fill") {
+                BreezeHaptics.lightImpact()
+                isSearchFieldFocused = false
+                onPlaySong(song, contextQueue)
+            }
+            if let onMoreSongAction {
+                Button(breezeText("更多操作", "More Actions", isEnglish: isEnglish), systemImage: "ellipsis.circle") {
+                    BreezeHaptics.selection()
+                    isSearchFieldFocused = false
+                    onMoreSongAction(song)
+                }
+            }
+            if !song.artistId.isEmpty {
+                Button(breezeText("查看歌手", "View Artist", isEnglish: isEnglish), systemImage: "person.wave.2") {
+                    BreezeHaptics.selection()
+                    isSearchFieldFocused = false
+                    onOpenArtist(ArtistItem(id: song.artistId, name: song.artist, avatarUrl: song.coverUrl))
+                }
+            }
+            if !song.albumId.isEmpty {
+                Button(breezeText("查看专辑", "View Album", isEnglish: isEnglish), systemImage: "opticaldisc") {
+                    BreezeHaptics.selection()
+                    isSearchFieldFocused = false
+                    onOpenAlbum(AlbumItem(id: song.albumId, name: song.album, artist: song.artist, coverUrl: song.coverUrl))
+                }
+            }
+        }
     }
 
     // MARK: - Lyric Highlight Snippet Card

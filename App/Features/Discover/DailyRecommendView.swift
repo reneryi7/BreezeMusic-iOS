@@ -22,7 +22,6 @@ public struct DailyRecommendView: View {
     @State private var isScrolled: Bool = false
     @State private var refreshSpinCount: Int = 0
     @State private var collectedNotice: String?
-    @State private var showHistoryDatePopup: Bool = false
 
     private static let topAnchorId = "daily_recommend_top_anchor"
     private static let scrollCoordinateSpaceName = "daily_recommend_scroll_space"
@@ -113,42 +112,6 @@ public struct DailyRecommendView: View {
             }
         }
         .toolbar(.hidden, for: .navigationBar)
-        .breezeAnchoredPopupOverlay(
-            isPresented: $showHistoryDatePopup,
-            width: 224,
-            anchor: .topTrailing,
-            edgeInsets: EdgeInsets(top: 54, leading: 16, bottom: 16, trailing: 52)
-        ) { dismissPopup in
-            ScrollView(.vertical, showsIndicators: false) {
-                VStack(spacing: 2) {
-                    BreezePopupMenuItemRow(
-                        title: "\(DiscoverFormatters.formatDailyHistoryOption(entry: nil).buttonLabel)（今日推荐）",
-                        dotColor: palette.coralAccent,
-                        accentColor: palette.coralAccent,
-                        isSelected: viewModel.selectedDailyHistory == nil
-                    ) {
-                        BreezeHaptics.selection()
-                        dismissPopup()
-                        Task { await viewModel.selectDailyHistory(nil) }
-                    }
-
-                    ForEach(viewModel.dailyHistoryEntries) { entry in
-                        let formatted = DiscoverFormatters.formatDailyHistoryOption(entry: entry)
-                        BreezePopupMenuItemRow(
-                            title: formatted.buttonLabel,
-                            dotColor: palette.brandPrimary,
-                            accentColor: palette.coralAccent,
-                            isSelected: viewModel.selectedDailyHistory?.id == entry.id
-                        ) {
-                            BreezeHaptics.selection()
-                            dismissPopup()
-                            Task { await viewModel.selectDailyHistory(entry) }
-                        }
-                    }
-                }
-            }
-            .frame(maxHeight: 280)
-        }
         .task {
             viewModel.bootstrapIfNeeded()
             let needsDailyLoad = viewModel.dailyRecommendSongs.isEmpty
@@ -242,9 +205,35 @@ public struct DailyRecommendView: View {
 
     private var dateHistoryMenuButton: some View {
         let activeLabel = DiscoverFormatters.formatDailyHistoryOption(entry: viewModel.selectedDailyHistory)
-        return Button {
-            BreezeHaptics.selection()
-            showHistoryDatePopup.toggle()
+        return Menu {
+            Button {
+                BreezeHaptics.selection()
+                Task { await viewModel.selectDailyHistory(nil) }
+            } label: {
+                if viewModel.selectedDailyHistory == nil {
+                    Label(
+                        "\(DiscoverFormatters.formatDailyHistoryOption(entry: nil).buttonLabel)（今日推荐）",
+                        systemImage: "checkmark"
+                    )
+                } else {
+                    Text("\(DiscoverFormatters.formatDailyHistoryOption(entry: nil).buttonLabel)（今日推荐）")
+                }
+            }
+
+            ForEach(viewModel.dailyHistoryEntries) { entry in
+                let formatted = DiscoverFormatters.formatDailyHistoryOption(entry: entry)
+                let isSelected = viewModel.selectedDailyHistory?.id == entry.id
+                Button {
+                    BreezeHaptics.selection()
+                    Task { await viewModel.selectDailyHistory(entry) }
+                } label: {
+                    if isSelected {
+                        Label(formatted.buttonLabel, systemImage: "checkmark")
+                    } else {
+                        Text(formatted.buttonLabel)
+                    }
+                }
+            }
         } label: {
             HStack(spacing: 5) {
                 Image(systemName: "calendar")
@@ -258,7 +247,6 @@ public struct DailyRecommendView: View {
                 }
                 Image(systemName: "chevron.down")
                     .font(.system(size: 9.5, weight: .bold))
-                    .rotationEffect(.degrees(showHistoryDatePopup ? 180 : 0))
             }
             .foregroundStyle(isHistoryMode ? .white : palette.coralAccent)
             .padding(.horizontal, 11)
@@ -270,7 +258,6 @@ public struct DailyRecommendView: View {
                 in: Capsule()
             )
         }
-        .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.93))
         .accessibilityLabel("切换日推历史日期")
     }
 

@@ -24,8 +24,6 @@ public struct InspirationPlaylistView: View {
     @State private var showPlaylistTagDrawer: Bool = false
     @State private var showSceneCategoryDrawer: Bool = false
     @State private var showSceneSubTagDrawer: Bool = false
-    @State private var showFeaturedSortPopup: Bool = false
-    @State private var showSceneSortPopup: Bool = false
     @State private var showSoundEffectsInsideFeatured: Bool = false
     @State private var activeThemeForSheet: ThemePlaylistItem?
     @State private var activeThemeSongs: [Song] = []
@@ -182,50 +180,6 @@ public struct InspirationPlaylistView: View {
             }
         }
         .toolbar(.hidden, for: .navigationBar)
-        .breezeAnchoredPopupOverlay(
-            isPresented: $showFeaturedSortPopup,
-            width: 170,
-            anchor: .topTrailing,
-            edgeInsets: EdgeInsets(top: 158, leading: 16, bottom: 16, trailing: 16)
-        ) { dismissPopup in
-            VStack(spacing: 2) {
-                ForEach(InspirationPlaylistSort.allCases) { sortOption in
-                    BreezePopupMenuItemRow(
-                        title: sortOption.label,
-                        dotColor: palette.brandPrimary,
-                        accentColor: palette.brandPrimary,
-                        isSelected: viewModel.selectedPlaylistSort == sortOption
-                    ) {
-                        BreezeHaptics.selection()
-                        dismissPopup()
-                        Task { await viewModel.selectPlaylistSort(sortOption) }
-                    }
-                }
-            }
-        }
-        .breezeAnchoredPopupOverlay(
-            isPresented: $showSceneSortPopup,
-            width: 170,
-            anchor: .topTrailing,
-            edgeInsets: EdgeInsets(top: 230, leading: 16, bottom: 16, trailing: 16)
-        ) { dismissPopup in
-            VStack(spacing: 2) {
-                ForEach(InspirationSceneSort.allCases) { sortOption in
-                    BreezePopupMenuItemRow(
-                        title: sortOption.label,
-                        dotColor: palette.mintAccent,
-                        accentColor: palette.mintAccent,
-                        isSelected: viewModel.selectedSceneSort == sortOption
-                    ) {
-                        BreezeHaptics.selection()
-                        dismissPopup()
-                        withAnimation(BreezeMotion.resolved(BreezeMotion.expressiveMicro, reducedMotion: reducedMotion)) {
-                            viewModel.selectSceneSort(sortOption)
-                        }
-                    }
-                }
-            }
-        }
         .task {
             await bootstrapInspirationState()
         }
@@ -492,16 +446,25 @@ public struct InspirationPlaylistView: View {
             Spacer()
 
             if viewModel.featuredSubMode == .special {
-                Button {
-                    BreezeHaptics.selection()
-                    showFeaturedSortPopup.toggle()
+                Menu {
+                    ForEach(InspirationPlaylistSort.allCases) { sortOption in
+                        Button {
+                            BreezeHaptics.selection()
+                            Task { await viewModel.selectPlaylistSort(sortOption) }
+                        } label: {
+                            if viewModel.selectedPlaylistSort == sortOption {
+                                Label(sortOption.label, systemImage: "checkmark")
+                            } else {
+                                Text(sortOption.label)
+                            }
+                        }
+                    }
                 } label: {
                     sortMenuPillLabel(
                         title: viewModel.selectedPlaylistSort.label,
                         accent: palette.brandPrimary
                     )
                 }
-                .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.93))
                 .accessibilityLabel("歌单排序方式")
             }
         }
@@ -812,16 +775,27 @@ public struct InspirationPlaylistView: View {
             Spacer()
 
             // 0ms 本地瞬时重排：共享 (sceneId, tagId) 缓存池，零网络往返
-            Button {
-                BreezeHaptics.selection()
-                showSceneSortPopup.toggle()
+            Menu {
+                ForEach(InspirationSceneSort.allCases) { sortOption in
+                    Button {
+                        BreezeHaptics.selection()
+                        withAnimation(BreezeMotion.resolved(BreezeMotion.expressiveMicro, reducedMotion: reducedMotion)) {
+                            viewModel.selectSceneSort(sortOption)
+                        }
+                    } label: {
+                        if viewModel.selectedSceneSort == sortOption {
+                            Label(sortOption.label, systemImage: "checkmark")
+                        } else {
+                            Text(sortOption.label)
+                        }
+                    }
+                }
             } label: {
                 sortMenuPillLabel(
                     title: viewModel.selectedSceneSort.label,
                     accent: palette.mintAccent
                 )
             }
-            .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.93))
             .accessibilityLabel("场景歌单即时排序")
         }
     }

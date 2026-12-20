@@ -245,56 +245,22 @@ public struct SettingsStorageAndCacheView: View {
         .task {
             await viewModel.refreshCacheStats()
         }
-        .breezeAdaptiveBottomSheetOverlay(isPresented: $showClearAllConfirm, maxCardWidth: 420) { dismissSheet in
-            VStack(alignment: .leading, spacing: 14) {
-                HStack(spacing: 10) {
-                    Image(systemName: "trash.fill")
-                        .font(.system(size: 18, weight: .bold))
-                        .foregroundStyle(palette.coralAccent)
-                        .frame(width: 36, height: 36)
-                        .background(palette.coralAccent.opacity(isDark ? 0.20 : 0.12), in: RoundedRectangle(cornerRadius: 11, style: .continuous))
-                    Text(breezeText("确认一键清空全部缓存？", "Clear All Caches?", isEnglish: isEnglish))
-                        .font(.system(size: 17, weight: .heavy, design: .rounded))
-                        .foregroundStyle(palette.textPrimary)
-                }
-
-                Text(breezeText(
-                    "不会影响已收藏歌单、本地导入音乐文件、已下载曲目与账号登录状态。",
-                    "Your playlists, imported local files, downloads, and login state will not be affected.",
-                    isEnglish: isEnglish
-                ))
-                .font(.system(size: 13.5))
-                .foregroundStyle(palette.textSecondary)
-
-                HStack(spacing: 10) {
-                    Button {
-                        dismissSheet()
-                    } label: {
-                        Text(breezeText("取消", "Cancel", isEnglish: isEnglish))
-                            .font(.system(size: 14.5, weight: .semibold, design: .rounded))
-                            .foregroundStyle(palette.textPrimary)
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 12)
-                            .background(palette.surfaceVariant, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                    }
-                    .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.96))
-
-                    Button {
-                        dismissSheet()
-                        Task { await viewModel.clearAllCaches() }
-                    } label: {
-                        Text(breezeText("确认清空", "Clear All", isEnglish: isEnglish))
-                            .font(.system(size: 14.5, weight: .bold, design: .rounded))
-                            .foregroundStyle(.white)
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 12)
-                            .background(palette.coralAccent, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                    }
-                    .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.96))
-                }
+        .confirmationDialog(
+            breezeText("确认一键清空全部缓存？", "Clear All Caches?", isEnglish: isEnglish),
+            isPresented: $showClearAllConfirm,
+            titleVisibility: .visible
+        ) {
+            Button(breezeText("确认清空", "Clear All", isEnglish: isEnglish), role: .destructive) {
+                BreezeHaptics.warning()
+                Task { await viewModel.clearAllCaches() }
             }
-            .padding(.top, 4)
-            .padding(.bottom, 8)
+            Button(breezeText("取消", "Cancel", isEnglish: isEnglish), role: .cancel) {}
+        } message: {
+            Text(breezeText(
+                "不会影响已收藏歌单、本地导入音乐文件、已下载曲目与账号登录状态。",
+                "Your playlists, imported local files, downloads, and login state will not be affected.",
+                isEnglish: isEnglish
+            ))
         }
     }
 

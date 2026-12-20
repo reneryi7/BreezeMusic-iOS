@@ -433,6 +433,16 @@ public struct ListenRankView: View {
                         onTap: { onPlaySongs(queue, idx) },
                         onMoreTap: onMoreSong.map { cb in { cb(item.song) } }
                     )
+                    .contextMenu {
+                        Button("立即播放", systemImage: "play.fill") {
+                            onPlaySongs(queue, idx)
+                        }
+                        if let onMoreSong {
+                            Button("更多操作", systemImage: "ellipsis.circle") {
+                                onMoreSong(item.song)
+                            }
+                        }
+                    }
 
                     // Play count visual bar
                     GeometryReader { geo in
@@ -865,7 +875,7 @@ public struct UserAssetsHubView: View {
                 .buttonStyle(.plain)
             }
 
-            ForEach(Array(viewModel.recentSongs.enumerated()), id: \.offset) { idx, song in
+            ForEach(Array(viewModel.recentSongs.enumerated()), id: \.element.id) { idx, song in
                 BreezeSongItemRow(
                     song: song,
                     indexNumber: idx + 1,
@@ -874,6 +884,16 @@ public struct UserAssetsHubView: View {
                     onTap: { onPlaySongs(viewModel.recentSongs, idx) },
                     onMoreTap: onMoreSong.map { cb in { cb(song) } }
                 )
+                .contextMenu {
+                    Button("立即播放", systemImage: "play.fill") {
+                        onPlaySongs(viewModel.recentSongs, idx)
+                    }
+                    if let onMoreSong {
+                        Button("更多操作", systemImage: "ellipsis.circle") {
+                            onMoreSong(song)
+                        }
+                    }
+                }
             }
         }
     }
@@ -944,6 +964,17 @@ public struct UserAssetsHubView: View {
                             },
                             onMoreTap: onMoreSong.map { cb in { cb(song) } }
                         )
+                        .contextMenu {
+                            Button("立即播放", systemImage: "play.fill") {
+                                let playIdx = songs.firstIndex(where: { BreezeLibraryFormatters.isSameSong($0, song) }) ?? 0
+                                onPlaySongs(songs, playIdx)
+                            }
+                            if let onMoreSong {
+                                Button("更多操作", systemImage: "ellipsis.circle") {
+                                    onMoreSong(song)
+                                }
+                            }
+                        }
                     }
                 }
             }

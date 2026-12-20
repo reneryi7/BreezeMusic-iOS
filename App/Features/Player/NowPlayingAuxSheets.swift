@@ -2080,7 +2080,17 @@ public struct LyricSettingsSheet: View {
         step: Double,
         primaryInk: Color
     ) -> some View {
-        VStack(spacing: 4) {
+        let hapticBinding = Binding<Double>(
+            get: { value.wrappedValue },
+            set: { newVal in
+                let prev = value.wrappedValue
+                if abs(newVal - prev) >= max(step * 0.5, 0.0001) {
+                    BreezeHaptics.selection()
+                }
+                value.wrappedValue = newVal
+            }
+        )
+        return VStack(spacing: 4) {
             HStack {
                 Text(title)
                     .font(.system(size: 13.5, weight: .medium))
@@ -2090,7 +2100,7 @@ public struct LyricSettingsSheet: View {
                     .font(.system(size: 12.5, weight: .bold, design: .rounded).monospacedDigit())
                     .foregroundStyle(roles.controlAccent)
             }
-            Slider(value: value, in: range, step: step)
+            Slider(value: hapticBinding, in: range, step: step)
                 .tint(roles.sliderActiveTrack)
         }
     }

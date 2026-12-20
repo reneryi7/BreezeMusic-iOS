@@ -729,6 +729,7 @@ public struct SettingsRootView: View {
     @Environment(\.breezeIsDarkTheme) private var isDark
     @Environment(\.breezeIsEnglishUI) private var isEnglish
     @Environment(\.breezeAdaptiveLayout) private var adaptiveLayout
+    @Environment(\.accessibilityReduceMotion) private var reducedMotion
     @Environment(\.dismiss) private var dismiss
 
     @Bindable public var viewModel: SettingsViewModel
@@ -736,6 +737,7 @@ public struct SettingsRootView: View {
     public var showsTrailingDismissButton: Bool
 
     @State private var activePhoneSubPage: SettingsSubPageTarget?
+    @FocusState private var isSearchFocused: Bool
 
     public init(
         viewModel: SettingsViewModel,
@@ -842,13 +844,15 @@ public struct SettingsRootView: View {
                         .frame(width: 0.65)
                         .padding(.vertical, 8)
 
-                    Group {
+                    ZStack {
                         if let activeDetailTarget = viewModel.detailSubPagePath.last {
                             VStack(spacing: 0) {
                                 HStack(spacing: 8) {
                                     Button {
                                         BreezeHaptics.lightImpact()
-                                        viewModel.detailSubPagePath.removeAll()
+                                        withAnimation(BreezeMotion.resolved(BreezeMotion.categoryContent, reducedMotion: reducedMotion)) {
+                                            viewModel.detailSubPagePath.removeAll()
+                                        }
                                     } label: {
                                         HStack(spacing: 6) {
                                             Image(systemName: "chevron.left")
@@ -872,12 +876,32 @@ public struct SettingsRootView: View {
                                 destinationView(for: activeDetailTarget)
                                     .environment(\.breezeSettingsEmbeddedInSplit, true)
                             }
+                            .id("split_subpage_\(activeDetailTarget.hashValue)")
+                            .transition(
+                                reducedMotion
+                                    ? .opacity
+                                    : .asymmetric(
+                                        insertion: .move(edge: .trailing).combined(with: .opacity),
+                                        removal: .move(edge: .trailing).combined(with: .opacity)
+                                    )
+                            )
                         } else {
-                            categoryDestinationView(for: resolvedDetailCategory())
+                            let activeCategory = resolvedDetailCategory()
+                            categoryDestinationView(for: activeCategory)
                                 .environment(\.breezeSettingsEmbeddedInSplit, true)
+                                .id("split_category_\(activeCategory.rawValue)")
+                                .transition(.opacity)
                         }
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .animation(
+                        BreezeMotion.resolved(BreezeMotion.categoryContent, reducedMotion: reducedMotion),
+                        value: viewModel.detailSubPagePath.last
+                    )
+                    .animation(
+                        BreezeMotion.resolved(BreezeMotion.emphasizedDecelerate, reducedMotion: reducedMotion),
+                        value: resolvedDetailCategory()
+                    )
                 }
             }
         }
@@ -933,54 +957,88 @@ public struct SettingsRootView: View {
     }
 
     private var inlineSettingsSearchBar: some View {
-        HStack(spacing: 10) {
-            Image(systemName: "magnifyingglass")
-                .font(.system(size: 15, weight: .medium))
-                .foregroundStyle(palette.textSecondary)
+        let showCancelButton = isSearchFocused || !viewModel.searchQuery.isEmpty
+        let motion = BreezeMotion.resolved(BreezeMotion.expressiveMicro, reducedMotion: reducedMotion)
 
-            TextField(
-                "",
-                text: $viewModel.searchQuery,
-                prompt: Text(
-                    breezeText(
-                        "搜索设置，如 黑胶、音质、定时、蓝牙延迟...",
-                        "Search settings: vinyl, EQ, timer, language...",
-                        isEnglish: isEnglish
+        return HStack(spacing: 10) {
+            HStack(spacing: 10) {
+                Image(systemName: "magnifyingglass")
+                    .font(.system(size: 15, weight: .medium))
+                    .foregroundStyle(isSearchFocused ? palette.brandPrimary : palette.textSecondary)
+
+                TextField(
+                    "",
+                    text: $viewModel.searchQuery,
+                    prompt: Text(
+                        breezeText(
+                            "搜索设置，如 黑胶、音质、定时、蓝牙延迟...",
+                            "Search settings: vinyl, EQ, timer, language...",
+                            isEnglish: isEnglish
+                        )
                     )
+                    .foregroundStyle(palette.textTertiary)
                 )
-                .foregroundStyle(palette.textTertiary)
-            )
-            .font(.system(size: 14.5))
-            .foregroundStyle(palette.textPrimary)
-            .textInputAutocapitalization(.never)
-            .autocorrectionDisabled()
+                .font(.system(size: 14.5))
+                .foregroundStyle(palette.textPrimary)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .submitLabel(.search)
+                .focused($isSearchFocused)
 
-            if !viewModel.searchQuery.isEmpty {
-                Button {
-                    BreezeHaptics.lightImpact()
-                    viewModel.searchQuery = ""
-                } label: {
-                    Image(systemName: "xmark.circle.fill")
-                        .font(.system(size: 16))
-                        .foregroundStyle(palette.textTertiary)
-                        .frame(width: 28, height: 28)
+                if !viewModel.searchQuery.isEmpty {
+                    Button {
+                        BreezeHaptics.lightImpact()
+                        viewModel.searchQuery = ""
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.system(size: 16))
+                            .foregroundStyle(palette.textTertiary)
+                            .frame(width: 28, height: 28)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(breezeText("清除搜索", "Clear search", isEnglish: isEnglish))
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel(breezeText("清除搜索", "Clear search", isEnglish: isEnglish))
+            }
+            .padding(.horizontal, 14)
+            .frame(height: 46)
+            .background(
+                RoundedRectangle(cornerRadius: 23, style: .continuous)
+                    .fill(palette.cardSurface)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 23, style: .continuous)
+                    .strokeBorder(
+                        isSearchFocused ? palette.brandPrimary.opacity(isDark ? 0.45 : 0.35) : Color.clear,
+                        lineWidth: 1.0
+                    )
+            )
+            .shadow(
+                color: isDark ? Color.clear : Color(rgbHex: 0x0F1D33, alpha: 0.04),
+                radius: 10,
+                x: 0,
+                y: 3
+            )
+
+            if showCancelButton {
+                Button {
+                    BreezeHaptics.selection()
+                    withAnimation(motion) {
+                        viewModel.searchQuery = ""
+                        isSearchFocused = false
+                    }
+                } label: {
+                    Text(breezeText("取消", "Cancel", isEnglish: isEnglish))
+                        .font(.system(size: 14.5, weight: .semibold))
+                        .foregroundStyle(palette.brandPrimary)
+                        .padding(.horizontal, 4)
+                        .frame(minHeight: 44)
+                }
+                .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.92))
+                .transition(.move(edge: .trailing).combined(with: .opacity))
             }
         }
-        .padding(.horizontal, 14)
-        .frame(height: 46)
-        .background(
-            RoundedRectangle(cornerRadius: 23, style: .continuous)
-                .fill(palette.cardSurface)
-        )
-        .shadow(
-            color: isDark ? Color.clear : Color(rgbHex: 0x0F1D33, alpha: 0.04),
-            radius: 10,
-            x: 0,
-            y: 3
-        )
+        .animation(motion, value: showCancelButton)
+        .animation(motion, value: isSearchFocused)
     }
 
     private func resolvedDetailCategory() -> SettingsCategory {
@@ -1015,15 +1073,20 @@ public struct SettingsRootView: View {
                                 .foregroundStyle(palette.textSecondary)
                                 .padding(.leading, 6)
 
-                            VStack(spacing: 0) {
+                            VStack(spacing: isMasterSidebar ? 2 : 0) {
                                 ForEach(Array(categories.enumerated()), id: \.element.id) { idx, category in
+                                    let isRowSelected = isMasterSidebar && resolvedDetailCategory() == category
+                                    let nextRowSelected = isMasterSidebar
+                                        && idx + 1 < categories.count
+                                        && resolvedDetailCategory() == categories[idx + 1]
                                     categoryRowButton(category: category, isMasterSidebar: isMasterSidebar)
-                                    if idx < categories.count - 1 {
+                                    if idx < categories.count - 1 && !isRowSelected && !nextRowSelected {
                                         BreezeSettingsRowDivider(leadingInset: 64)
                                             .padding(.trailing, 14)
                                     }
                                 }
                             }
+                            .padding(.vertical, isMasterSidebar ? 4 : 0)
                             .background(
                                 RoundedRectangle(cornerRadius: 22, style: .continuous)
                                     .fill(palette.cardSurface)
@@ -1082,11 +1145,11 @@ public struct SettingsRootView: View {
                                 categoryIconBadge(for: entry.category)
 
                                 VStack(alignment: .leading, spacing: 3) {
-                                    Text(entry.title)
+                                    Text(highlightedSearchText(entry.title, query: viewModel.searchQuery, highlightColor: accent))
                                         .font(.system(size: 14.5, weight: .bold))
                                         .foregroundStyle(palette.textPrimary)
                                         .lineLimit(1)
-                                    Text(entry.subtitle)
+                                    Text(highlightedSearchText(entry.subtitle, query: viewModel.searchQuery, highlightColor: accent))
                                         .font(.system(size: 11.8))
                                         .foregroundStyle(palette.textSecondary)
                                         .lineLimit(1)
@@ -1161,13 +1224,47 @@ public struct SettingsRootView: View {
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(palette.textTertiary.opacity(0.75))
             }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 12.5)
-            .background(isSelected ? accent.opacity(isDark ? 0.16 : 0.10) : Color.clear)
+            .padding(.horizontal, isMasterSidebar ? 10 : 14)
+            .padding(.vertical, isMasterSidebar ? 11 : 12.5)
+            .background {
+                if isSelected {
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .fill(accent.opacity(isDark ? 0.18 : 0.12))
+                }
+            }
+            .padding(.horizontal, isMasterSidebar ? 6 : 0)
             .contentShape(Rectangle())
         }
         .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.985))
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
         .accessibilityIdentifier("breeze.settings.category.\(category.rawValue)")
+    }
+
+    private func highlightedSearchText(_ source: String, query: String, highlightColor: Color) -> AttributedString {
+        var attributed = AttributedString(source)
+        let tokens = query
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .split(whereSeparator: \.isWhitespace)
+            .map(String.init)
+            .filter { !$0.isEmpty }
+        guard !tokens.isEmpty else { return attributed }
+
+        for token in tokens {
+            var searchStart = source.startIndex
+            while searchStart < source.endIndex,
+                  let range = source.range(
+                      of: token,
+                      options: [.caseInsensitive, .diacriticInsensitive],
+                      range: searchStart ..< source.endIndex
+                  ) {
+                if let attrRange = Range(range, in: attributed) {
+                    attributed[attrRange].foregroundColor = highlightColor
+                    attributed[attrRange].inlinePresentationIntent = .stronglyEmphasized
+                }
+                searchStart = range.upperBound
+            }
+        }
+        return attributed
     }
 
     /// Soft tinted rounded-square icon badge (1:1 Android `SettingsGroupedMenuRow`: 14% tint fill + colored icon).
@@ -1265,6 +1362,7 @@ public struct SettingsRootView: View {
     // MARK: - Navigation Dispatcher
 
     private func navigate(to target: SettingsSubPageTarget, isMasterSidebar: Bool) {
+        isSearchFocused = false
         if target == .openAudioEffectStudio, let openStudio = viewModel.onOpenAudioEffectStudio {
             openStudio()
             return

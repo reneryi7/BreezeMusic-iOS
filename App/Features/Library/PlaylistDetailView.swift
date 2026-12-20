@@ -470,8 +470,6 @@ public struct PlaylistDetailView: View {
     public let onSharePlaylist: ((Playlist) -> Void)?
 
     @State private var showSearchField = false
-    @State private var showSortPopup = false
-    @State private var showActionsPopup = false
     @State private var actionSheetSong: Song?
     @State private var addToPlaylistSongs: [Song]?
     @State private var showCreatePlaylistSheet = false
@@ -534,62 +532,6 @@ public struct PlaylistDetailView: View {
             }
         }
         .toolbar(.hidden, for: .navigationBar)
-        .breezeAnchoredPopupOverlay(
-            isPresented: $showSortPopup,
-            width: 186,
-            anchor: .topTrailing,
-            edgeInsets: EdgeInsets(top: 168, leading: 16, bottom: 16, trailing: 16)
-        ) { dismissPopup in
-            VStack(spacing: 2) {
-                ForEach(PlaylistSortMode.allCases, id: \.self) { mode in
-                    BreezePopupMenuItemRow(
-                        title: mode.label,
-                        dotColor: palette.brandPrimary,
-                        accentColor: palette.brandPrimary,
-                        isSelected: viewModel.sortMode == mode
-                    ) {
-                        BreezeHaptics.selection()
-                        viewModel.sortMode = mode
-                        dismissPopup()
-                    }
-                }
-            }
-        }
-        .breezeAnchoredPopupOverlay(
-            isPresented: $showActionsPopup,
-            width: 214,
-            anchor: .topTrailing,
-            edgeInsets: EdgeInsets(top: 54, leading: 16, bottom: 16, trailing: 16)
-        ) { dismissPopup in
-            VStack(spacing: 2) {
-                if viewModel.canEditMetadataAndCover {
-                    BreezePopupMenuItemRow(title: "编辑歌单名称与简介", systemImage: "pencil") {
-                        dismissPopup()
-                        showEditPlaylistSheet = true
-                    }
-                    BreezePopupMenuItemRow(title: "自定义 1:1 歌单封面", systemImage: "photo.badge.plus") {
-                        dismissPopup()
-                        showCoverCropSheet = true
-                    }
-                    if viewModel.hasCustomCoverApplied {
-                        BreezePopupMenuItemRow(title: "一键恢复默认封面", systemImage: "arrow.uturn.backward") {
-                            dismissPopup()
-                            Task { await viewModel.restoreDefaultCover() }
-                        }
-                    }
-                }
-                if isMusicDownloadEnabled && !viewModel.displayedSongs.isEmpty {
-                    BreezePopupMenuItemRow(title: "批量下载全部在线曲目", systemImage: "arrow.down.circle") {
-                        dismissPopup()
-                        Task { await viewModel.enqueueDownload(songs: viewModel.displayedSongs) }
-                    }
-                }
-                BreezePopupMenuItemRow(title: "刷新歌单", systemImage: "arrow.clockwise") {
-                    dismissPopup()
-                    Task { await viewModel.loadPlaylist() }
-                }
-            }
-        }
         .task(id: viewModel.playlist.id) {
             await viewModel.loadPlaylist()
         }
@@ -991,9 +933,19 @@ public struct PlaylistDetailView: View {
 
             Spacer()
 
-            Button {
-                BreezeHaptics.selection()
-                showSortPopup.toggle()
+            Menu {
+                ForEach(PlaylistSortMode.allCases, id: \.self) { mode in
+                    Button {
+                        BreezeHaptics.selection()
+                        viewModel.sortMode = mode
+                    } label: {
+                        if viewModel.sortMode == mode {
+                            Label(mode.label, systemImage: "checkmark")
+                        } else {
+                            Text(mode.label)
+                        }
+                    }
+                }
             } label: {
                 Label("排序", systemImage: "arrow.up.arrow.down")
                     .breezeFont(.labelMedium)
@@ -1002,7 +954,6 @@ public struct PlaylistDetailView: View {
                     .padding(.vertical, 6)
                     .background(palette.elevatedCardSurface, in: Capsule())
             }
-            .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.93))
 
             if viewModel.isEditablePlaylist && viewModel.mergedSongs.count >= 2 && !viewModel.isSelectionMode {
                 Button {
@@ -1085,6 +1036,40 @@ public struct PlaylistDetailView: View {
                     },
                     onMoreTap: { actionSheetSong = song }
                 )
+                .contextMenu {
+                    if !viewModel.isSelectionMode {
+                        Button("立即播放", systemImage: "play.fill") {
+                            onPlaySongs(list, idx)
+                        }
+                        Button("下一首播放", systemImage: "text.insert") {
+                            onPlayNext([song])
+                        }
+                        Button("添加到歌单", systemImage: "text.badge.plus") {
+                            addToPlaylistSongs = [song]
+                        }
+                        if !song.artistId.isEmpty {
+                            Button("查看歌手", systemImage: "person.wave.2") {
+                                onOpenArtist(song.artistId, song.artist)
+                            }
+                        }
+                        if !song.albumId.isEmpty {
+                            Button("查看专辑", systemImage: "opticaldisc") {
+                                onOpenAlbum(song.albumId)
+                            }
+                        }
+                        if let onShareSong {
+                            Button("分享", systemImage: "square.and.arrow.up") {
+                                onShareSong(song)
+                            }
+                        }
+                        if viewModel.isEditablePlaylist {
+                            Divider()
+                            Button("从歌单移出", systemImage: "trash", role: .destructive) {
+                                Task { await viewModel.removeSongs([song]) }
+                            }
+                        }
+                    }
+                }
             }
         }
     }
@@ -1221,10 +1206,18 @@ public struct PlaylistDetailView: View {
                 .accessibilityIdentifier("breeze.playlist.back")
             }
 
+            let showsTopTitle = viewModel.isReordering
+                || viewModel.isSelectionMode
+                || adaptiveLayout.useTwoPaneDetailLayout
+                || isScrolledPastThreshold
+
             Text(viewModel.isReordering ? "调整歌曲顺序" : (viewModel.isSelectionMode ? "已选 \(viewModel.selectedKeys.count) 首" : viewModel.playlist.title))
                 .font(.system(size: 18.5, weight: .heavy, design: .rounded))
                 .foregroundStyle(palette.textPrimary)
                 .lineLimit(1)
+                .opacity(showsTopTitle ? 1.0 : 0.0)
+                .offset(y: showsTopTitle ? 0 : 4)
+                .animation(.easeOut(duration: 0.20), value: showsTopTitle)
 
             Spacer(minLength: 6)
 
@@ -1262,9 +1255,28 @@ public struct PlaylistDetailView: View {
                 .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.90))
                 .accessibilityLabel("歌单内搜索")
 
-                Button {
-                    BreezeHaptics.lightImpact()
-                    showActionsPopup.toggle()
+                Menu {
+                    if viewModel.canEditMetadataAndCover {
+                        Button("编辑歌单名称与简介", systemImage: "pencil") {
+                            showEditPlaylistSheet = true
+                        }
+                        Button("自定义 1:1 歌单封面", systemImage: "photo.badge.plus") {
+                            showCoverCropSheet = true
+                        }
+                        if viewModel.hasCustomCoverApplied {
+                            Button("一键恢复默认封面", systemImage: "arrow.uturn.backward") {
+                                Task { await viewModel.restoreDefaultCover() }
+                            }
+                        }
+                    }
+                    if isMusicDownloadEnabled && !viewModel.displayedSongs.isEmpty {
+                        Button("批量下载全部在线曲目", systemImage: "arrow.down.circle") {
+                            Task { await viewModel.enqueueDownload(songs: viewModel.displayedSongs) }
+                        }
+                    }
+                    Button("刷新歌单", systemImage: "arrow.clockwise") {
+                        Task { await viewModel.loadPlaylist() }
+                    }
                 } label: {
                     Image(systemName: "ellipsis")
                         .font(.system(size: 17, weight: .semibold))
@@ -1272,12 +1284,27 @@ public struct PlaylistDetailView: View {
                         .frame(width: 36, height: 36)
                         .contentShape(Rectangle())
                 }
-                .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.90))
                 .accessibilityLabel("歌单更多操作")
             }
         }
         .padding(.horizontal, adaptiveLayout.horizontalContentPadding)
         .padding(.top, 8)
         .padding(.bottom, 6)
+        .background {
+            if isScrolledPastThreshold && !adaptiveLayout.useTwoPaneDetailLayout {
+                ZStack(alignment: .bottom) {
+                    Rectangle()
+                        .fill(.ultraThinMaterial)
+                    Rectangle()
+                        .fill(palette.surface.opacity(palette.isDark ? 0.56 : 0.68))
+                    Rectangle()
+                        .fill(palette.divider.opacity(0.45))
+                        .frame(height: 0.5)
+                }
+                .ignoresSafeArea(edges: .top)
+                .transition(.opacity)
+            }
+        }
+        .animation(.easeOut(duration: 0.22), value: isScrolledPastThreshold)
     }
 }

@@ -1216,6 +1216,16 @@ public struct LocalAndCloudMusicView: View {
                     },
                     onMoreTap: { actionSheetSong = song }
                 )
+                .contextMenu {
+                    if !viewModel.isLocalSelectionMode {
+                        Button("立即播放", systemImage: "play.fill") {
+                            onPlaySongs(songs, idx)
+                        }
+                        Button("更多操作", systemImage: "ellipsis.circle") {
+                            actionSheetSong = song
+                        }
+                    }
+                }
             }
         }
     }
@@ -1558,6 +1568,16 @@ public struct LocalAndCloudMusicView: View {
                     },
                     onMoreTap: { actionSheetSong = song }
                 )
+                .contextMenu {
+                    if !viewModel.isCloudSelectionMode {
+                        Button("立即播放", systemImage: "play.fill") {
+                            onPlaySongs(songs, idx)
+                        }
+                        Button("更多操作", systemImage: "ellipsis.circle") {
+                            actionSheetSong = song
+                        }
+                    }
+                }
             }
         }
     }
