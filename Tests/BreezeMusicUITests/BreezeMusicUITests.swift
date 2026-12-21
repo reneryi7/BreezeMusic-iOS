@@ -194,15 +194,22 @@ final class BreezeMusicUITests: XCTestCase {
         tapSafely(focusPodClose, description: "FocusPodSheet close button")
         waitForDismissal(of: focusPodToggleButton)
 
-        // 10. Enter Car Driving Mode via More Sheet and return cleanly to root shell
-        tapWhenHittable(moreButton, description: "NowPlaying more control button for Car Driving Mode")
-        tapWhenHittable(moreCarModeTile, description: "Car Driving Mode tile inside More Sheet")
+        // 10. Open non-intrusive Car Cabin Acoustics quick sheet over NowPlayingSheet (1:1 Android CarModeOverlays) and return cleanly to root shell
+        tapWhenHittable(moreButton, description: "NowPlaying more control button for Car Cabin Acoustics")
+        tapWhenHittable(moreCarModeTile, description: "Car Cabin Acoustics tile inside More Sheet")
         let carModeExitButton = app.buttons["breeze.carmode.exit"].firstMatch
-        XCTAssertTrue(carModeExitButton.waitForExistence(timeout: 12), "Car Driving Mode exit button should appear")
+        XCTAssertTrue(carModeExitButton.waitForExistence(timeout: 12), "Car Cabin Acoustics exit/restore button should appear over NowPlayingSheet")
         captureScreenshot(named: "07_iphone_dark_car_mode")
 
-        tapSafely(carModeExitButton, description: "Car Driving Mode exit button")
-        XCTAssertTrue(libraryTab.waitForExistence(timeout: 10), "Bottom tab bar should return after exiting Car Driving Mode")
+        tapSafely(carModeExitButton, description: "Exit Car Cabin Acoustics and restore everyday audio")
+        waitForDismissal(of: carModeExitButton)
+        XCTAssertTrue(playerDismissButton.waitForExistence(timeout: 10), "Flagship NowPlayingSheet should remain intact after exiting Car Cabin Acoustics")
+        XCTAssertFalse(
+            app.buttons["breeze.player.carmode"].exists,
+            "Car Cabin top pill should disappear immediately after exiting car state"
+        )
+        tapWhenHittable(playerDismissButton, description: "Dismiss NowPlayingSheet back to Library")
+        XCTAssertTrue(libraryTab.waitForExistence(timeout: 10), "Bottom tab bar should return after dismissing NowPlayingSheet")
         XCTAssertEqual(app.state, .runningForeground)
     }
 

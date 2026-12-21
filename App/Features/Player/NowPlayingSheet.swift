@@ -22,6 +22,7 @@ private enum ActivePlayerSubSheet: String, Identifiable {
     case hdArtwork
     case audioEffect
     case focusPod
+    case carQuickControl
 
     var id: String { rawValue }
 }
@@ -29,7 +30,6 @@ private enum ActivePlayerSubSheet: String, Identifiable {
 private enum PendingPlayerChainedAction: Equatable {
     case subSheet(ActivePlayerSubSheet)
     case hdArtwork
-    case carDrivingMode
 }
 
 // MARK: - NowPlayingSheet (Flagship Full-Screen Stage: Portrait Cover ↔ Lyrics + Landscape/iPad Dual-Pane)
@@ -602,7 +602,7 @@ private struct NowPlayingStageInner: View {
                     if state.isCarModeActive {
                         Button {
                             BreezeHaptics.lightImpact(intensity: 0.7)
-                            bindings.actions.onOpenCarDrivingMode()
+                            activeSubSheet = .carQuickControl
                         } label: {
                             HStack(spacing: 4) {
                                 Image(systemName: "car.fill")
@@ -626,7 +626,7 @@ private struct NowPlayingStageInner: View {
                             )
                         }
                         .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.92))
-                        .accessibilityLabel(breezeText("车载驾驶模式", "Car Driving Mode", isEnglish: isEnglish))
+                        .accessibilityLabel(breezeText("车载座舱声学中心", "Car Cabin Acoustics", isEnglish: isEnglish))
                         .accessibilityIdentifier("breeze.player.carmode")
                     } else {
                         HStack(spacing: 4.5) {
@@ -1607,7 +1607,7 @@ private struct NowPlayingStageInner: View {
                     },
                     onOpenHdArtwork: { scheduleChainedAction(.hdArtwork) },
                     onOpenLyricPoster: { openChained(.lyricPoster) },
-                    onOpenCarDrivingMode: { scheduleChainedAction(.carDrivingMode) },
+                    onOpenCarDrivingMode: { openChained(.carQuickControl) },
                     onOpenQuality: { openChained(.quality) }
                 )
             }
@@ -1669,6 +1669,9 @@ private struct NowPlayingStageInner: View {
 
         case .focusPod:
             FocusPodSheet(bindings: bindings, roles: sheetRoles)
+
+        case .carQuickControl:
+            PlayerCarCabinQuickSheet(bindings: bindings, roles: sheetRoles)
         }
     }
 
@@ -1698,8 +1701,6 @@ private struct NowPlayingStageInner: View {
                 activeSubSheet = target
             case .hdArtwork:
                 showHdArtworkCover = true
-            case .carDrivingMode:
-                bindings.actions.onOpenCarDrivingMode()
             }
         }
     }
@@ -1720,6 +1721,8 @@ private struct NowPlayingStageInner: View {
             return [.fraction(0.74), .large]
         case .more:
             return [.fraction(0.84), .large]
+        case .carQuickControl:
+            return [.fraction(0.68), .large]
         case .lyricSettings:
             return [.fraction(0.76), .large]
         case .lyricPoster, .audioEffect, .focusPod, .hdArtwork:

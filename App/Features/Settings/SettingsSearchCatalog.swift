@@ -407,11 +407,11 @@ public enum SettingsSearchCatalog {
         ),
         SettingsSearchEntry(
             id: "car_driving_preview",
-            title: "预览手机端车载驾驶模式",
-            subtitle: "一键体验大触控驾驶台、高对比逐字歌词与座舱声学切换",
+            title: "车载座舱声学预览与中控同步歌词",
+            subtitle: "不篡改原生播放舞台，一键试听 64-bit 主驾皇帝位声场与蓝牙歌词延迟校准",
             category: .carInterconnect,
-            target: .openCarDrivingPreview,
-            keywords: ["驾驶预览", "车载界面", "大字模式", "driving mode", "preview"]
+            target: .category(.carInterconnect),
+            keywords: ["座舱预览", "车载声场", "皇帝位", "中控歌词", "cabin dsp", "preview"]
         ),
 
         // MARK: 8. 存储与缓存管理

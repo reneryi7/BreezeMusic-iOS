@@ -306,59 +306,33 @@ private struct BreezeRootShellContentView: View {
                 .zIndex(50)
             }
 
-            // Full-screen phone Car Driving Mode stage (pure native phone driving UI)
-            if container.isCarDrivingModePresented {
-                CarDrivingModeView(
-                    stageState: container.playbackStore.makeCarDrivingStageState(
-                        quickPlaylists: container.libraryHomeViewModel.allManageablePlaylists
-                    ),
-                    actions: container.playbackStore.makeCarDrivingStageActions(
-                        onSelectQuickSource: { source in
-                            container.handleCarQuickMusicSource(source)
-                        },
-                        onSelectPlaylist: { playlist in
-                            container.playEntirePlaylist(playlist)
-                        },
-                        onExitDrivingMode: {
-                            container.exitCarDrivingMode()
-                        }
-                    )
-                )
-                .transition(.opacity)
-                .zIndex(60)
-            }
-
             // Top overlay: Zero-prompt Smart Clipboard UIPasteControl banner + transient Toast pill
-            // (Hidden over Car Driving Mode so toast pills never obscure the top-left exit button.)
-            if !container.isCarDrivingModePresented {
-                VStack(spacing: 8) {
-                    SmartClipboardBannerView(monitor: SmartClipboardMonitor.shared)
+            VStack(spacing: 8) {
+                SmartClipboardBannerView(monitor: SmartClipboardMonitor.shared)
 
-                    if let toast = container.toastMessage, !toast.isEmpty {
-                        BreezeToastBannerView(message: toast)
-                            .transition(
-                                reduceMotion
-                                    ? .opacity
-                                    : .move(edge: .top).combined(with: .opacity)
-                            )
-                    }
-
-                    Spacer(minLength: 0)
+                if let toast = container.toastMessage, !toast.isEmpty {
+                    BreezeToastBannerView(message: toast)
+                        .transition(
+                            reduceMotion
+                                ? .opacity
+                                : .move(edge: .top).combined(with: .opacity)
+                        )
                 }
-                .padding(.top, 8)
-                .padding(.horizontal, 16)
-                .animation(
-                    BreezeMotion.resolved(BreezeMotion.floatingPopupEnter, reducedMotion: reduceMotion),
-                    value: container.toastMessage
-                )
-                .zIndex(90)
+
+                Spacer(minLength: 0)
             }
+            .padding(.top, 8)
+            .padding(.horizontal, 16)
+            .animation(
+                BreezeMotion.resolved(BreezeMotion.floatingPopupEnter, reducedMotion: reduceMotion),
+                value: container.toastMessage
+            )
+            .zIndex(90)
         }
         .animation(
             BreezeMotion.resolved(BreezeMotion.spatialSheetEnter, reducedMotion: reduceMotion),
             value: container.isNowPlayingPresented
         )
-        .animation(.easeInOut(duration: 0.24), value: container.isCarDrivingModePresented)
         .onAppear {
             container.isDualPaneNavigationActive = isDualPaneMode
             if container.selectedTab == .library {

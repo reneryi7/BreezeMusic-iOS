@@ -932,23 +932,23 @@ public struct PlayerMoreControlSheet: View {
 
                             bentoToolCard(
                                 icon: "car.fill",
-                                title: breezeText("驾驶模式", "Drive Mode", isEnglish: isEnglish),
+                                title: breezeText("车载座舱", "Cabin DSP", isEnglish: isEnglish),
                                 subtitle: state.isCarModeActive
-                                    ? state.carCabinAcousticMode.shortBadge
-                                    : breezeText("车载大屏播控", "Car Stage", isEnglish: isEnglish),
+                                    ? breezeText("车载 · \(state.carCabinAcousticMode.shortBadge)", state.carCabinAcousticMode.shortBadge, isEnglish: isEnglish)
+                                    : breezeText("座舱声场与歌词", "64-bit Cabin", isEnglish: isEnglish),
                                 isActive: state.isCarModeActive,
                                 primaryInk: primaryInk,
                                 secondaryInk: secondaryInk,
                                 cardFill: cardFill
                             ) {
+                                BreezeHaptics.selection()
+                                if !state.isCarModeActive {
+                                    bindings.actions.onSetManualCarModeActive(true)
+                                }
                                 if let onOpenCarDrivingMode {
                                     onOpenCarDrivingMode()
                                 } else {
                                     dismiss()
-                                    Task { @MainActor in
-                                        try? await Task.sleep(nanoseconds: 220_000_000)
-                                        bindings.actions.onOpenCarDrivingMode()
-                                    }
                                 }
                             }
                             .accessibilityIdentifier("breeze.player.more.carmode")
@@ -1050,11 +1050,7 @@ public struct PlayerMoreControlSheet: View {
                                     .padding(.horizontal, 4)
                                     .background(
                                         RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                            .fill(selected ? roles.controlAccent.opacity(roles.isDark ? 0.20 : 0.13) : nestedFill)
-                                    )
-                                    .overlay(
-                                        RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                            .strokeBorder(selected ? roles.controlAccent.opacity(0.62) : Color.clear, lineWidth: 1.4)
+                                            .fill(selected ? roles.controlAccent.opacity(roles.isDark ? 0.22 : 0.14) : nestedFill)
                                     )
                                 }
                                 .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.95))
@@ -2352,5 +2348,368 @@ public struct LyricSettingsSheet: View {
             Slider(value: hapticBinding, in: range, step: step)
                 .tint(roles.sliderActiveTrack)
         }
+    }
+}
+
+// MARK: - 9. PlayerCarCabinQuickSheet (1:1 Android CarModeOverlays.kt CarModeQuickControlSheet)
+
+/// 播放页车载座舱声学快捷控制面板（不替换、不篡改底层旗舰播放页，1:1 对齐 Android `CarModeOverlays.kt`）：
+/// - 一秒切换 4 款 64-bit 座舱声场预设（主驾皇帝位 / 全车均衡环绕 / 车载重低音炮 / 原车音响直通）；
+/// - 车机中控与仪表盘蓝牙 AVRCP 同步歌词开关 + `-5000 .. +5000 ms` 延迟校准；
+/// - 导航播报自动柔和降音开关；
+/// - 置底一键跳转完整车载设置或退出当前车载状态并无感还原日常耳机音效。
+public struct PlayerCarCabinQuickSheet: View {
+    public let bindings: PlayerStageBindings
+    public let roles: CoverColorRoles
+
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.breezeIsEnglishUI) private var isEnglish
+    @State private var showManualOffsetAlert: Bool = false
+    @State private var manualOffsetInputText: String = ""
+
+    public init(bindings: PlayerStageBindings, roles: CoverColorRoles) {
+        self.bindings = bindings
+        self.roles = roles
+    }
+
+    private var cyanAccent: Color {
+        roles.isDark ? Color(rgbHex: 0x00D4B6) : Color(rgbHex: 0x009E88)
+    }
+
+    private var mintAccent: Color {
+        roles.isDark ? Color(rgbHex: 0x00C4A7) : Color(rgbHex: 0x00947E)
+    }
+
+    private var coralAccent: Color {
+        Color(rgbHex: 0xFF5A6E)
+    }
+
+    public var body: some View {
+        let carState = bindings.state.carState
+        let primaryInk = roles.isDark ? Color.white : Color(rgbHex: 0x0F172A)
+        let secondaryInk = roles.isDark ? Color.white.opacity(0.64) : Color(rgbHex: 0x475569)
+        let cardFill = roles.isDark ? Color.white.opacity(0.075) : Color.white.opacity(0.86)
+        let nestedFill = roles.isDark ? Color.white.opacity(0.07) : Color(rgbHex: 0x0F172A, alpha: 0.05)
+
+        let deviceText = carState.activeCarDeviceName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let sourceLabel: String = {
+            if !carState.isCarModeActive {
+                return breezeText("当前为手机日常模式 · 选择声场即可开启座舱预览", "Everyday audio active · tap a preset to preview cabin DSP", isEnglish: isEnglish)
+            }
+            if carState.manualPreviewActive && deviceText.isEmpty {
+                return breezeText("座舱声学预览中 · 已自动保护日常音效快照", "Cabin DSP Preview · Everyday EQ snapshot protected", isEnglish: isEnglish)
+            }
+            let tail = deviceText.isEmpty
+                ? breezeText("已自动保护日常音效", "Everyday EQ protected", isEnglish: isEnglish)
+                : deviceText
+            return "\(carState.activeConnectionSource.label) · \(tail)"
+        }()
+
+        BreezePlayerSheetScaffold(
+            title: breezeText("车载座舱声学中心", "Car Cabin Acoustics", isEnglish: isEnglish),
+            titleBadge: carState.isCarModeActive ? carState.cabinAcousticMode.shortBadge : nil,
+            subtitle: sourceLabel,
+            roles: roles,
+            onDismiss: { dismiss() }
+        ) {
+            VStack(spacing: 0) {
+                ScrollView(.vertical, showsIndicators: false) {
+                    VStack(alignment: .leading, spacing: 14) {
+                        // 1. 64-bit 座舱声场预设（2×2 无边框色阶卡片，1:1 Android CarModeOverlays.kt）
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text(breezeText("64-bit 座舱声场预设", "64-bit Cabin Presets", isEnglish: isEnglish))
+                                .font(.system(size: 12.5, weight: .bold, design: .rounded))
+                                .foregroundStyle(secondaryInk)
+
+                            let columns = [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)]
+                            LazyVGrid(columns: columns, spacing: 10) {
+                                ForEach(CarCabinAcousticMode.allCases, id: \.self) { mode in
+                                    let selected = carState.cabinAcousticMode == mode && carState.isCarModeActive
+                                    Button {
+                                        BreezeHaptics.selection()
+                                        if !carState.isCarModeActive {
+                                            bindings.actions.onSetManualCarModeActive(true)
+                                        }
+                                        bindings.actions.onSelectCarCabinMode(mode)
+                                    } label: {
+                                        VStack(alignment: .leading, spacing: 4) {
+                                            HStack(spacing: 6) {
+                                                if selected {
+                                                    Circle()
+                                                        .fill(cyanAccent)
+                                                        .frame(width: 7, height: 7)
+                                                }
+                                                Text(mode.label)
+                                                    .font(.system(size: 14, weight: .heavy, design: .rounded))
+                                                    .foregroundStyle(selected ? cyanAccent : primaryInk)
+                                                    .lineLimit(1)
+                                            }
+                                            Text(cabinModeSpecSubtitle(mode))
+                                                .font(.system(size: 11, weight: .medium))
+                                                .foregroundStyle(selected ? cyanAccent.opacity(0.88) : secondaryInk)
+                                                .lineLimit(1)
+                                        }
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                        .padding(.horizontal, 14)
+                                        .padding(.vertical, 12)
+                                        .background(
+                                            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                                                .fill(selected ? cyanAccent.opacity(roles.isDark ? 0.20 : 0.13) : cardFill)
+                                        )
+                                    }
+                                    .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.96))
+                                }
+                            }
+                        }
+
+                        // 2. 车机中控同步歌词与导航柔和降音联动卡
+                        VStack(spacing: 12) {
+                            HStack(spacing: 10) {
+                                VStack(alignment: .leading, spacing: 2.5) {
+                                    Text(breezeText("车机中控与仪表盘同步歌词", "Bluetooth AVRCP Car Lyrics", isEnglish: isEnglish))
+                                        .font(.system(size: 14, weight: .bold, design: .rounded))
+                                        .foregroundStyle(primaryInk)
+                                    Text(breezeText("前奏自动跳过制作信息 · 间奏优雅显示音符", "Skips intro credits · shows musical notes on interludes", isEnglish: isEnglish))
+                                        .font(.system(size: 11.5))
+                                        .foregroundStyle(secondaryInk)
+                                }
+                                Spacer(minLength: 8)
+                                Toggle("", isOn: Binding(
+                                    get: { carState.carBluetoothLyricEnabled },
+                                    set: { on in
+                                        BreezeHaptics.selection()
+                                        bindings.actions.onSetCarBluetoothLyricEnabled(on)
+                                    }
+                                ))
+                                .labelsHidden()
+                                .toggleStyle(BreezeCompactToggleStyle(onColor: cyanAccent))
+                            }
+
+                            if carState.carBluetoothLyricEnabled {
+                                VStack(alignment: .leading, spacing: 7) {
+                                    let offsetMs = carState.carLyricOffsetMs
+                                    let offsetSign = offsetMs > 0 ? "+" : ""
+                                    HStack {
+                                        Text(breezeText("车机歌词延迟校准（负延后 · 正提前）", "Car Lyric Latency Offset", isEnglish: isEnglish))
+                                            .font(.system(size: 12, weight: .semibold))
+                                            .foregroundStyle(primaryInk.opacity(0.84))
+                                        Spacer()
+                                        Button {
+                                            manualOffsetInputText = String(offsetMs)
+                                            showManualOffsetAlert = true
+                                        } label: {
+                                            HStack(spacing: 3.5) {
+                                                Text("\(offsetSign)\(offsetMs) ms")
+                                                    .font(.system(size: 12, weight: .heavy, design: .rounded).monospacedDigit())
+                                                Image(systemName: "pencil")
+                                                    .font(.system(size: 10.5, weight: .bold))
+                                            }
+                                            .foregroundStyle(cyanAccent)
+                                            .padding(.horizontal, 8.5)
+                                            .padding(.vertical, 3.5)
+                                            .background(
+                                                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                                    .fill(cyanAccent.opacity(roles.isDark ? 0.18 : 0.12))
+                                            )
+                                        }
+                                        .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.94))
+                                    }
+
+                                    Slider(
+                                        value: Binding(
+                                            get: { Double(offsetMs) },
+                                            set: { raw in
+                                                let snapped = Int64((raw / 50.0).rounded()) * 50
+                                                bindings.actions.onSetCarLyricOffsetMs(min(max(snapped, -5_000), 5_000))
+                                            }
+                                        ),
+                                        in: -5_000 ... 5_000
+                                    )
+                                    .tint(cyanAccent)
+
+                                    HStack(spacing: 6) {
+                                        cabinOffsetPill("-200", targetMs: offsetMs - 200, highlighted: false, primaryInk: primaryInk, nestedFill: nestedFill)
+                                        cabinOffsetPill("-50", targetMs: offsetMs - 50, highlighted: false, primaryInk: primaryInk, nestedFill: nestedFill)
+                                        cabinOffsetPill(breezeText("默认", "Default", isEnglish: isEnglish), targetMs: -250, highlighted: offsetMs == -250, primaryInk: primaryInk, nestedFill: nestedFill)
+                                        cabinOffsetPill("+50", targetMs: offsetMs + 50, highlighted: false, primaryInk: primaryInk, nestedFill: nestedFill)
+                                        cabinOffsetPill("+200", targetMs: offsetMs + 200, highlighted: false, primaryInk: primaryInk, nestedFill: nestedFill)
+                                    }
+                                }
+                                .padding(.top, 2)
+                            }
+
+                            Rectangle()
+                                .fill(primaryInk.opacity(0.07))
+                                .frame(height: 0.6)
+
+                            let duckPct = Int((carState.navDuckingTargetGain * 100).rounded())
+                            HStack(spacing: 10) {
+                                VStack(alignment: .leading, spacing: 2.5) {
+                                    Text(
+                                        breezeText(
+                                            "导航播报自动柔和降音 (\(duckPct)%)",
+                                            "Navigation Smart Ducking (\(duckPct)%)",
+                                            isEnglish: isEnglish
+                                        )
+                                    )
+                                    .font(.system(size: 14, weight: .bold, design: .rounded))
+                                    .foregroundStyle(primaryInk)
+                                    Text(
+                                        breezeText(
+                                            "导航说话时自然压低音乐并让出人声，听清每句路况提示",
+                                            "Smoothly lowers music and carves out vocal frequencies for turn prompts",
+                                            isEnglish: isEnglish
+                                        )
+                                    )
+                                    .font(.system(size: 11.5))
+                                    .foregroundStyle(secondaryInk)
+                                }
+                                Spacer(minLength: 8)
+                                Toggle("", isOn: Binding(
+                                    get: { carState.smartNavDuckingEnabled },
+                                    set: { on in
+                                        BreezeHaptics.selection()
+                                        bindings.actions.onSetCarSmartNavDuckingEnabled(on)
+                                    }
+                                ))
+                                .labelsHidden()
+                                .toggleStyle(BreezeCompactToggleStyle(onColor: mintAccent))
+                            }
+                        }
+                        .padding(14)
+                        .background(
+                            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                                .fill(cardFill)
+                        )
+                        .shadow(
+                            color: roles.isDark ? .clear : Color(rgbHex: 0x0F172A, alpha: 0.035),
+                            radius: 8,
+                            x: 0,
+                            y: 2
+                        )
+                    }
+                    .padding(.horizontal, 18)
+                    .padding(.top, 8)
+                    .padding(.bottom, 10)
+                }
+
+                // 3. 置底快捷操作栏（左完整车载设置，右一键退出车载并无感还原日常音效）
+                HStack(spacing: 10) {
+                    Button {
+                        BreezeHaptics.selection()
+                        dismiss()
+                        bindings.actions.onOpenCarSettings()
+                    } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: "gearshape.fill")
+                                .font(.system(size: 13, weight: .bold))
+                            Text(breezeText("完整车载设置", "Car Settings", isEnglish: isEnglish))
+                                .font(.system(size: 13.5, weight: .bold, design: .rounded))
+                        }
+                        .foregroundStyle(primaryInk)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 46)
+                        .background(
+                            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                .fill(cardFill)
+                        )
+                    }
+                    .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.96))
+
+                    Button {
+                        BreezeHaptics.mediumImpact(intensity: 0.76)
+                        if carState.isCarModeActive {
+                            bindings.actions.onDisconnectCarSessionTemporarily()
+                            dismiss()
+                        } else {
+                            bindings.actions.onSetManualCarModeActive(true)
+                        }
+                    } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: carState.isCarModeActive ? "power" : "car.fill")
+                                .font(.system(size: 13.5, weight: .bold))
+                            Text(
+                                carState.isCarModeActive
+                                    ? breezeText("退出车载并还原音效", "Exit Car DSP", isEnglish: isEnglish)
+                                    : breezeText("开启座舱声学", "Enable Cabin DSP", isEnglish: isEnglish)
+                            )
+                            .font(.system(size: 13.5, weight: .heavy, design: .rounded))
+                            .lineLimit(1)
+                        }
+                        .foregroundStyle(carState.isCarModeActive ? coralAccent : Color.white)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 46)
+                        .background(
+                            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                .fill(
+                                    carState.isCarModeActive
+                                        ? coralAccent.opacity(roles.isDark ? 0.18 : 0.12)
+                                        : cyanAccent
+                                )
+                        )
+                    }
+                    .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.96))
+                    .accessibilityIdentifier("breeze.carmode.exit")
+                }
+                .padding(.horizontal, 18)
+                .padding(.top, 8)
+                .padding(.bottom, 16)
+            }
+        }
+        .alert(breezeText("手动设置车载蓝牙歌词校准", "Car Bluetooth Lyric Offset", isEnglish: isEnglish), isPresented: $showManualOffsetAlert) {
+            TextField("-5000 .. +5000", text: $manualOffsetInputText)
+                .keyboardType(.numbersAndPunctuation)
+            Button(breezeText("取消", "Cancel", isEnglish: isEnglish), role: .cancel) {}
+            Button(breezeText("确定", "Apply", isEnglish: isEnglish)) {
+                if let parsed = Int64(manualOffsetInputText.trimmingCharacters(in: .whitespacesAndNewlines)) {
+                    bindings.actions.onSetCarLyricOffsetMs(min(max(parsed, -5_000), 5_000))
+                }
+            }
+        } message: {
+            Text(
+                breezeText(
+                    "车机歌词慢于歌声请填正数（如 +1200 提前推送）；声音慢于歌词请填负数（如 -1200 延后推送）。",
+                    "Use positive ms to push lyrics earlier, or negative ms to delay lyrics (-5000 to +5000 ms).",
+                    isEnglish: isEnglish
+                )
+            )
+        }
+    }
+
+    private func cabinModeSpecSubtitle(_ mode: CarCabinAcousticMode) -> String {
+        switch mode {
+        case .driverSweetSpot:
+            return breezeText("2.25ms 主驾声像校准", "2.25ms ITD Sweet Spot", isEnglish: isEnglish)
+        case .fullCabinSurround:
+            return breezeText("前后排宽甜区包裹", "Balanced Full Cabin", isEnglish: isEnglish)
+        case .carSubwoofer:
+            return breezeText("低频下潜与车门抑振", "Sub-Bass & Anti-Boom", isEnglish: isEnglish)
+        case .directBypass:
+            return breezeText("原车音响纯净直出", "Bit-Clean Bypass", isEnglish: isEnglish)
+        }
+    }
+
+    private func cabinOffsetPill(
+        _ label: String,
+        targetMs: Int64,
+        highlighted: Bool,
+        primaryInk: Color,
+        nestedFill: Color
+    ) -> some View {
+        Button {
+            BreezeHaptics.selection()
+            bindings.actions.onSetCarLyricOffsetMs(min(max(targetMs, -5_000), 5_000))
+        } label: {
+            Text(label)
+                .font(.system(size: 11.5, weight: .bold, design: .rounded).monospacedDigit())
+                .foregroundStyle(highlighted ? cyanAccent : primaryInk.opacity(0.86))
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 7)
+                .background(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .fill(highlighted ? cyanAccent.opacity(roles.isDark ? 0.22 : 0.14) : nestedFill)
+                )
+        }
+        .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.94))
     }
 }

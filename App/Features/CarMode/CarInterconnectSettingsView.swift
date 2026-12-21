@@ -42,6 +42,10 @@ public final class CarInterconnectViewModel {
         carState = coordinator.state
     }
 
+    public func syncFromCoordinator() {
+        carState = coordinator.state
+    }
+
     public func setFeatureEnabled(_ enabled: Bool) {
         coordinator.setFeatureEnabled(enabled)
         carState = coordinator.state
@@ -266,28 +270,13 @@ public struct CarInterconnectSettingsView: View {
                     .foregroundStyle(palette.textSecondary)
 
                     HStack(spacing: 10) {
-                        if let onEnterDrivingModePreview {
-                            Button {
-                                BreezeHaptics.mediumImpact()
-                                onEnterDrivingModePreview()
-                            } label: {
-                                Label("进入车载驾驶模式", systemImage: "steeringwheel")
-                                    .font(.subheadline.bold())
-                                    .foregroundStyle(.white)
-                                    .padding(.horizontal, 14)
-                                    .padding(.vertical, 10)
-                                    .background(palette.cyanAccent, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                            }
-                            .buttonStyle(.plain)
-                        }
-
                         if carState.isCarModeActive {
                             Button {
                                 BreezeHaptics.lightImpact()
                                 viewModel.disconnectCurrentCarSessionTemporarily()
                             } label: {
                                 Label(
-                                    carState.manualPreviewActive ? "退出声学预览" : "临时退出车载",
+                                    carState.manualPreviewActive ? "关闭手动车载预览" : "临时退出车载模式",
                                     systemImage: "power"
                                 )
                                 .font(.subheadline.bold())
@@ -302,7 +291,7 @@ public struct CarInterconnectSettingsView: View {
                                 BreezeHaptics.lightImpact()
                                 viewModel.setManualDrivingModeActive(true)
                             } label: {
-                                Label("试听座舱声学", systemImage: "waveform")
+                                Label("开启车载声学预览", systemImage: "play.circle")
                                     .font(.subheadline.bold())
                                     .foregroundStyle(palette.cyanAccent)
                                     .padding(.horizontal, 14)
@@ -396,9 +385,20 @@ public struct CarInterconnectSettingsView: View {
                             }
                             .frame(maxWidth: .infinity, alignment: .leading)
 
-                            Image(systemName: selected ? "checkmark.circle.fill" : "circle")
-                                .font(.system(size: 21, weight: .semibold))
-                                .foregroundStyle(selected ? palette.mintAccent : palette.textTertiary)
+                            ZStack {
+                                Circle()
+                                    .strokeBorder(
+                                        selected ? palette.mintAccent : palette.textTertiary.opacity(0.45),
+                                        lineWidth: selected ? 2.1 : 1.6
+                                    )
+                                    .frame(width: 21, height: 21)
+
+                                if selected {
+                                    Circle()
+                                        .fill(palette.mintAccent)
+                                        .frame(width: 10.5, height: 10.5)
+                                }
+                            }
                         }
                         .padding(13)
                         .background(

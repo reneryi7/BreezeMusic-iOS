@@ -1368,8 +1368,13 @@ public struct SettingsRootView: View {
             openStudio()
             return
         }
-        if target == .openCarDrivingPreview, let openCar = viewModel.onOpenCarDrivingModePreview {
-            openCar()
+        if target == .openCarDrivingPreview {
+            if isMasterSidebar {
+                viewModel.selectedCategory = .carInterconnect
+                viewModel.detailSubPagePath = []
+            } else {
+                activePhoneSubPage = .category(.carInterconnect)
+            }
             return
         }
 
@@ -1401,8 +1406,7 @@ public struct SettingsRootView: View {
             SettingsAudioQualityView(viewModel: viewModel)
         case .openCarDrivingPreview:
             CarInterconnectSettingsView(
-                viewModel: viewModel.carInterconnectViewModel,
-                onEnterDrivingModePreview: viewModel.onOpenCarDrivingModePreview
+                viewModel: viewModel.carInterconnectViewModel
             )
         }
     }
@@ -1424,8 +1428,7 @@ public struct SettingsRootView: View {
             SettingsPlaybackControlView(viewModel: viewModel)
         case .carInterconnect:
             CarInterconnectSettingsView(
-                viewModel: viewModel.carInterconnectViewModel,
-                onEnterDrivingModePreview: viewModel.onOpenCarDrivingModePreview
+                viewModel: viewModel.carInterconnectViewModel
             )
         case .storage:
             SettingsStorageAndCacheView(viewModel: viewModel)

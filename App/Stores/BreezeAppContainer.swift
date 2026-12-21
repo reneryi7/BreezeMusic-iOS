@@ -650,13 +650,17 @@ public final class BreezeAppContainer {
     }
 
     public func openCarDrivingMode() {
-        isNowPlayingPresented = false
+        isCarDrivingModePresented = false
         carInterconnectViewModel.setManualDrivingModeActive(true)
-        isCarDrivingModePresented = true
+        if playbackStore.currentSong != nil {
+            isNowPlayingPresented = true
+        } else {
+            navigate(to: .settings(initialCategory: .carInterconnect))
+        }
     }
 
     public func exitCarDrivingMode() {
-        carInterconnectViewModel.setManualDrivingModeActive(false)
+        carInterconnectViewModel.disconnectCurrentCarSessionTemporarily()
         isCarDrivingModePresented = false
     }
 
@@ -1301,6 +1305,10 @@ public final class BreezeAppContainer {
 
         playbackStore.onOpenCarSettings = { [weak self] in
             self?.navigate(to: .settings(initialCategory: .carInterconnect))
+        }
+
+        playbackStore.onCarModeStateUpdated = { [weak self] _ in
+            self?.carInterconnectViewModel.syncFromCoordinator()
         }
 
         playbackStore.onToast = { [weak self] message in

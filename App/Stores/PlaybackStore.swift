@@ -1139,6 +1139,7 @@ public final class PlaybackStore: PlayerStageViewModelProtocol {
             focusPodState: focusPodState,
             isCarModeActive: carState.isCarModeActive,
             carCabinAcousticMode: carState.cabinAcousticMode,
+            carState: carState,
             isMusicDownloadEnabled: permissionCenter.isMusicDownloadAndLyricSaveEnabled,
             isPhotoLibraryAddAllowed: permissionCenter.isPhotoLibraryAddEnabled,
             downloadOptions: downloadOptions,
@@ -1190,6 +1191,47 @@ public final class PlaybackStore: PlayerStageViewModelProtocol {
             onOpenAlbum: { [weak self] song in self?.onOpenAlbum?(song) },
             onShareSong: { [weak self] song in self?.onShareSong?(song) },
             onOpenCarDrivingMode: { [weak self] in self?.onOpenCarDrivingMode?() },
+            onSetManualCarModeActive: { [weak self] active in
+                guard let self else { return }
+                if active && !self.carSessionCoordinator.state.featureEnabled {
+                    self.carSessionCoordinator.setFeatureEnabled(true)
+                }
+                self.carSessionCoordinator.setManualDrivingModeActive(active)
+                self.carState = self.carSessionCoordinator.state
+                self.syncAvrcpLyricIfNeeded(force: true)
+            },
+            onSelectCarCabinMode: { [weak self] mode in
+                guard let self else { return }
+                self.carSessionCoordinator.setCabinAcousticMode(mode)
+                self.carState = self.carSessionCoordinator.state
+            },
+            onSetCarBluetoothLyricEnabled: { [weak self] enabled in
+                guard let self else { return }
+                self.carSessionCoordinator.setCarBluetoothLyricEnabled(enabled)
+                self.carState = self.carSessionCoordinator.state
+                self.syncAvrcpLyricIfNeeded(force: true)
+            },
+            onSetCarLyricOffsetMs: { [weak self] offsetMs in
+                guard let self else { return }
+                self.carSessionCoordinator.setCarLyricOffsetMs(offsetMs)
+                self.carState = self.carSessionCoordinator.state
+                self.syncAvrcpLyricIfNeeded(force: true)
+            },
+            onSetCarSmartNavDuckingEnabled: { [weak self] enabled in
+                guard let self else { return }
+                self.carSessionCoordinator.setSmartNavDuckingEnabled(enabled)
+                self.carState = self.carSessionCoordinator.state
+            },
+            onDisconnectCarSessionTemporarily: { [weak self] in
+                guard let self else { return }
+                self.carSessionCoordinator.disconnectCurrentCarSessionTemporarily()
+                self.carState = self.carSessionCoordinator.state
+                self.syncAvrcpLyricIfNeeded(force: true)
+                self.onToast?("已退出车载状态并还原日常音效")
+            },
+            onOpenCarSettings: { [weak self] in
+                self?.onOpenCarSettings?()
+            },
             onSelectCoverStyle: { [weak self] style in self?.themeManager.coverStyle = style },
             onSelectBackgroundStyle: { [weak self] style in self?.themeManager.playerBackgroundStyle = style },
             onSetDynamicCoverAccentEnabled: { [weak self] on in self?.themeManager.dynamicCoverColorEnabled = on },

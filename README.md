@@ -30,7 +30,7 @@
   - **`CVPixelBufferPool` 60fps PiP 画中画悬浮歌词**；
   - **`BreezeShareExtension` 系统分享扩展**与基于 `UIPasteControl` 的 iOS 16+ 零弹窗剪贴板口令探测；
   - **Siri / 快捷指令 `AppIntents`** 与每日 VIP 三层守护（前台即时补签 + `BGAppRefreshTask` + 快捷指令定时自动化）；
-  - **手机端车载驾驶模式**全屏大触控界面 + 蓝牙路由探测 + 64-bit 座舱声学自动快照自愈 + AVRCP 车载歌词；
+  - **车载互联与 64-bit 座舱声学中心**：蓝牙音频路由自动四分类识别 + 4 款 64-bit 座舱声场（不替换原生旗舰播放舞台，支持顶栏胶囊与更多面板一键呼出座舱声学浮层）+ 导航智能谱闪避 + AVRCP 车载同步歌词；
   - **iPhone / iPadOS Universal 自适应布局**：iPad 横屏自动激活双栏平铺、Master-Detail 设置与合并式宽屏播放舞台，并支持外接硬件键盘快捷键（`Space`、`⌘←/→`、`⌘F`、`⌘K`、`⌘L`、`⌘,`）。
 
 ---
@@ -59,7 +59,7 @@ BreezeMusic-iOS/
 ### 核心工程与安全原则
 1. **实时音频绝对安全**：`BreezeMasteringAUAudioUnit` 与 `BreezeAmbientSynthHost` 渲染回调严格执行纯 C++ 路径，零堆分配、零锁、零 ObjC/Swift 运行时开销。
 2. **iOS 17.0+ 全面兼容**：所有 iOS 18+ 增强 API（`MeshGradient`、`ControlWidget`、`onScrollGeometryChange`）均严格通过 `#available(iOS 18.0, *)` 守卫并提供完整 iOS 17 降级路径；全部扩展满足 `APPLICATION_EXTENSION_API_ONLY = YES`。
-3. **车载体验边界说明**：提供手机端「车载驾驶模式」大触控界面、64-bit 座舱声学与蓝牙路由 / AVRCP 歌词支持，专注通用侧载与巨魔生态兼容，**不集成 Apple 受限的 CarPlay 车载投屏能力**。
+3. **车载体验边界说明**：提供蓝牙路由自动识别、64-bit 座舱声学中心浮层、导航语音闪避与 AVRCP 车载同步歌词支持（完整保留原生旗舰黑胶/方封/沉浸播放舞台，不篡改播放页 UI），专注通用侧载与巨魔生态兼容，**不集成 Apple 受限的 CarPlay 车载投屏能力**。
 4. **最小权限与安全传输**：`Info.plist` 移除全局明文放行 (`NSAllowsArbitraryLoads`)，仅对必要酷狗音图 CDN 子域配置精准 ATS 例外；核心登录与用户会话强制 HTTPS 并受硬件 Keychain（禁止 iCloud 备份迁移）保护；WKWebView 安全风控验证运行于严格 CSP 的自定义 `breeze-verify://` 沙箱。
 
 ---

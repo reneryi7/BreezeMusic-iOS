@@ -160,9 +160,10 @@ public struct PlayerStageState: Hashable, Sendable {
     public var ambientMixerState: AmbientMixerState
     public var focusPodState: FocusPodState
 
-    // 手机端车载驾驶模式
+    // 手机端车载座舱声学状态（不替换旗舰播放页，仅驱动顶栏胶囊与座舱声学中心浮层）
     public var isCarModeActive: Bool
     public var carCabinAcousticMode: CarCabinAcousticMode
+    public var carState: CarInterconnectState
 
     // 合规权限开关（下载功能默认关闭且隐藏）
     public var isMusicDownloadEnabled: Bool
@@ -208,6 +209,7 @@ public struct PlayerStageState: Hashable, Sendable {
         focusPodState: FocusPodState = FocusPodState(),
         isCarModeActive: Bool = false,
         carCabinAcousticMode: CarCabinAcousticMode = .driverSweetSpot,
+        carState: CarInterconnectState = CarInterconnectState(),
         isMusicDownloadEnabled: Bool = false,
         isPhotoLibraryAddAllowed: Bool = true,
         downloadOptions: PlayerDownloadOptions = PlayerDownloadOptions(),
@@ -248,6 +250,7 @@ public struct PlayerStageState: Hashable, Sendable {
         self.focusPodState = focusPodState
         self.isCarModeActive = isCarModeActive
         self.carCabinAcousticMode = carCabinAcousticMode
+        self.carState = carState
         self.isMusicDownloadEnabled = isMusicDownloadEnabled
         self.isPhotoLibraryAddAllowed = isPhotoLibraryAddAllowed
         self.downloadOptions = downloadOptions
@@ -361,6 +364,13 @@ public struct PlayerStageActions {
     public var onOpenAlbum: @MainActor (Song) -> Void
     public var onShareSong: @MainActor (Song) -> Void
     public var onOpenCarDrivingMode: @MainActor () -> Void
+    public var onSetManualCarModeActive: @MainActor (Bool) -> Void
+    public var onSelectCarCabinMode: @MainActor (CarCabinAcousticMode) -> Void
+    public var onSetCarBluetoothLyricEnabled: @MainActor (Bool) -> Void
+    public var onSetCarLyricOffsetMs: @MainActor (Int64) -> Void
+    public var onSetCarSmartNavDuckingEnabled: @MainActor (Bool) -> Void
+    public var onDisconnectCarSessionTemporarily: @MainActor () -> Void
+    public var onOpenCarSettings: @MainActor () -> Void
 
     // 4. 封面样式、背景样式与智能取色
     public var onSelectCoverStyle: @MainActor (PlayerCoverStyle) -> Void
@@ -422,6 +432,13 @@ public struct PlayerStageActions {
         onOpenAlbum: @escaping @MainActor (Song) -> Void = { _ in },
         onShareSong: @escaping @MainActor (Song) -> Void = { _ in },
         onOpenCarDrivingMode: @escaping @MainActor () -> Void = {},
+        onSetManualCarModeActive: @escaping @MainActor (Bool) -> Void = { _ in },
+        onSelectCarCabinMode: @escaping @MainActor (CarCabinAcousticMode) -> Void = { _ in },
+        onSetCarBluetoothLyricEnabled: @escaping @MainActor (Bool) -> Void = { _ in },
+        onSetCarLyricOffsetMs: @escaping @MainActor (Int64) -> Void = { _ in },
+        onSetCarSmartNavDuckingEnabled: @escaping @MainActor (Bool) -> Void = { _ in },
+        onDisconnectCarSessionTemporarily: @escaping @MainActor () -> Void = {},
+        onOpenCarSettings: @escaping @MainActor () -> Void = {},
         onSelectCoverStyle: @escaping @MainActor (PlayerCoverStyle) -> Void = { _ in },
         onSelectBackgroundStyle: @escaping @MainActor (PlayerStageBackgroundStyle) -> Void = { _ in },
         onSetDynamicCoverAccentEnabled: @escaping @MainActor (Bool) -> Void = { _ in },
@@ -472,6 +489,13 @@ public struct PlayerStageActions {
         self.onOpenAlbum = onOpenAlbum
         self.onShareSong = onShareSong
         self.onOpenCarDrivingMode = onOpenCarDrivingMode
+        self.onSetManualCarModeActive = onSetManualCarModeActive
+        self.onSelectCarCabinMode = onSelectCarCabinMode
+        self.onSetCarBluetoothLyricEnabled = onSetCarBluetoothLyricEnabled
+        self.onSetCarLyricOffsetMs = onSetCarLyricOffsetMs
+        self.onSetCarSmartNavDuckingEnabled = onSetCarSmartNavDuckingEnabled
+        self.onDisconnectCarSessionTemporarily = onDisconnectCarSessionTemporarily
+        self.onOpenCarSettings = onOpenCarSettings
         self.onSelectCoverStyle = onSelectCoverStyle
         self.onSelectBackgroundStyle = onSelectBackgroundStyle
         self.onSetDynamicCoverAccentEnabled = onSetDynamicCoverAccentEnabled
