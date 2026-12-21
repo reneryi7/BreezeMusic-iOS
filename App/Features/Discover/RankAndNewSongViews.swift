@@ -26,6 +26,8 @@ public struct RankSquareAndDetailView: View {
     @State private var selectedSquareCategory: String = "全部"
     @State private var squareSearchText: String = ""
     @State private var loadingPlayRankId: Int?
+    @State private var squareRefreshing: Bool = false
+    @State private var squareRefreshGeneration: Int = 0
 
     // Detail State (Unlimited Paging + 6-Year Archive + Trends)
     @State private var detailSongs: [Song] = []
@@ -247,15 +249,24 @@ public struct RankSquareAndDetailView: View {
             } else {
                 Button {
                     BreezeHaptics.lightImpact()
-                    Task { await viewModel.loadRankList(forceRefresh: true) }
+                    squareRefreshGeneration &+= 1
+                    Task {
+                        squareRefreshing = true
+                        await viewModel.loadRankList(forceRefresh: true)
+                        squareRefreshing = false
+                    }
                 } label: {
-                    Image(systemName: "arrow.clockwise")
-                        .font(.system(size: 16, weight: .semibold))
-                        .foregroundStyle(palette.amberAccent)
-                        .frame(width: 36, height: 36)
-                        .contentShape(Rectangle())
+                    BreezeFluidRefreshIcon(
+                        tint: palette.amberAccent,
+                        isRefreshing: squareRefreshing,
+                        spinTrigger: squareRefreshGeneration,
+                        size: 18
+                    )
+                    .frame(width: 36, height: 36)
+                    .contentShape(Rectangle())
                 }
                 .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.88))
+                .disabled(squareRefreshing)
                 .accessibilityLabel("刷新榜单广场")
             }
         }

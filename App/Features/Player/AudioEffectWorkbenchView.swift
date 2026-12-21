@@ -64,15 +64,16 @@ public struct AudioEffectWorkbenchView: View {
         ZStack {
             BreezeStageBackground {
                 VStack(spacing: 0) {
-                    // 1. 极简无边框 Android 顶栏（返回 + 标题/状态副标 + A/B 对比 + DSP 主开关）
+                    // 1. 统一左标题 + 右操作/关闭无边框顶栏（与队列、更多、心流舱、车载座舱保持一致）
                     topHeaderBar(
                         config: config,
                         primaryInk: primaryInk,
                         secondaryInk: secondaryInk,
                         accent: accent
                     )
-                    .padding(.horizontal, 16)
-                    .padding(.top, 20)
+                    .padding(.top, 16)
+                    .padding(.leading, 20)
+                    .padding(.trailing, 14)
                     .padding(.bottom, 8)
 
                     // 2. 四维声学进度条总览卡片 (1:1 Android CompactAcousticSummaryStrip)
@@ -163,25 +164,7 @@ public struct AudioEffectWorkbenchView: View {
             return config.isEnabled ? accent : secondaryInk
         }()
 
-        return HStack(spacing: 8) {
-            Button {
-                BreezeHaptics.selection()
-                dismiss()
-            } label: {
-                Image(systemName: "xmark")
-                    .font(.system(size: 15.5, weight: .semibold))
-                    .foregroundStyle(primaryInk)
-                    .frame(width: 40, height: 40)
-                    .background(
-                        Circle().fill(primaryInk.opacity(palette.isDark ? 0.10 : 0.06))
-                    )
-                    .frame(width: 44, height: 44)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.90))
-            .accessibilityLabel(breezeText("关闭", "Close", isEnglish: isEnglish))
-            .accessibilityIdentifier("breeze.player.sheet.close")
-
+        return HStack(spacing: 10) {
             VStack(alignment: .leading, spacing: 2) {
                 Text(breezeText("蝰蛇音效与调音台", "EQ & Effects", isEnglish: isEnglish))
                     .font(.system(size: 18, weight: .heavy, design: .rounded))
@@ -231,6 +214,24 @@ public struct AudioEffectWorkbenchView: View {
             ))
             .labelsHidden()
             .toggleStyle(BreezeCompactToggleStyle(onColor: accent))
+
+            Button {
+                BreezeHaptics.selection()
+                dismiss()
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 13, weight: .bold))
+                    .foregroundStyle(primaryInk.opacity(0.84))
+                    .frame(width: 30, height: 30)
+                    .background(
+                        Circle().fill(primaryInk.opacity(palette.isDark ? 0.12 : 0.08))
+                    )
+                    .frame(width: 40, height: 40)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.90))
+            .accessibilityLabel(breezeText("关闭", "Close", isEnglish: isEnglish))
+            .accessibilityIdentifier("breeze.player.sheet.close")
         }
     }
 
@@ -1872,20 +1873,16 @@ public struct FocusPodSheet: View {
                             .fill(
                                 LinearGradient(
                                     colors: [
-                                        accent.opacity(roles.isDark ? 0.18 : 0.11),
-                                        accent.opacity(roles.isDark ? 0.07 : 0.04)
+                                        accent.opacity(roles.isDark ? 0.21 : 0.13),
+                                        accent.opacity(roles.isDark ? 0.09 : 0.06)
                                     ],
                                     startPoint: .topLeading,
                                     endPoint: .bottomTrailing
                                 )
                             )
                     )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 24, style: .continuous)
-                            .strokeBorder(accent.opacity(roles.isDark ? 0.22 : 0.15), lineWidth: 1)
-                    )
 
-                    // 2. 单行 4 列专注时长预设竖卡（25 / 45 / 30 / 60 分钟，1:1 Android 20_focus_pod.png）
+                    // 2. 单行 4 列专注时长预设竖卡（25 / 45 / 30 / 60 分钟，无描边纯色阶柔底 1:1 Android 20_focus_pod.png）
                     VStack(alignment: .leading, spacing: 8) {
                         Text(breezeText("专注时长预设", "Duration Presets", isEnglish: isEnglish))
                             .font(.system(size: 12.5, weight: .bold, design: .rounded))
@@ -1916,11 +1913,7 @@ public struct FocusPodSheet: View {
                                     .padding(.horizontal, 4)
                                     .background(
                                         RoundedRectangle(cornerRadius: 15, style: .continuous)
-                                            .fill(selected ? accent.opacity(roles.isDark ? 0.20 : 0.13) : cardFill)
-                                    )
-                                    .overlay(
-                                        RoundedRectangle(cornerRadius: 15, style: .continuous)
-                                            .strokeBorder(selected ? accent.opacity(0.65) : Color.clear, lineWidth: 1.5)
+                                            .fill(selected ? accent.opacity(roles.isDark ? 0.23 : 0.15) : cardFill)
                                     )
                                 }
                                 .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.95))

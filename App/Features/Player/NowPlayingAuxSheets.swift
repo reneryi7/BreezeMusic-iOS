@@ -2392,14 +2392,21 @@ public struct PlayerCarCabinQuickSheet: View {
         let nestedFill = roles.isDark ? Color.white.opacity(0.07) : Color(rgbHex: 0x0F172A, alpha: 0.05)
 
         let deviceText = carState.activeCarDeviceName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let isPlaceholderManualDevice = deviceText.isEmpty
+            || deviceText == "手机驾驶模式"
+            || deviceText == "手动驾驶模式"
+            || deviceText == "座舱运行中"
         let sourceLabel: String = {
             if !carState.isCarModeActive {
                 return breezeText("当前为手机日常模式 · 选择声场即可开启座舱预览", "Everyday audio active · tap a preset to preview cabin DSP", isEnglish: isEnglish)
             }
-            if carState.manualPreviewActive && deviceText.isEmpty {
-                return breezeText("座舱声学预览中 · 已自动保护日常音效快照", "Cabin DSP Preview · Everyday EQ snapshot protected", isEnglish: isEnglish)
+            if carState.manualPreviewActive || carState.activeConnectionSource == .manualDrivingMode {
+                let suffix = isPlaceholderManualDevice
+                    ? breezeText("已自动保护日常音效", "Everyday EQ protected", isEnglish: isEnglish)
+                    : deviceText
+                return breezeText("手动车载预览 · \(suffix)", "Manual Cabin Preview · \(suffix)", isEnglish: isEnglish)
             }
-            let tail = deviceText.isEmpty
+            let tail = isPlaceholderManualDevice
                 ? breezeText("已自动保护日常音效", "Everyday EQ protected", isEnglish: isEnglish)
                 : deviceText
             return "\(carState.activeConnectionSource.label) · \(tail)"

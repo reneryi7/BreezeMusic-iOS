@@ -837,7 +837,7 @@ public struct SettingsRootView: View {
                         }
                         .scrollDismissesKeyboard(.interactively)
                     }
-                    .frame(width: 368)
+                    .frame(width: min(max(adaptiveLayout.windowSize.width * 0.34, 384), 412))
 
                     Rectangle()
                         .fill(palette.divider.opacity(0.55))
@@ -1209,9 +1209,11 @@ public struct SettingsRootView: View {
                             .font(.system(size: 11.8))
                             .foregroundStyle(palette.textSecondary)
                             .lineLimit(1)
+                            .minimumScaleFactor(isMasterSidebar ? 0.90 : 1.0)
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
+                .layoutPriority(1)
 
                 if let trailingValue = trailingBadgeText(for: category), !trailingValue.isEmpty {
                     Text(trailingValue)
