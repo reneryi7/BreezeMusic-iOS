@@ -12,6 +12,7 @@ import UIKit
 /// 播放页全系列配套弹窗统一底面：基于 `CoverColorRoles.sheetBackgroundGradient` 不透明三段渐变 + WCAG AA 自适应文字。
 internal struct BreezePlayerSheetScaffold<HeaderTrailing: View, Content: View>: View {
     let title: String
+    let titleBadge: String?
     let subtitle: String?
     let roles: CoverColorRoles
     let onDismiss: () -> Void
@@ -22,6 +23,7 @@ internal struct BreezePlayerSheetScaffold<HeaderTrailing: View, Content: View>: 
 
     init(
         title: String,
+        titleBadge: String? = nil,
         subtitle: String? = nil,
         roles: CoverColorRoles,
         onDismiss: @escaping () -> Void,
@@ -29,6 +31,7 @@ internal struct BreezePlayerSheetScaffold<HeaderTrailing: View, Content: View>: 
         @ViewBuilder content: @escaping () -> Content
     ) {
         self.title = title
+        self.titleBadge = titleBadge
         self.subtitle = subtitle
         self.roles = roles
         self.onDismiss = onDismiss
@@ -48,10 +51,24 @@ internal struct BreezePlayerSheetScaffold<HeaderTrailing: View, Content: View>: 
                 // 标题栏（采用系统标准 .presentationDragIndicator(.visible)，不再重复手绘抓手条）
                 HStack(spacing: 10) {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(title)
-                            .font(.system(size: 18, weight: .bold, design: .rounded))
-                            .foregroundStyle(primaryInk)
-                            .lineLimit(1)
+                        HStack(spacing: 7) {
+                            Text(title)
+                                .font(.system(size: 18, weight: .heavy, design: .rounded))
+                                .foregroundStyle(primaryInk)
+                                .lineLimit(1)
+
+                            if let titleBadge, !titleBadge.isEmpty {
+                                Text(titleBadge)
+                                    .font(.system(size: 11.5, weight: .bold, design: .rounded).monospacedDigit())
+                                    .foregroundStyle(roles.controlAccent)
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 2.5)
+                                    .background(
+                                        Capsule(style: .continuous)
+                                            .fill(roles.controlAccent.opacity(roles.isDark ? 0.20 : 0.12))
+                                    )
+                            }
+                        }
                         if let subtitle, !subtitle.isEmpty {
                             Text(subtitle)
                                 .font(.system(size: 12, weight: .regular))
@@ -73,17 +90,17 @@ internal struct BreezePlayerSheetScaffold<HeaderTrailing: View, Content: View>: 
                             .foregroundStyle(primaryInk.opacity(0.84))
                             .frame(width: 30, height: 30)
                             .background(Circle().fill(primaryInk.opacity(roles.isDark ? 0.12 : 0.08)))
-                            .frame(width: 44, height: 44)
+                            .frame(width: 40, height: 40)
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(BreezeSoftPressButtonStyle())
                     .accessibilityLabel(breezeText("关闭\(title)", "Close \(title)", isEnglish: isEnglish))
                     .accessibilityIdentifier("breeze.player.sheet.close")
                 }
-                .padding(.top, 18)
+                .padding(.top, 16)
                 .padding(.leading, 20)
-                .padding(.trailing, 13)
-                .padding(.bottom, 8)
+                .padding(.trailing, 14)
+                .padding(.bottom, 6)
 
                 content()
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -123,17 +140,41 @@ public struct PlayQueueSheet: View {
         let state = bindings.state
         let primaryInk = roles.isDark ? Color.white : Color(rgbHex: 0x0F172A)
         let secondaryInk = roles.isDark ? Color.white.opacity(0.62) : Color(rgbHex: 0x475569)
-        let cardFill = primaryInk.opacity(roles.isDark ? 0.07 : 0.05)
+        let cardFill = roles.isDark ? Color.white.opacity(0.08) : Color.white.opacity(0.86)
+        let queueBadge: String? = state.queue.isEmpty
+            ? nil
+            : "\(min(max(state.currentIndex + 1, 1), state.queue.count))/\(state.queue.count)"
 
         BreezePlayerSheetScaffold(
             title: breezeText("播放队列", "Play Queue", isEnglish: isEnglish),
-            subtitle: breezeText(
-                "共 \(state.queue.count) 首曲目 · \(state.playMode.label)",
-                "\(state.queue.count) tracks · \(playModeLabel(state.playMode))",
-                isEnglish: isEnglish
-            ),
+            titleBadge: queueBadge,
+            subtitle: nil,
             roles: roles,
-            onDismiss: { dismiss() }
+            onDismiss: { dismiss() },
+            headerTrailing: {
+                if selectedTab == .current && !state.queue.isEmpty {
+                    Button {
+                        BreezeHaptics.warning()
+                        showClearConfirm = true
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "trash")
+                                .font(.system(size: 11, weight: .bold))
+                            Text(breezeText("清空", "Clear", isEnglish: isEnglish))
+                                .font(.system(size: 12, weight: .bold, design: .rounded))
+                        }
+                        .foregroundStyle(Color(rgbHex: 0xFF5A6E))
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .background(
+                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                .fill(Color(rgbHex: 0xFF5A6E).opacity(roles.isDark ? 0.16 : 0.11))
+                        )
+                    }
+                    .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.93))
+                    .accessibilityLabel(breezeText("清空队列", "Clear Queue", isEnglish: isEnglish))
+                }
+            }
         ) {
             VStack(spacing: 0) {
                 if !state.recentQueues.isEmpty {
@@ -166,82 +207,80 @@ public struct PlayQueueSheet: View {
                             }
                         }
                     }
-                    .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, 20)
                     .padding(.top, 2)
                     .padding(.bottom, 6)
                 }
 
                 if selectedTab == .current {
-                    // 重做队列顶栏：播放模式 + Climax 30s 高潮速刷 + 一键定位 + 排序 + 清空
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 8) {
-                            queueActionPill(
-                                icon: playModeSymbol(state.playMode),
-                                label: playModeLabel(state.playMode),
+                    // 免横滑满宽拉伸工具栏（1:1 对齐 Android 16_play_queue_real.png：播放模式 | 副歌速刷 | 定位 | 排序）
+                    HStack(spacing: 8) {
+                        queueStretchedControlButton(
+                            icon: playModeSymbol(state.playMode),
+                            label: playModeLabel(state.playMode),
+                            isActive: false,
+                            flexible: true,
+                            primaryInk: primaryInk,
+                            cardFill: cardFill
+                        ) {
+                            BreezeHaptics.selection()
+                            bindings.actions.onCyclePlayMode()
+                        }
+
+                        queueStretchedControlButton(
+                            icon: "flame.fill",
+                            label: state.climaxModeEnabled
+                                ? breezeText("副歌速刷 · 开", "Chorus · On", isEnglish: isEnglish)
+                                : breezeText("副歌速刷", "Chorus 30s", isEnglish: isEnglish),
+                            isActive: state.climaxModeEnabled,
+                            flexible: true,
+                            primaryInk: primaryInk,
+                            cardFill: cardFill
+                        ) {
+                            BreezeHaptics.mediumImpact(intensity: 0.72)
+                            bindings.actions.onToggleClimaxMode()
+                        }
+
+                        if !state.queue.isEmpty {
+                            queueStretchedControlButton(
+                                icon: "scope",
+                                label: breezeText("定位", "Locate", isEnglish: isEnglish),
                                 isActive: false,
+                                flexible: false,
                                 primaryInk: primaryInk,
                                 cardFill: cardFill
                             ) {
                                 BreezeHaptics.selection()
-                                bindings.actions.onCyclePlayMode()
+                                locateTrigger += 1
                             }
 
-                            queueActionPill(
-                                icon: "flame.fill",
-                                label: state.climaxModeEnabled
-                                    ? breezeText("高潮30s · 开", "Climax 30s · On", isEnglish: isEnglish)
-                                    : breezeText("高潮30s", "Climax 30s", isEnglish: isEnglish),
-                                isActive: state.climaxModeEnabled,
-                                primaryInk: primaryInk,
-                                cardFill: cardFill
-                            ) {
-                                BreezeHaptics.mediumImpact(intensity: 0.72)
-                                bindings.actions.onToggleClimaxMode()
-                            }
-
-                            if !state.queue.isEmpty {
-                                queueActionPill(
-                                    icon: "scope",
-                                    label: breezeText("定位当前", "Locate", isEnglish: isEnglish),
-                                    isActive: false,
-                                    primaryInk: primaryInk,
-                                    cardFill: cardFill
-                                ) {
-                                    BreezeHaptics.selection()
-                                    locateTrigger += 1
-                                }
-
-                                queueActionPill(
-                                    icon: isEditingOrder ? "checkmark.circle.fill" : "arrow.up.arrow.down",
-                                    label: isEditingOrder
-                                        ? breezeText("完成排序", "Done", isEnglish: isEnglish)
-                                        : breezeText("拖拽排序", "Reorder", isEnglish: isEnglish),
-                                    isActive: isEditingOrder,
-                                    primaryInk: primaryInk,
-                                    cardFill: cardFill
-                                ) {
+                            if state.queue.count >= 2 {
+                                Button {
                                     BreezeHaptics.selection()
                                     withAnimation(BreezeMotion.expressiveMicro) {
                                         isEditingOrder.toggle()
                                     }
+                                } label: {
+                                    Image(systemName: isEditingOrder ? "checkmark" : "arrow.up.arrow.down")
+                                        .font(.system(size: 12.5, weight: .bold))
+                                        .foregroundStyle(isEditingOrder ? roles.onPrimary : primaryInk)
+                                        .frame(width: 36, height: 36)
+                                        .background(
+                                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                                .fill(isEditingOrder ? roles.controlAccent : cardFill)
+                                        )
                                 }
-
-                                queueActionPill(
-                                    icon: "trash",
-                                    label: breezeText("清空", "Clear", isEnglish: isEnglish),
-                                    isActive: false,
-                                    primaryInk: Color(rgbHex: 0xFF5A6E),
-                                    cardFill: Color(rgbHex: 0xFF5A6E).opacity(roles.isDark ? 0.14 : 0.10)
-                                ) {
-                                    BreezeHaptics.warning()
-                                    showClearConfirm = true
-                                }
+                                .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.93))
+                                .accessibilityLabel(
+                                    isEditingOrder
+                                        ? breezeText("完成排序", "Done Reordering", isEnglish: isEnglish)
+                                        : breezeText("拖拽排序", "Reorder Queue", isEnglish: isEnglish)
+                                )
                             }
                         }
-                        .padding(.horizontal, 18)
-                        .padding(.vertical, 8)
                     }
+                    .padding(.horizontal, 18)
+                    .padding(.vertical, 8)
 
                     if state.queue.isEmpty {
                         VStack(spacing: 10) {
@@ -410,26 +449,34 @@ public struct PlayQueueSheet: View {
         primaryInk: Color,
         secondaryInk: Color
     ) -> some View {
-        HStack(spacing: 12) {
+        HStack(spacing: 11) {
             if isCurrent {
-                Image(systemName: isPlaying ? "waveform" : "play.fill")
-                    .font(.system(size: 12.5, weight: .bold))
-                    .foregroundStyle(roles.controlAccent)
-                    .frame(width: 22)
+                BreezePlayingWaveIndicator(isPlaying: isPlaying, tint: roles.controlAccent)
+                    .frame(width: 24)
             } else {
-                Text("\(index + 1)")
-                    .font(.system(size: 12, weight: .medium, design: .rounded).monospacedDigit())
+                let order = index + 1
+                Text(order < 100 ? String(format: "%02d", order) : "\(order)")
+                    .font(.system(size: 12.5, weight: .bold, design: .rounded).monospacedDigit())
                     .foregroundStyle(secondaryInk)
-                    .frame(width: 22)
+                    .frame(width: 24)
             }
 
-            VStack(alignment: .leading, spacing: 2.5) {
-                HStack(spacing: 6) {
-                    Text(song.title)
-                        .font(.system(size: 14.5, weight: isCurrent ? .bold : .medium, design: .rounded))
-                        .foregroundStyle(isCurrent ? roles.controlAccent : primaryInk)
-                        .lineLimit(1)
+            PlayerArtworkImage(
+                urlString: song.coverUrl,
+                sizeToken: "150",
+                accentColor: roles.primary,
+                placeholderSymbolSize: 16
+            )
+            .frame(width: 40, height: 40)
+            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
 
+            VStack(alignment: .leading, spacing: 3) {
+                Text(song.title)
+                    .font(.system(size: 14.5, weight: isCurrent ? .bold : .semibold, design: .rounded))
+                    .foregroundStyle(isCurrent ? roles.controlAccent : primaryInk)
+                    .lineLimit(1)
+
+                HStack(spacing: 4) {
                     if song.isHiRes {
                         BreezeMicroQualityBadge(
                             text: "Hi-Res",
@@ -443,12 +490,19 @@ public struct PlayQueueSheet: View {
                             isDark: roles.isDark
                         )
                     }
-                }
+                    if song.isVip {
+                        BreezeMicroQualityBadge(
+                            text: "VIP",
+                            color: Color(rgbHex: 0xE5A93B),
+                            isDark: roles.isDark
+                        )
+                    }
 
-                Text(song.artist.isEmpty ? breezeText("未知歌手", "Unknown Artist", isEnglish: isEnglish) : song.artist)
-                    .font(.system(size: 12))
-                    .foregroundStyle(secondaryInk)
-                    .lineLimit(1)
+                    Text(song.artist.isEmpty ? breezeText("未知歌手", "Unknown Artist", isEnglish: isEnglish) : song.artist)
+                        .font(.system(size: 12))
+                        .foregroundStyle(secondaryInk)
+                        .lineLimit(1)
+                }
             }
 
             Spacer(minLength: 6)
@@ -460,7 +514,7 @@ public struct PlayQueueSheet: View {
                 } label: {
                     Image(systemName: "xmark")
                         .font(.system(size: 11.5, weight: .semibold))
-                        .foregroundStyle(secondaryInk)
+                        .foregroundStyle(secondaryInk.opacity(0.82))
                         .frame(width: 28, height: 28)
                         .contentShape(Rectangle())
                 }
@@ -468,18 +522,19 @@ public struct PlayQueueSheet: View {
                 .accessibilityLabel(breezeText("从队列移除 \(song.title)", "Remove \(song.title)", isEnglish: isEnglish))
             }
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 10)
+        .padding(.horizontal, 11)
+        .padding(.vertical, 8)
         .background(
             RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .fill(isCurrent ? roles.controlAccent.opacity(roles.isDark ? 0.22 : 0.14) : Color.clear)
+                .fill(isCurrent ? roles.controlAccent.opacity(roles.isDark ? 0.20 : 0.12) : Color.clear)
         )
     }
 
-    private func queueActionPill(
+    private func queueStretchedControlButton(
         icon: String,
         label: String,
         isActive: Bool,
+        flexible: Bool,
         primaryInk: Color,
         cardFill: Color,
         action: @escaping () -> Void
@@ -487,19 +542,27 @@ public struct PlayQueueSheet: View {
         Button(action: action) {
             HStack(spacing: 5) {
                 Image(systemName: icon)
-                    .font(.system(size: 11.5, weight: .semibold))
+                    .font(.system(size: 12, weight: .bold))
                 Text(label)
-                    .font(.system(size: 12, weight: .semibold, design: .rounded))
+                    .font(.system(size: 12.5, weight: .bold, design: .rounded))
+                    .lineLimit(1)
             }
             .foregroundStyle(isActive ? roles.onPrimary : primaryInk)
-            .padding(.horizontal, 12)
-            .padding(.vertical, 7)
+            .frame(maxWidth: flexible ? .infinity : nil)
+            .padding(.horizontal, flexible ? 8 : 12)
+            .frame(height: 36)
             .background(
-                Capsule(style: .continuous)
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
                     .fill(isActive ? roles.controlAccent : cardFill)
             )
+            .shadow(
+                color: roles.isDark ? .clear : Color(rgbHex: 0x0F172A, alpha: 0.035),
+                radius: 5,
+                x: 0,
+                y: 2
+            )
         }
-        .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.93))
+        .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.94))
     }
 
     private func playModeSymbol(_ mode: PlayMode) -> String {
@@ -519,9 +582,9 @@ public struct PlayQueueSheet: View {
     }
 }
 
-// MARK: - 2. PlayerMoreControlSheet
+// MARK: - 2. PlayerMoreControlSheet (1:1 Android Unified Track/Artist/Album Card + Bento Grid + Cover & Smart Tint Card)
 
-/// 播放页更多控制抽屉：倍速/变调、睡眠定时、KTV 伴奏、封面/背景切换、声学工作台、专注舱、手机车载模式与权限守门下载入口。
+/// 播放页更多控制抽屉：一体化曲目与歌手/专辑双直达聚合卡、Bento 圆角声学播控矩阵、封面样式与智能取色整合视觉面板，以及严格权限守门的下载入口。
 public struct PlayerMoreControlSheet: View {
     public let song: Song
     public let bindings: PlayerStageBindings
@@ -535,6 +598,7 @@ public struct PlayerMoreControlSheet: View {
     public let onOpenHdArtwork: () -> Void
     public let onOpenLyricPoster: () -> Void
     public let onOpenCarDrivingMode: (() -> Void)?
+    public let onOpenQuality: (() -> Void)?
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.breezeIsEnglishUI) private var isEnglish
@@ -551,7 +615,8 @@ public struct PlayerMoreControlSheet: View {
         onOpenSongDownload: @escaping () -> Void,
         onOpenHdArtwork: @escaping () -> Void,
         onOpenLyricPoster: @escaping () -> Void,
-        onOpenCarDrivingMode: (() -> Void)? = nil
+        onOpenCarDrivingMode: (() -> Void)? = nil,
+        onOpenQuality: (() -> Void)? = nil
     ) {
         self.song = song
         self.bindings = bindings
@@ -565,181 +630,401 @@ public struct PlayerMoreControlSheet: View {
         self.onOpenHdArtwork = onOpenHdArtwork
         self.onOpenLyricPoster = onOpenLyricPoster
         self.onOpenCarDrivingMode = onOpenCarDrivingMode
+        self.onOpenQuality = onOpenQuality
     }
 
     public var body: some View {
         let state = bindings.state
         let primaryInk = roles.isDark ? Color.white : Color(rgbHex: 0x0F172A)
         let secondaryInk = roles.isDark ? Color.white.opacity(0.62) : Color(rgbHex: 0x475569)
-        let cardFill = primaryInk.opacity(roles.isDark ? 0.08 : 0.05)
+        let cardFill = roles.isDark ? Color.white.opacity(0.08) : Color.white.opacity(0.86)
+        let nestedFill = roles.isDark ? Color.white.opacity(0.06) : Color(rgbHex: 0x0F172A, alpha: 0.045)
+        let parsedArtists = PlayerFormatting.parseArtistNames(song.artist)
+        let artistNameDisplay = song.artist.isEmpty ? breezeText("未知歌手", "Unknown Artist", isEnglish: isEnglish) : song.artist
+        let cleanAlbum = PlayerFormatting.sanitizeAlbumName(song.album)
+        let subtitleMeta = cleanAlbum.isEmpty ? artistNameDisplay : "\(artistNameDisplay) · \(cleanAlbum)"
 
         BreezePlayerSheetScaffold(
             title: breezeText("更多播控", "More Controls", isEnglish: isEnglish),
-            subtitle: "\(song.title) · \(song.artist)",
+            subtitle: nil,
             roles: roles,
-            onDismiss: { dismiss() }
+            onDismiss: { dismiss() },
+            headerTrailing: {
+                Button {
+                    BreezeHaptics.selection()
+                    dismiss()
+                    bindings.actions.onAddToPlaylist(song)
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "folder.badge.plus")
+                            .font(.system(size: 11.5, weight: .bold))
+                        Text(breezeText("加歌单", "Save", isEnglish: isEnglish))
+                            .font(.system(size: 12, weight: .bold, design: .rounded))
+                    }
+                    .foregroundStyle(roles.controlAccent)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .background(
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .fill(roles.controlAccent.opacity(roles.isDark ? 0.18 : 0.11))
+                    )
+                }
+                .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.93))
+            }
         ) {
             ScrollView(.vertical, showsIndicators: false) {
-                VStack(alignment: .leading, spacing: 18) {
-                    // 1. 曲目摘要头卡
-                    HStack(spacing: 12) {
-                        PlayerArtworkImage(
-                            urlString: song.coverUrl,
-                            sizeToken: "240",
-                            accentColor: roles.primary,
-                            placeholderSymbolSize: 20
-                        )
-                        .frame(width: 52, height: 52)
-                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                        .onTapGesture {
-                            onOpenHdArtwork()
+                VStack(alignment: .leading, spacing: 14) {
+                    // 1. 一体化曲目与「歌手主页 / 所属专辑」双并排直达聚合卡（1:1 Android 11_player_more.png）
+                    VStack(spacing: 10) {
+                        HStack(spacing: 11) {
+                            PlayerArtworkImage(
+                                urlString: song.coverUrl,
+                                sizeToken: "240",
+                                accentColor: roles.primary,
+                                placeholderSymbolSize: 18
+                            )
+                            .frame(width: 46, height: 46)
+                            .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+                            .onTapGesture {
+                                onOpenHdArtwork()
+                            }
+
+                            VStack(alignment: .leading, spacing: 2.5) {
+                                Text(song.title)
+                                    .font(.system(size: 15, weight: .bold, design: .rounded))
+                                    .foregroundStyle(primaryInk)
+                                    .lineLimit(1)
+                                Text(subtitleMeta)
+                                    .font(.system(size: 12))
+                                    .foregroundStyle(secondaryInk)
+                                    .lineLimit(1)
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+
+                            Button {
+                                BreezeHaptics.selection()
+                                onOpenSongDetail()
+                            } label: {
+                                HStack(spacing: 4) {
+                                    Image(systemName: "info.circle")
+                                        .font(.system(size: 11.5, weight: .bold))
+                                    Text(breezeText("音频详情", "Audio Specs", isEnglish: isEnglish))
+                                        .font(.system(size: 11.5, weight: .bold, design: .rounded))
+                                }
+                                .foregroundStyle(roles.controlAccent)
+                                .padding(.horizontal, 9)
+                                .padding(.vertical, 6)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                        .fill(roles.controlAccent.opacity(roles.isDark ? 0.18 : 0.11))
+                                )
+                            }
+                            .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.94))
                         }
 
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(song.title)
-                                .font(.system(size: 15, weight: .bold, design: .rounded))
-                                .foregroundStyle(primaryInk)
-                                .lineLimit(1)
-                            Text(song.artist.isEmpty ? breezeText("未知歌手", "Unknown Artist", isEnglish: isEnglish) : song.artist)
-                                .font(.system(size: 12.5))
-                                .foregroundStyle(secondaryInk)
-                                .lineLimit(1)
-                        }
-                        Spacer(minLength: 6)
+                        HStack(spacing: 8) {
+                            Button {
+                                BreezeHaptics.selection()
+                                dismiss()
+                                bindings.actions.onOpenArtist(song, parsedArtists.first)
+                            } label: {
+                                HStack(spacing: 6) {
+                                    Image(systemName: "person.wave.2.fill")
+                                        .font(.system(size: 12, weight: .semibold))
+                                        .foregroundStyle(roles.controlAccent)
+                                    VStack(alignment: .leading, spacing: 1) {
+                                        Text(
+                                            parsedArtists.count > 1
+                                                ? breezeText("歌手主页 (\(parsedArtists.count)位)", "Artists (\(parsedArtists.count))", isEnglish: isEnglish)
+                                                : breezeText("歌手主页", "Artist", isEnglish: isEnglish)
+                                        )
+                                        .font(.system(size: 10.5, weight: .semibold))
+                                        .foregroundStyle(secondaryInk)
+                                        .lineLimit(1)
 
-                        Button {
-                            BreezeHaptics.lightImpact()
-                            dismiss()
-                            bindings.actions.onShareSong(song)
-                        } label: {
-                            Image(systemName: "square.and.arrow.up")
-                                .font(.system(size: 15, weight: .semibold))
-                                .foregroundStyle(primaryInk)
-                                .frame(width: 36, height: 36)
-                                .background(Circle().fill(cardFill))
+                                        Text(artistNameDisplay)
+                                            .font(.system(size: 12.5, weight: .bold, design: .rounded))
+                                            .foregroundStyle(primaryInk)
+                                            .lineLimit(1)
+                                    }
+                                    Spacer(minLength: 2)
+                                    Image(systemName: "chevron.right")
+                                        .font(.system(size: 10, weight: .bold))
+                                        .foregroundStyle(secondaryInk.opacity(0.65))
+                                }
+                                .padding(.horizontal, 11)
+                                .padding(.vertical, 8)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 13, style: .continuous)
+                                        .fill(nestedFill)
+                                )
+                            }
+                            .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.96))
+
+                            Button {
+                                guard !cleanAlbum.isEmpty else {
+                                    onOpenHdArtwork()
+                                    return
+                                }
+                                BreezeHaptics.selection()
+                                dismiss()
+                                bindings.actions.onOpenAlbum(song)
+                            } label: {
+                                HStack(spacing: 6) {
+                                    Image(systemName: cleanAlbum.isEmpty ? "photo.fill" : "opticaldisc.fill")
+                                        .font(.system(size: 12, weight: .semibold))
+                                        .foregroundStyle(roles.controlAccent)
+                                    VStack(alignment: .leading, spacing: 1) {
+                                        Text(
+                                            cleanAlbum.isEmpty
+                                                ? breezeText("专辑封面", "Artwork", isEnglish: isEnglish)
+                                                : breezeText("所属专辑", "Album", isEnglish: isEnglish)
+                                        )
+                                        .font(.system(size: 10.5, weight: .semibold))
+                                        .foregroundStyle(secondaryInk)
+                                        .lineLimit(1)
+
+                                        Text(cleanAlbum.isEmpty ? breezeText("查看 1000P 原图", "1000P Original", isEnglish: isEnglish) : cleanAlbum)
+                                            .font(.system(size: 12.5, weight: .bold, design: .rounded))
+                                            .foregroundStyle(primaryInk)
+                                            .lineLimit(1)
+                                    }
+                                    Spacer(minLength: 2)
+                                    Image(systemName: "chevron.right")
+                                        .font(.system(size: 10, weight: .bold))
+                                        .foregroundStyle(secondaryInk.opacity(0.65))
+                                }
+                                .padding(.horizontal, 11)
+                                .padding(.vertical, 8)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 13, style: .continuous)
+                                        .fill(nestedFill)
+                                )
+                            }
+                            .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.96))
                         }
-                        .buttonStyle(BreezeSoftPressButtonStyle())
                     }
                     .padding(12)
-                    .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(cardFill))
+                    .background(
+                        RoundedRectangle(cornerRadius: 20, style: .continuous)
+                            .fill(cardFill)
+                    )
+                    .shadow(
+                        color: roles.isDark ? .clear : Color(rgbHex: 0x0F172A, alpha: 0.04),
+                        radius: 10,
+                        x: 0,
+                        y: 3
+                    )
 
-                    // 2. 高频快捷功能 4 列网格
-                    let columns = Array(repeating: GridItem(.flexible(), spacing: 10), count: 4)
-                    LazyVGrid(columns: columns, spacing: 10) {
-                        moreTile(
-                            icon: "gauge.with.dots.needle.67percent",
-                            title: breezeText("倍速变调", "Speed", isEnglish: isEnglish),
-                            badge: speedPitchShortBadge(state),
-                            isActive: abs(state.playbackSpeed - 1.0) > 0.01 || abs(state.pitchSemitones) > 0.05,
-                            primaryInk: primaryInk,
-                            cardFill: cardFill
-                        ) {
-                            onOpenSpeedPitch()
-                        }
+                    // 2. 声学与播放工具 Bento 圆角卡片矩阵（3 列 × 3 行）
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text(breezeText("声学与播放工具", "Acoustic & Playback Tools", isEnglish: isEnglish))
+                            .font(.system(size: 12.5, weight: .bold, design: .rounded))
+                            .foregroundStyle(secondaryInk)
 
-                        moreTile(
-                            icon: "moon.zzz.fill",
-                            title: breezeText("睡眠定时", "Sleep", isEnglish: isEnglish),
-                            badge: sleepTimerShortBadge(state.sleepTimer),
-                            isActive: state.sleepTimer.isActive,
-                            primaryInk: primaryInk,
-                            cardFill: cardFill
-                        ) {
-                            onOpenSleepTimer()
-                        }
+                        let columns = Array(repeating: GridItem(.flexible(), spacing: 8), count: 3)
+                        LazyVGrid(columns: columns, spacing: 8) {
+                            bentoToolCard(
+                                icon: "flame.fill",
+                                title: breezeText("副歌速刷", "Chorus 30s", isEnglish: isEnglish),
+                                subtitle: state.climaxModeEnabled
+                                    ? breezeText("已开启", "Active", isEnglish: isEnglish)
+                                    : breezeText("已关闭", "Off", isEnglish: isEnglish),
+                                isActive: state.climaxModeEnabled,
+                                primaryInk: primaryInk,
+                                secondaryInk: secondaryInk,
+                                cardFill: cardFill
+                            ) {
+                                BreezeHaptics.mediumImpact(intensity: 0.72)
+                                bindings.actions.onToggleClimaxMode()
+                            }
 
-                        moreTile(
-                            icon: "waveform.path.ecg",
-                            title: breezeText("声学调音", "EQ & DSP", isEnglish: isEnglish),
-                            badge: state.audioEffectConfig.isEnabled
-                                ? state.audioEffectConfig.currentPreset.label
-                                : breezeText("直通", "Bypass", isEnglish: isEnglish),
-                            isActive: state.audioEffectConfig.isEnabled,
-                            primaryInk: primaryInk,
-                            cardFill: cardFill
-                        ) {
-                            onOpenAudioEffect()
-                        }
-                        .accessibilityIdentifier("breeze.player.more.audioEffect")
+                            bentoToolCard(
+                                icon: "mic.slash.fill",
+                                title: breezeText("KTV 伴奏", "Karaoke", isEnglish: isEnglish),
+                                subtitle: song.hasAccompaniment
+                                    ? (state.accompanyModeEnabled
+                                        ? breezeText("伴奏播放中", "Instrumental", isEnglish: isEnglish)
+                                        : breezeText("点击切换伴奏", "Ready", isEnglish: isEnglish))
+                                    : breezeText("暂无伴奏源", "Unavailable", isEnglish: isEnglish),
+                                isActive: state.accompanyModeEnabled,
+                                primaryInk: primaryInk,
+                                secondaryInk: secondaryInk,
+                                cardFill: cardFill
+                            ) {
+                                BreezeHaptics.selection()
+                                bindings.actions.onToggleAccompanyMode()
+                            }
 
-                        moreTile(
-                            icon: "cloud.rain.fill",
-                            title: breezeText("心流专注", "Focus Pod", isEnglish: isEnglish),
-                            badge: state.focusPodState.isRunning
-                                ? state.focusPodState.formattedRemaining
-                                : (state.ambientMixerState.masterEnabled ? breezeText("白噪音开", "Ambient", isEnglish: isEnglish) : nil),
-                            isActive: state.focusPodState.isRunning || state.ambientMixerState.masterEnabled,
-                            primaryInk: primaryInk,
-                            cardFill: cardFill
-                        ) {
-                            onOpenFocusPod()
-                        }
-                        .accessibilityIdentifier("breeze.player.more.focuspod")
+                            bentoToolCard(
+                                icon: "sparkles",
+                                title: breezeText("音质规格", "Quality", isEnglish: isEnglish),
+                                subtitle: state.currentQualityLabel.isEmpty ? state.preferredQuality.label : state.currentQualityLabel,
+                                isActive: state.preferredQuality >= .lossless,
+                                primaryInk: primaryInk,
+                                secondaryInk: secondaryInk,
+                                cardFill: cardFill
+                            ) {
+                                if let onOpenQuality {
+                                    onOpenQuality()
+                                } else {
+                                    onOpenSongDetail()
+                                }
+                            }
 
-                        moreTile(
-                            icon: "mic.slash.fill",
-                            title: breezeText("KTV 伴奏", "Karaoke", isEnglish: isEnglish),
-                            badge: song.hasAccompaniment
-                                ? (state.accompanyModeEnabled
-                                    ? breezeText("伴奏中", "Inst.", isEnglish: isEnglish)
-                                    : breezeText("可切换", "Ready", isEnglish: isEnglish))
-                                : breezeText("暂无", "N/A", isEnglish: isEnglish),
-                            isActive: state.accompanyModeEnabled,
-                            primaryInk: primaryInk,
-                            cardFill: cardFill
-                        ) {
-                            BreezeHaptics.selection()
-                            bindings.actions.onToggleAccompanyMode()
-                        }
+                            bentoToolCard(
+                                icon: "gauge.with.dots.needle.67percent",
+                                title: breezeText("倍速与变调", "Speed & Pitch", isEnglish: isEnglish),
+                                subtitle: speedPitchShortBadge(state),
+                                isActive: abs(state.playbackSpeed - 1.0) > 0.01 || abs(state.pitchSemitones) > 0.05,
+                                primaryInk: primaryInk,
+                                secondaryInk: secondaryInk,
+                                cardFill: cardFill
+                            ) {
+                                onOpenSpeedPitch()
+                            }
 
-                        moreTile(
-                            icon: "car.fill",
-                            title: breezeText("驾驶模式", "Drive Mode", isEnglish: isEnglish),
-                            badge: state.isCarModeActive ? state.carCabinAcousticMode.shortBadge : nil,
-                            isActive: state.isCarModeActive,
-                            primaryInk: primaryInk,
-                            cardFill: cardFill
-                        ) {
-                            if let onOpenCarDrivingMode {
-                                onOpenCarDrivingMode()
-                            } else {
-                                dismiss()
-                                Task { @MainActor in
-                                    try? await Task.sleep(nanoseconds: 220_000_000)
-                                    bindings.actions.onOpenCarDrivingMode()
+                            bentoToolCard(
+                                icon: "moon.zzz.fill",
+                                title: breezeText("睡眠定时", "Sleep Timer", isEnglish: isEnglish),
+                                subtitle: sleepTimerShortBadge(state.sleepTimer) ?? breezeText("已关闭", "Off", isEnglish: isEnglish),
+                                isActive: state.sleepTimer.isActive,
+                                primaryInk: primaryInk,
+                                secondaryInk: secondaryInk,
+                                cardFill: cardFill
+                            ) {
+                                onOpenSleepTimer()
+                            }
+
+                            bentoToolCard(
+                                icon: "timer",
+                                title: breezeText("心流专注", "Focus Pod", isEnglish: isEnglish),
+                                subtitle: state.focusPodState.isRunning
+                                    ? state.focusPodState.formattedRemaining
+                                    : (state.ambientMixerState.masterEnabled
+                                        ? breezeText("环境伴音开", "Ambient On", isEnglish: isEnglish)
+                                        : breezeText("专注与伴音", "Timer & Synth", isEnglish: isEnglish)),
+                                isActive: state.focusPodState.isRunning || state.ambientMixerState.masterEnabled,
+                                primaryInk: primaryInk,
+                                secondaryInk: secondaryInk,
+                                cardFill: cardFill
+                            ) {
+                                onOpenFocusPod()
+                            }
+                            .accessibilityIdentifier("breeze.player.more.focuspod")
+
+                            bentoToolCard(
+                                icon: "waveform.path.ecg",
+                                title: breezeText("声学调音", "EQ & DSP", isEnglish: isEnglish),
+                                subtitle: state.audioEffectConfig.isEnabled
+                                    ? state.audioEffectConfig.currentPreset.label
+                                    : breezeText("直通原音", "Bypass", isEnglish: isEnglish),
+                                isActive: state.audioEffectConfig.isEnabled,
+                                primaryInk: primaryInk,
+                                secondaryInk: secondaryInk,
+                                cardFill: cardFill
+                            ) {
+                                onOpenAudioEffect()
+                            }
+                            .accessibilityIdentifier("breeze.player.more.audioEffect")
+
+                            bentoToolCard(
+                                icon: "car.fill",
+                                title: breezeText("驾驶模式", "Drive Mode", isEnglish: isEnglish),
+                                subtitle: state.isCarModeActive
+                                    ? state.carCabinAcousticMode.shortBadge
+                                    : breezeText("车载大屏播控", "Car Stage", isEnglish: isEnglish),
+                                isActive: state.isCarModeActive,
+                                primaryInk: primaryInk,
+                                secondaryInk: secondaryInk,
+                                cardFill: cardFill
+                            ) {
+                                if let onOpenCarDrivingMode {
+                                    onOpenCarDrivingMode()
+                                } else {
+                                    dismiss()
+                                    Task { @MainActor in
+                                        try? await Task.sleep(nanoseconds: 220_000_000)
+                                        bindings.actions.onOpenCarDrivingMode()
+                                    }
+                                }
+                            }
+                            .accessibilityIdentifier("breeze.player.more.carmode")
+
+                            bentoToolCard(
+                                icon: "photo.artframe",
+                                title: breezeText("歌词海报", "Lyric Poster", isEnglish: isEnglish),
+                                subtitle: breezeText("2K 美学分享", "2K Export", isEnglish: isEnglish),
+                                isActive: false,
+                                primaryInk: primaryInk,
+                                secondaryInk: secondaryInk,
+                                cardFill: cardFill
+                            ) {
+                                onOpenLyricPoster()
+                            }
+
+                            // 合规铁律：下载入口默认关闭隐藏，仅当用户在「权限与隐私中心」手动启用后展示
+                            if state.isMusicDownloadEnabled && !song.isLocalSong {
+                                bentoToolCard(
+                                    icon: "arrow.down.circle.fill",
+                                    title: breezeText("下载歌曲", "Download", isEnglish: isEnglish),
+                                    subtitle: breezeText("内嵌封面歌词", "Save Locally", isEnglish: isEnglish),
+                                    isActive: true,
+                                    primaryInk: primaryInk,
+                                    secondaryInk: secondaryInk,
+                                    cardFill: cardFill
+                                ) {
+                                    onOpenSongDownload()
                                 }
                             }
                         }
-                        .accessibilityIdentifier("breeze.player.more.carmode")
-
-                        moreTile(
-                            icon: "photo.artframe",
-                            title: breezeText("歌词海报", "Poster", isEnglish: isEnglish),
-                            badge: breezeText("2K导出", "2K Export", isEnglish: isEnglish),
-                            isActive: false,
-                            primaryInk: primaryInk,
-                            cardFill: cardFill
-                        ) {
-                            onOpenLyricPoster()
-                        }
-
-                        moreTile(
-                            icon: "photo.fill",
-                            title: breezeText("高清封面", "HD Cover", isEnglish: isEnglish),
-                            badge: "1000P",
-                            isActive: false,
-                            primaryInk: primaryInk,
-                            cardFill: cardFill
-                        ) {
-                            onOpenHdArtwork()
-                        }
                     }
 
-                    // 3. 封面样式快速切换
-                    VStack(alignment: .leading, spacing: 9) {
-                        Text(breezeText("封面视觉样式", "Cover Style", isEnglish: isEnglish))
-                            .font(.system(size: 13, weight: .semibold))
-                            .foregroundStyle(secondaryInk)
+                    // 3. 整合式「封面样式与智能取色」视觉面板（1:1 Android 11_player_more.png）
+                    VStack(alignment: .leading, spacing: 11) {
+                        HStack(spacing: 8) {
+                            Image(systemName: "paintpalette.fill")
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundStyle(roles.controlAccent)
+                            Text(breezeText("封面样式与智能取色", "Cover Style & Dynamic Tint", isEnglish: isEnglish))
+                                .font(.system(size: 13.5, weight: .bold, design: .rounded))
+                                .foregroundStyle(primaryInk)
+                                .lineLimit(1)
+
+                            Spacer(minLength: 4)
+
+                            Button {
+                                BreezeHaptics.selection()
+                                bindings.actions.onSetDynamicCoverAccentEnabled(!state.dynamicCoverAccentEnabled)
+                            } label: {
+                                HStack(spacing: 5) {
+                                    Circle()
+                                        .fill(state.dynamicCoverAccentEnabled ? roles.controlAccent : secondaryInk.opacity(0.55))
+                                        .frame(width: 6.5, height: 6.5)
+                                    Text(
+                                        state.dynamicCoverAccentEnabled
+                                            ? breezeText("智能取色 · 已开启", "Tint · On", isEnglish: isEnglish)
+                                            : breezeText("智能取色 · 已关闭", "Tint · Off", isEnglish: isEnglish)
+                                    )
+                                    .font(.system(size: 11, weight: .bold, design: .rounded))
+                                    .foregroundStyle(state.dynamicCoverAccentEnabled ? roles.controlAccent : secondaryInk)
+                                }
+                                .padding(.horizontal, 9)
+                                .padding(.vertical, 5)
+                                .background(
+                                    Capsule(style: .continuous)
+                                        .fill(
+                                            state.dynamicCoverAccentEnabled
+                                                ? roles.controlAccent.opacity(roles.isDark ? 0.18 : 0.12)
+                                                : nestedFill
+                                        )
+                                )
+                            }
+                            .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.94))
+                        }
+
                         HStack(spacing: 8) {
                             ForEach(PlayerCoverStyle.allCases) { style in
                                 let selected = state.coverStyle == style
@@ -747,210 +1032,174 @@ public struct PlayerMoreControlSheet: View {
                                     BreezeHaptics.selection()
                                     bindings.actions.onSelectCoverStyle(style)
                                 } label: {
-                                    Text(style.label)
-                                        .font(.system(size: 12.5, weight: .semibold, design: .rounded))
-                                        .foregroundStyle(selected ? roles.onPrimary : primaryInk)
-                                        .frame(maxWidth: .infinity)
-                                        .padding(.vertical, 10)
-                                        .background(
-                                            RoundedRectangle(cornerRadius: 13, style: .continuous)
-                                                .fill(selected ? roles.controlAccent : cardFill)
-                                        )
-                                }
-                                .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.94))
-                            }
-                        }
-                    }
-
-                    // 4. 动态背景快速切换 + 封面动态取色开关
-                    VStack(alignment: .leading, spacing: 9) {
-                        HStack {
-                            Text(breezeText("播放舞台背景", "Stage Background", isEnglish: isEnglish))
-                                .font(.system(size: 13, weight: .semibold))
-                                .foregroundStyle(secondaryInk)
-                            Spacer()
-                            HStack(spacing: 8) {
-                                Text(breezeText("封面取色", "Cover Tint", isEnglish: isEnglish))
-                                    .font(.system(size: 11.5, weight: .medium))
-                                    .foregroundStyle(secondaryInk)
-                                Toggle(breezeText("封面智能取色", "Dynamic Cover Accent", isEnglish: isEnglish), isOn: Binding(
-                                    get: { state.dynamicCoverAccentEnabled },
-                                    set: { enabled in
-                                        BreezeHaptics.selection()
-                                        bindings.actions.onSetDynamicCoverAccentEnabled(enabled)
+                                    VStack(spacing: 4) {
+                                        Image(systemName: coverStyleSymbol(style))
+                                            .font(.system(size: 15, weight: .semibold))
+                                            .foregroundStyle(selected ? roles.controlAccent : secondaryInk)
+                                        Text(style.label)
+                                            .font(.system(size: 12.5, weight: selected ? .heavy : .bold, design: .rounded))
+                                            .foregroundStyle(selected ? roles.controlAccent : primaryInk)
+                                            .lineLimit(1)
+                                        Text(coverStyleShortTag(style))
+                                            .font(.system(size: 9.5, weight: .medium))
+                                            .foregroundStyle(secondaryInk)
+                                            .lineLimit(1)
                                     }
-                                ))
-                                .labelsHidden()
-                                .toggleStyle(BreezeCompactToggleStyle(onColor: roles.toggleOnTrack))
-                            }
-                        }
-
-                        HStack(spacing: 8) {
-                            ForEach(PlayerStageBackgroundStyle.allCases) { bg in
-                                let selected = state.backgroundStyle == bg
-                                Button {
-                                    BreezeHaptics.selection()
-                                    bindings.actions.onSelectBackgroundStyle(bg)
-                                } label: {
-                                    Text(bg.label)
-                                        .font(.system(size: 12, weight: .semibold, design: .rounded))
-                                        .foregroundStyle(selected ? roles.onPrimary : primaryInk)
-                                        .frame(maxWidth: .infinity)
-                                        .padding(.vertical, 10)
-                                        .background(
-                                            RoundedRectangle(cornerRadius: 13, style: .continuous)
-                                                .fill(selected ? roles.controlAccent : cardFill)
-                                        )
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 10)
+                                    .padding(.horizontal, 4)
+                                    .background(
+                                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                            .fill(selected ? roles.controlAccent.opacity(roles.isDark ? 0.20 : 0.13) : nestedFill)
+                                    )
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                            .strokeBorder(selected ? roles.controlAccent.opacity(0.62) : Color.clear, lineWidth: 1.4)
+                                    )
                                 }
-                                .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.94))
+                                .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.95))
+                            }
+                        }
+
+                        if state.coverStyle == .immersive {
+                            HStack(spacing: 7) {
+                                Image(systemName: "sparkles")
+                                    .font(.system(size: 11.5, weight: .semibold))
+                                    .foregroundStyle(roles.controlAccent)
+                                Text(
+                                    breezeText(
+                                        "沉浸渐变自带封面融色背景，切回黑胶或方形可自定义背景动效",
+                                        "Immersive Fade blends cover colors automatically; switch to Vinyl or Square for custom backgrounds",
+                                        isEnglish: isEnglish
+                                    )
+                                )
+                                .font(.system(size: 11, weight: .medium))
+                                .foregroundStyle(secondaryInk)
+                                .lineLimit(2)
+                            }
+                            .padding(.horizontal, 11)
+                            .padding(.vertical, 8.5)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(
+                                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                    .fill(nestedFill)
+                            )
+                        } else {
+                            HStack(spacing: 6) {
+                                ForEach(PlayerStageBackgroundStyle.allCases) { bg in
+                                    let selected = state.backgroundStyle == bg
+                                    Button {
+                                        BreezeHaptics.selection()
+                                        bindings.actions.onSelectBackgroundStyle(bg)
+                                    } label: {
+                                        Text(bg.label)
+                                            .font(.system(size: 11.5, weight: selected ? .heavy : .semibold, design: .rounded))
+                                            .foregroundStyle(selected ? roles.controlAccent : primaryInk)
+                                            .frame(maxWidth: .infinity)
+                                            .padding(.vertical, 8)
+                                            .background(
+                                                RoundedRectangle(cornerRadius: 11, style: .continuous)
+                                                    .fill(selected ? roles.controlAccent.opacity(roles.isDark ? 0.20 : 0.13) : nestedFill)
+                                            )
+                                    }
+                                    .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.94))
+                                }
                             }
                         }
                     }
-
-                    // 5. 曲目详情、歌单与严格合规守门的下载入口
-                    VStack(spacing: 0) {
-                        moreListRow(
-                            icon: "plus.rectangle.on.folder",
-                            title: breezeText("收藏到歌单", "Add to Playlist", isEnglish: isEnglish),
-                            primaryInk: primaryInk,
-                            secondaryInk: secondaryInk
-                        ) {
-                            dismiss()
-                            bindings.actions.onAddToPlaylist(song)
-                        }
-                        moreListRow(
-                            icon: "person.wave.2",
-                            title: breezeText(
-                                "歌手：\(song.artist.isEmpty ? "未知歌手" : song.artist)",
-                                "Artist: \(song.artist.isEmpty ? "Unknown" : song.artist)",
-                                isEnglish: isEnglish
-                            ),
-                            primaryInk: primaryInk,
-                            secondaryInk: secondaryInk
-                        ) {
-                            dismiss()
-                            let firstArtist = PlayerFormatting.parseArtistNames(song.artist).first
-                            bindings.actions.onOpenArtist(song, firstArtist)
-                        }
-                        let cleanAlbum = PlayerFormatting.sanitizeAlbumName(song.album)
-                        if !cleanAlbum.isEmpty {
-                            moreListRow(
-                                icon: "opticaldisc",
-                                title: breezeText("专辑：\(cleanAlbum)", "Album: \(cleanAlbum)", isEnglish: isEnglish),
-                                primaryInk: primaryInk,
-                                secondaryInk: secondaryInk
-                            ) {
-                                dismiss()
-                                bindings.actions.onOpenAlbum(song)
-                            }
-                        }
-                        moreListRow(
-                            icon: "info.circle",
-                            title: breezeText("歌曲信息与音质参数", "Track Info & Audio Specs", isEnglish: isEnglish),
-                            primaryInk: primaryInk,
-                            secondaryInk: secondaryInk
-                        ) {
-                            onOpenSongDetail()
-                        }
-
-                        // 合规铁律：下载入口默认关闭隐藏，仅当用户在「权限与隐私中心」手动启用后展示
-                        if state.isMusicDownloadEnabled && !song.isLocalSong {
-                            moreListRow(
-                                icon: "arrow.down.circle",
-                                title: breezeText("下载此曲至本地文件", "Download Track Locally", isEnglish: isEnglish),
-                                primaryInk: roles.controlAccent,
-                                secondaryInk: secondaryInk
-                            ) {
-                                onOpenSongDownload()
-                            }
-                        }
-                    }
-                    .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(cardFill))
+                    .padding(13)
+                    .background(
+                        RoundedRectangle(cornerRadius: 20, style: .continuous)
+                            .fill(cardFill)
+                    )
+                    .shadow(
+                        color: roles.isDark ? .clear : Color(rgbHex: 0x0F172A, alpha: 0.04),
+                        radius: 10,
+                        x: 0,
+                        y: 3
+                    )
                 }
                 .padding(.horizontal, 18)
-                .padding(.vertical, 16)
+                .padding(.top, 8)
+                .padding(.bottom, 18)
             }
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("breeze.player.more.sheet")
     }
 
-    private func moreTile(
+    private func bentoToolCard(
         icon: String,
         title: String,
-        badge: String?,
+        subtitle: String,
         isActive: Bool,
         primaryInk: Color,
+        secondaryInk: Color,
         cardFill: Color,
         action: @escaping () -> Void
     ) -> some View {
         Button(action: action) {
-            VStack(spacing: 6) {
+            VStack(spacing: 3.5) {
                 Image(systemName: icon)
-                    .font(.system(size: 19, weight: .semibold))
-                    .foregroundStyle(isActive ? roles.onPrimary : primaryInk)
-                    .frame(width: 40, height: 40)
-                    .background(
-                        RoundedRectangle(cornerRadius: 14, style: .continuous)
-                            .fill(isActive ? roles.controlAccent : cardFill)
-                    )
+                    .font(.system(size: 15.5, weight: .semibold))
+                    .foregroundStyle(isActive ? roles.controlAccent : primaryInk.opacity(0.86))
                 Text(title)
-                    .font(.system(size: 11.5, weight: .semibold, design: .rounded))
-                    .foregroundStyle(primaryInk)
+                    .font(.system(size: 12, weight: .bold, design: .rounded))
+                    .foregroundStyle(isActive ? roles.controlAccent : primaryInk)
                     .lineLimit(1)
-                Text(badge ?? " ")
-                    .font(.system(size: 9.5, weight: .medium))
-                    .foregroundStyle(isActive ? roles.controlAccent : primaryInk.opacity(0.50))
+                Text(subtitle)
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundStyle(isActive ? roles.controlAccent.opacity(0.92) : secondaryInk)
                     .lineLimit(1)
             }
             .frame(maxWidth: .infinity)
-            .padding(.vertical, 6)
+            .padding(.vertical, 9.5)
+            .padding(.horizontal, 4)
+            .background(
+                RoundedRectangle(cornerRadius: 15, style: .continuous)
+                    .fill(isActive ? roles.controlAccent.opacity(roles.isDark ? 0.18 : 0.12) : cardFill)
+            )
+            .shadow(
+                color: roles.isDark ? .clear : Color(rgbHex: 0x0F172A, alpha: 0.035),
+                radius: 6,
+                x: 0,
+                y: 2
+            )
         }
-        .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.93))
+        .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.94))
     }
 
-    private func moreListRow(
-        icon: String,
-        title: String,
-        primaryInk: Color,
-        secondaryInk: Color,
-        action: @escaping () -> Void
-    ) -> some View {
-        Button(action: action) {
-            HStack(spacing: 12) {
-                Image(systemName: icon)
-                    .font(.system(size: 16, weight: .medium))
-                    .foregroundStyle(primaryInk)
-                    .frame(width: 24)
-                Text(title)
-                    .font(.system(size: 14.5, weight: .medium))
-                    .foregroundStyle(primaryInk)
-                    .lineLimit(1)
-                Spacer()
-                Image(systemName: "chevron.right")
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(secondaryInk.opacity(0.65))
-            }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 13)
-            .contentShape(Rectangle())
+    private func coverStyleSymbol(_ style: PlayerCoverStyle) -> String {
+        switch style {
+        case .vinyl: return "opticaldisc.fill"
+        case .square: return "square.on.square"
+        case .immersive: return "sparkles.rectangle.stack.fill"
         }
-        .buttonStyle(.plain)
+    }
+
+    private func coverStyleShortTag(_ style: PlayerCoverStyle) -> String {
+        switch style {
+        case .vinyl: return breezeText("拟真唱盘旋转", "Turntable", isEnglish: isEnglish)
+        case .square: return breezeText("2.5D 棱镜方封", "2.5D Prism", isEnglish: isEnglish)
+        case .immersive: return breezeText("全屏氛围融合", "Full Bleed", isEnglish: isEnglish)
+        }
     }
 
     private func speedPitchShortBadge(_ state: PlayerStageState) -> String {
         let spd = String(format: "%.2gx", state.playbackSpeed)
-        if abs(state.pitchSemitones) < 0.05 { return spd }
+        if abs(state.pitchSemitones) < 0.05 {
+            return breezeText("\(spd) · 原调", spd, isEnglish: isEnglish)
+        }
         return "\(spd) \(String(format: "%+.0fst", state.pitchSemitones))"
     }
 
     private func sleepTimerShortBadge(_ timer: SleepTimerState) -> String? {
         guard timer.isActive else { return nil }
         if timer.pendingStopAtTrackEnd && timer.remainingSeconds == 0 {
-            return breezeText("播完停", "End", isEnglish: isEnglish)
+            return breezeText("播完本曲停", "End Track", isEnglish: isEnglish)
         }
         let m = max(1, (timer.remainingSeconds + 59) / 60)
-        return breezeText("\(m)分", "\(m)m", isEnglish: isEnglish)
+        return breezeText("剩余 \(m)分", "\(m)m left", isEnglish: isEnglish)
     }
 }
 

@@ -494,19 +494,6 @@ public struct SearchScreenView: View {
                     .foregroundStyle(palette.textPrimary)
 
                 Spacer()
-
-                Button {
-                    BreezeHaptics.lightImpact()
-                    viewModel.loadHotKeywords(force: true)
-                } label: {
-                    Image(systemName: "arrow.clockwise")
-                        .font(.system(size: 13.5, weight: .medium))
-                        .foregroundStyle(palette.textSecondary)
-                        .frame(width: 30, height: 30)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.90))
-                .accessibilityLabel(breezeText("刷新热门搜索", "Refresh Trending", isEnglish: isEnglish))
             }
 
             if viewModel.hotKeywords.isEmpty {

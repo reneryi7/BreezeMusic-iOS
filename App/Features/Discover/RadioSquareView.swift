@@ -21,7 +21,7 @@ public struct RadioSquareView: View {
 
     @State private var hasAppliedInitialChannel: Bool = false
     @State private var showAllStationsInAllTab: Bool = false
-    @State private var isPlazaExpanded: Bool = false
+    @State private var isPlazaExpanded: Bool = true
 
     private static let topAnchorId = "radio_square_top_anchor"
 
@@ -157,7 +157,7 @@ public struct RadioSquareView: View {
             .accessibilityLabel("返回")
             .accessibilityIdentifier("breeze.radio.back")
 
-            Text("随心听电台")
+            Text("场景电台")
                 .font(.system(size: 19, weight: .heavy, design: .rounded))
                 .foregroundStyle(palette.textPrimary)
 
@@ -170,10 +170,10 @@ public struct RadioSquareView: View {
                 }
             } label: {
                 HStack(spacing: 4) {
-                    Image(systemName: "radio")
-                        .font(.system(size: 12, weight: .bold))
-                    Text(isPlazaExpanded ? "收起广场" : "全部电台")
-                        .font(.system(size: 12, weight: .bold))
+                    Text(isPlazaExpanded ? "收起电台" : "展开电台")
+                        .font(.system(size: 12, weight: .bold, design: .rounded))
+                    Image(systemName: isPlazaExpanded ? "chevron.up" : "chevron.down")
+                        .font(.system(size: 10, weight: .bold))
                 }
                 .foregroundStyle(currentCategoryAccent)
                 .padding(.horizontal, 11)
@@ -218,24 +218,23 @@ public struct RadioSquareView: View {
                             .background(currentCategoryAccent.opacity(palette.isDark ? 0.18 : 0.12), in: Capsule())
                     }
 
-                    Text(currentStation.name)
-                        .font(.system(size: 20, weight: .heavy))
-                        .foregroundStyle(palette.textPrimary)
-                        .lineLimit(1)
+                    HStack(spacing: 6) {
+                        Text(currentStation.name)
+                            .font(.system(size: 20, weight: .heavy))
+                            .foregroundStyle(palette.textPrimary)
+                            .lineLimit(1)
+
+                        if isSpinning {
+                            Image(systemName: "waveform")
+                                .font(.system(size: 13, weight: .bold))
+                                .foregroundStyle(currentCategoryAccent)
+                        }
+                    }
 
                     Text(currentStation.desc.isEmpty ? "全天候官方精选智能调频" : currentStation.desc)
                         .font(.system(size: 12.5))
                         .foregroundStyle(palette.textSecondary)
                         .lineLimit(2)
-
-                    HStack(spacing: 5) {
-                        Image(systemName: "waveform")
-                            .font(.system(size: 10.5, weight: .bold))
-                            .foregroundStyle(currentCategoryAccent)
-                        Text(currentStation.listenerCountText)
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(palette.textTertiary)
-                    }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
@@ -506,73 +505,102 @@ public struct RadioSquareView: View {
         let isSelected = station.id == currentStation.id
         let isLoadingThis = viewModel.loadingRadioStationId == station.id
         let accent = DiscoverFormatters.radioCategoryAccentColor(station.category, palette: palette)
+        let coverShape = RoundedRectangle(cornerRadius: 16, style: .continuous)
 
         return Button {
             BreezeHaptics.mediumImpact()
             Task { await playStationImmediately(station) }
         } label: {
-            VStack(alignment: .leading, spacing: 9) {
-                HStack(alignment: .top, spacing: 8) {
+            VStack(alignment: .leading, spacing: 7) {
+                GeometryReader { geo in
                     ZStack {
                         DiscoverArtworkView(
                             urlString: station.coverUrl,
-                            size: 46,
-                            cornerRadius: 12,
+                            width: geo.size.width,
+                            height: geo.size.height,
+                            cornerRadius: 16,
                             fallbackIcon: "radio.fill",
                             fallbackTint: accent
                         )
 
-                        if isLoadingThis {
-                            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                .fill(Color.black.opacity(0.48))
-                                .frame(width: 46, height: 46)
-                                .overlay(
-                                    ProgressView()
-                                        .tint(.white)
-                                        .scaleEffect(0.76)
-                                )
-                        } else if isSelected {
-                            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                .fill(Color.black.opacity(0.28))
-                                .frame(width: 46, height: 46)
-                                .overlay(
-                                    Image(systemName: "waveform")
-                                        .font(.system(size: 14, weight: .bold))
-                                        .foregroundStyle(.white)
-                                )
-                        }
-                    }
+                        LinearGradient(
+                            colors: [
+                                Color.black.opacity(0.28),
+                                Color.clear,
+                                Color.black.opacity(0.58)
+                            ],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                        .clipShape(coverShape)
 
-                    Spacer(minLength: 4)
+                        VStack {
+                            HStack {
+                                HStack(spacing: 4) {
+                                    if isSelected {
+                                        Image(systemName: "waveform")
+                                            .font(.system(size: 9.5, weight: .bold))
+                                        Text("正在调频")
+                                            .font(.system(size: 10, weight: .heavy))
+                                    } else {
+                                        Circle()
+                                            .fill(accent)
+                                            .frame(width: 5.5, height: 5.5)
+                                        Text(fmFrequencyLabel(for: station.id))
+                                            .font(.system(size: 10, weight: .bold).monospacedDigit())
+                                    }
+                                }
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 3.5)
+                                .background(
+                                    isSelected ? accent.opacity(0.92) : Color.black.opacity(0.46),
+                                    in: Capsule()
+                                )
 
-                    VStack(alignment: .trailing, spacing: 5) {
-                        ZStack {
-                            Circle()
-                                .fill(accent.opacity(isSelected ? 0.24 : (palette.isDark ? 0.16 : 0.11)))
-                                .frame(width: 28, height: 28)
-                            if isLoadingThis {
-                                ProgressView()
-                                    .tint(accent)
-                                    .scaleEffect(0.62)
-                            } else {
-                                Image(systemName: "play.fill")
+                                Spacer()
+                            }
+
+                            Spacer()
+
+                            HStack(alignment: .bottom) {
+                                Text(station.category)
                                     .font(.system(size: 10.5, weight: .bold))
-                                    .foregroundStyle(accent)
+                                    .foregroundStyle(.white.opacity(0.88))
+                                    .lineLimit(1)
+
+                                Spacer()
+
+                                ZStack {
+                                    Circle()
+                                        .fill(accent)
+                                        .frame(width: 30, height: 30)
+                                        .shadow(color: accent.opacity(0.38), radius: 5, x: 0, y: 2)
+                                    if isLoadingThis {
+                                        ProgressView()
+                                            .tint(.white)
+                                            .scaleEffect(0.64)
+                                    } else {
+                                        Image(systemName: isSelected && isPlaying ? "waveform" : "play.fill")
+                                            .font(.system(size: 11.5, weight: .bold))
+                                            .foregroundStyle(.white)
+                                            .offset(x: (isSelected && isPlaying) ? 0 : 0.6)
+                                    }
+                                }
                             }
                         }
-
-                        if !station.listenerCountText.isEmpty {
-                            Text(station.listenerCountText)
-                                .font(.system(size: 10, weight: .medium))
-                                .foregroundStyle(palette.textTertiary)
-                                .lineLimit(1)
-                        }
+                        .padding(9)
                     }
                 }
+                .aspectRatio(1.58, contentMode: .fit)
+                .overlay(
+                    coverShape
+                        .strokeBorder(isSelected ? accent.opacity(0.65) : Color.clear, lineWidth: 1.6)
+                )
 
-                VStack(alignment: .leading, spacing: 2.5) {
+                VStack(alignment: .leading, spacing: 2) {
                     Text(station.name)
-                        .font(.system(size: 14, weight: .semibold))
+                        .font(.system(size: 14, weight: .bold))
                         .foregroundStyle(isSelected ? accent : palette.textPrimary)
                         .lineLimit(1)
 
@@ -581,15 +609,9 @@ public struct RadioSquareView: View {
                         .foregroundStyle(isLoadingThis ? accent : palette.textSecondary)
                         .lineLimit(1)
                 }
+                .padding(.horizontal, 2)
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .padding(12)
-            .background(
-                isSelected
-                    ? accent.opacity(palette.isDark ? 0.20 : 0.13)
-                    : palette.cardSurface,
-                in: RoundedRectangle(cornerRadius: 18, style: .continuous)
-            )
         }
         .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.96, pressedOpacity: 0.92))
         .accessibilityLabel("播放电台 \(station.name)")
@@ -708,11 +730,10 @@ public struct RadioSquareView: View {
         if !hasAppliedInitialChannel {
             hasAppliedInitialChannel = true
             let trimmed = initialChannelId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            isPlazaExpanded = true
             if trimmed.isEmpty || trimmed.lowercased() == "all" {
-                isPlazaExpanded = true
                 showAllStationsInAllTab = trimmed.lowercased() == "all"
             } else {
-                isPlazaExpanded = false
                 viewModel.selectedRadioStationId = trimmed
             }
         }

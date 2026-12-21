@@ -48,6 +48,7 @@ public struct NowPlayingSheet: View {
     public let onDismiss: () -> Void
 
     @Environment(\.breezeThemePalette) private var themePalette
+    @Environment(\.breezeIsDarkTheme) private var appIsDarkTheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
 
@@ -92,15 +93,24 @@ public struct NowPlayingSheet: View {
     public var body: some View {
         let state = bindings.state
         let resolvedPalette = state.dynamicCoverAccentEnabled ? extractedPalette : CoverMeshColors.defaultStatic
+        let seedSRGB = state.dynamicCoverAccentEnabled ? resolvedPalette.dominantAccentSRGB : themePalette.brandPrimarySRGB
         let targetRoles = CoverColorRolesEngine.resolveRoles(
-            seed: state.dynamicCoverAccentEnabled ? resolvedPalette.dominantAccentSRGB : themePalette.brandPrimarySRGB,
+            seed: seedSRGB,
             isDark: true
         )
+        let sheetRoles = appIsDarkTheme
+            ? targetRoles
+            : CoverColorRolesEngine.resolveRoles(
+                seed: seedSRGB,
+                isDark: false
+            )
 
         NowPlayingStageInner(
             song: activeSong,
             bindings: bindings,
             meshColors: resolvedPalette,
+            sheetRoles: sheetRoles,
+            appIsDarkTheme: appIsDarkTheme,
             isPresented: isPresented,
             showLyricView: $showLyricView,
             forceLandscapePreview: $forceLandscapePreview,
@@ -153,6 +163,8 @@ private struct NowPlayingStageInner: View {
     let song: Song?
     let bindings: PlayerStageBindings
     let meshColors: CoverMeshColors
+    let sheetRoles: CoverColorRoles
+    let appIsDarkTheme: Bool
     let isPresented: Bool
     @Binding var showLyricView: Bool
     @Binding var forceLandscapePreview: Bool
@@ -301,7 +313,12 @@ private struct NowPlayingStageInner: View {
             }
         }
         .sheet(item: $activeSubSheet, onDismiss: flushPendingChainedAction) { sheet in
+            let keepDarkStudio = (sheet == .lyricPoster || sheet == .hdArtwork)
+            let effectiveSheetDark = keepDarkStudio ? true : appIsDarkTheme
             subSheetDestination(for: sheet)
+                .preferredColorScheme(effectiveSheetDark ? .dark : .light)
+                .environment(\.breezeIsDarkTheme, effectiveSheetDark)
+                .environment(\.breezeThemePalette, BreezeColorPalette.resolved(isDark: effectiveSheetDark))
                 .presentationDetents(detentsForSubSheet(sheet))
                 .presentationDragIndicator(.visible)
                 .presentationCornerRadius(28)
@@ -418,127 +435,87 @@ private struct NowPlayingStageInner: View {
                 .accessibilityHidden(true)
 
             if showLyricView {
-                // 全屏歌词页紧凑飞移顶栏：左返回 + 缩略封面/歌名歌手飞移组 + 右 AirPlay 路由 & 分享
-                HStack(spacing: 8) {
-                    Button {
-                        BreezeHaptics.selection()
-                        withAnimation(BreezeMotion.resolved(BreezeMotion.spatialSheetEnter, reducedMotion: reduceMotion)) {
-                            showLyricView = false
-                        }
-                    } label: {
-                        Image(systemName: "chevron.down")
-                            .font(.system(size: 21, weight: .semibold))
-                            .foregroundStyle(primaryInk.opacity(0.92))
-                            .frame(width: 44, height: 44)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.86))
-                    .accessibilityLabel(breezeText("返回封面", "Back to cover", isEnglish: isEnglish))
-                    .accessibilityIdentifier("breeze.player.dismiss")
-
-                    Button {
-                        BreezeHaptics.selection()
-                        withAnimation(BreezeMotion.resolved(BreezeMotion.spatialSheetEnter, reducedMotion: reduceMotion)) {
-                            showLyricView = false
-                        }
-                    } label: {
-                        HStack(spacing: 10) {
-                            PlayerArtworkImage(
-                                urlString: song?.coverUrl ?? "",
-                                sizeToken: "240",
-                                accentColor: roles.primary,
-                                placeholderSymbolSize: 16
-                            )
-                            .frame(width: 38, height: 38)
-                            .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
-                            .shadow(color: Color.black.opacity(0.32), radius: 6, x: 0, y: 3)
-                            .breezeMatchedGeometry(
-                                id: "playerMorphArtwork",
-                                in: playerStageNamespace,
-                                enabled: !reduceMotion && state.coverStyle != .immersive
-                            )
-
-                            VStack(alignment: .leading, spacing: 1.5) {
-                                Text(resolvedTitle)
-                                    .font(.system(size: 16, weight: .bold, design: .rounded))
-                                    .foregroundStyle(primaryInk)
-                                    .lineLimit(1)
-                                    .truncationMode(.tail)
-                                    .breezeMatchedGeometry(
-                                        id: "playerMorphTitle",
-                                        in: playerStageNamespace,
-                                        properties: .position,
-                                        enabled: !reduceMotion
-                                    )
-
-                                Text(resolvedArtist)
-                                    .font(.system(size: 12.5, weight: .medium))
-                                    .foregroundStyle(secondaryInk)
-                                    .lineLimit(1)
-                                    .truncationMode(.tail)
-                                    .breezeMatchedGeometry(
-                                        id: "playerMorphArtist",
-                                        in: playerStageNamespace,
-                                        properties: .position,
-                                        enabled: !reduceMotion
-                                    )
-                            }
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                        }
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-
-                    // 歌词页音频输出路由（AirPlay / 耳机 / DAC）44×44 热区
+                // 全屏歌词页纯净居中顶栏（1:1 对齐 Android 08_now_playing_lyrics.png：左返回封面 + 居中完整跑马灯歌名/歌手 + 右分享）
+                VStack(spacing: 1) {
                     ZStack {
-                        Image(systemName: routeMonitor.routeSymbolName)
-                            .font(.system(size: 16.5, weight: .semibold))
-                            .foregroundStyle(
-                                routeMonitor.isExternalBluetoothOrAirPlay
-                                    ? roles.controlAccent
-                                    : primaryInk.opacity(0.86)
-                            )
-                            .contentTransition(.symbolEffect(.replace))
-                            .frame(width: 34, height: 34)
-                            .background(
-                                Circle()
-                                    .fill(primaryInk.opacity(0.10))
-                            )
+                        HStack {
+                            Button {
+                                BreezeHaptics.selection()
+                                withAnimation(BreezeMotion.resolved(BreezeMotion.spatialSheetEnter, reducedMotion: reduceMotion)) {
+                                    showLyricView = false
+                                }
+                            } label: {
+                                Image(systemName: "chevron.down")
+                                    .font(.system(size: 21, weight: .semibold))
+                                    .foregroundStyle(primaryInk.opacity(0.92))
+                                    .frame(width: 44, height: 44)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.86))
+                            .accessibilityLabel(breezeText("返回封面", "Back to cover", isEnglish: isEnglish))
+                            .accessibilityIdentifier("breeze.player.dismiss")
 
-                        BreezeAirPlayRoutePickerView(tintColor: .clear, activeTintColor: .clear)
-                            .opacity(0.02)
-                            .frame(width: 44, height: 44)
-                    }
-                    .frame(width: 44, height: 44)
-                    .contentShape(Rectangle())
-                    .accessibilityLabel(
-                        breezeText(
-                            "音频输出路由：\(routeDisplayLabel)",
-                            "Audio output route: \(routeDisplayLabel)",
-                            isEnglish: isEnglish
+                            Spacer(minLength: 8)
+
+                            Button {
+                                if let song {
+                                    BreezeHaptics.lightImpact(intensity: 0.7)
+                                    bindings.actions.onShareSong(song)
+                                }
+                            } label: {
+                                Image(systemName: "square.and.arrow.up")
+                                    .font(.system(size: 19.5, weight: .semibold))
+                                    .foregroundStyle(primaryInk.opacity(0.88))
+                                    .frame(width: 44, height: 44)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.86))
+                            .disabled(song == nil)
+                            .opacity(song == nil ? 0.36 : 1.0)
+                            .accessibilityLabel(breezeText("分享歌曲", "Share song", isEnglish: isEnglish))
+                            .accessibilityIdentifier("breeze.player.share")
+                        }
+
+                        BreezeMarqueeText(
+                            text: resolvedTitle,
+                            font: .system(size: 18.5, weight: .heavy, design: .rounded),
+                            color: primaryInk,
+                            alignment: .center,
+                            isActive: isPresented && scenePhase == .active
                         )
-                    )
-                    .accessibilityIdentifier("breeze.player.route")
+                        .padding(.horizontal, 50)
+                        .breezeMatchedGeometry(
+                            id: "playerMorphTitle",
+                            in: playerStageNamespace,
+                            properties: .position,
+                            enabled: !reduceMotion
+                        )
+                    }
+                    .frame(minHeight: 40)
 
                     Button {
                         if let song {
-                            BreezeHaptics.lightImpact(intensity: 0.7)
-                            bindings.actions.onShareSong(song)
+                            BreezeHaptics.selection()
+                            let first = PlayerFormatting.parseArtistNames(song.artist).first
+                            bindings.actions.onOpenArtist(song, first)
                         }
                     } label: {
-                        Image(systemName: "square.and.arrow.up")
-                            .font(.system(size: 19, weight: .semibold))
-                            .foregroundStyle(primaryInk.opacity(0.88))
-                            .frame(width: 44, height: 44)
-                            .contentShape(Rectangle())
+                        Text(resolvedArtist)
+                            .font(.system(size: 12.5, weight: .medium))
+                            .foregroundStyle(secondaryInk)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                            .padding(.horizontal, 44)
+                            .breezeMatchedGeometry(
+                                id: "playerMorphArtist",
+                                in: playerStageNamespace,
+                                properties: .position,
+                                enabled: !reduceMotion
+                            )
                     }
-                    .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.86))
+                    .buttonStyle(.plain)
                     .disabled(song == nil)
-                    .opacity(song == nil ? 0.36 : 1.0)
-                    .accessibilityLabel(breezeText("分享歌曲", "Share song", isEnglish: isEnglish))
-                    .accessibilityIdentifier("breeze.player.share")
                 }
-                .frame(minHeight: 46)
             } else {
                 // Row 1: Left chevron.down | Centered Marquee Title | Right Share (pure borderless 44x44)
                 ZStack {
@@ -829,65 +806,30 @@ private struct NowPlayingStageInner: View {
                     .simultaneousGesture(pullToDismissGesture)
                 }
 
-                // 右下角垂直 3 枚无框饱满 Canvas 图标：收藏红心 / 加入歌单 / 歌词海报
-                VStack(spacing: 4) {
-                    Button {
-                        triggerFavoriteAction()
-                    } label: {
-                        PlumpHeartGlyph(
-                            isFavorite: state.isFavorite,
-                            color: state.isFavorite ? Color(rgbHex: 0xFF4D6D) : primaryInk.opacity(0.88)
-                        )
-                        .frame(width: 22, height: 22)
-                        .scaleEffect(favoriteBurstScale)
-                        .frame(width: 44, height: 44)
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.82))
-                    .accessibilityLabel(
-                        state.isFavorite
-                            ? breezeText("取消喜欢", "Remove from favorites", isEnglish: isEnglish)
-                            : breezeText("收藏喜欢", "Add to favorites", isEnglish: isEnglish)
-                    )
-                    .accessibilityIdentifier("breeze.player.favorite")
-
-                    Button {
-                        if let song {
-                            BreezeHaptics.selection()
-                            bindings.actions.onAddToPlaylist(song)
+                // 右下角 3 枚无框饱满 Canvas 图标（沉浸渐变模式下水平横向排布，黑胶/方形下垂直排布，1:1 对齐 Android 07_now_playing.png）
+                Group {
+                    if isImmersiveMode {
+                        HStack(spacing: 2) {
+                            coverQuickActionButtons(
+                                state: state,
+                                primaryInk: primaryInk,
+                                stageAccent: stageAccent
+                            )
                         }
-                    } label: {
-                        PlumpPlaylistAddGlyph(
-                            color: primaryInk.opacity(0.88),
-                            accentColor: stageAccent
-                        )
-                        .frame(width: 24, height: 24)
-                        .frame(width: 44, height: 44)
-                        .contentShape(Rectangle())
+                        .padding(.trailing, 16)
+                        .padding(.bottom, 2)
+                    } else {
+                        VStack(spacing: 4) {
+                            coverQuickActionButtons(
+                                state: state,
+                                primaryInk: primaryInk,
+                                stageAccent: stageAccent
+                            )
+                        }
+                        .padding(.trailing, 14)
+                        .padding(.bottom, 4)
                     }
-                    .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.84))
-                    .disabled(song == nil)
-                    .accessibilityLabel(breezeText("添加到歌单", "Add to playlist", isEnglish: isEnglish))
-                    .accessibilityIdentifier("breeze.player.addToPlaylist")
-
-                    Button {
-                        BreezeHaptics.selection()
-                        activeSubSheet = .lyricPoster
-                    } label: {
-                        PlumpPosterSparkleGlyph(
-                            color: primaryInk.opacity(0.86),
-                            accentColor: stageAccent
-                        )
-                        .frame(width: 22, height: 22)
-                        .frame(width: 44, height: 44)
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.84))
-                    .accessibilityLabel(breezeText("歌词海报", "Lyric poster", isEnglish: isEnglish))
-                    .accessibilityIdentifier("breeze.player.poster")
                 }
-                .padding(.trailing, 14)
-                .padding(.bottom, 4)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
 
@@ -950,6 +892,68 @@ private struct NowPlayingStageInner: View {
             .frame(maxWidth: isLargePortrait ? 520 : .infinity)
             .padding(.bottom, max(geo.safeAreaInsets.bottom, 12) + 8)
         }
+    }
+
+    @ViewBuilder
+    private func coverQuickActionButtons(
+        state: PlayerStageState,
+        primaryInk: Color,
+        stageAccent: Color
+    ) -> some View {
+        Button {
+            triggerFavoriteAction()
+        } label: {
+            PlumpHeartGlyph(
+                isFavorite: state.isFavorite,
+                color: state.isFavorite ? Color(rgbHex: 0xFF4D6D) : primaryInk.opacity(0.88)
+            )
+            .frame(width: 22, height: 22)
+            .scaleEffect(favoriteBurstScale)
+            .frame(width: 44, height: 44)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.82))
+        .accessibilityLabel(
+            state.isFavorite
+                ? breezeText("取消喜欢", "Remove from favorites", isEnglish: isEnglish)
+                : breezeText("收藏喜欢", "Add to favorites", isEnglish: isEnglish)
+        )
+        .accessibilityIdentifier("breeze.player.favorite")
+
+        Button {
+            if let song {
+                BreezeHaptics.selection()
+                bindings.actions.onAddToPlaylist(song)
+            }
+        } label: {
+            PlumpPlaylistAddGlyph(
+                color: primaryInk.opacity(0.88),
+                accentColor: stageAccent
+            )
+            .frame(width: 24, height: 24)
+            .frame(width: 44, height: 44)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.84))
+        .disabled(song == nil)
+        .accessibilityLabel(breezeText("添加到歌单", "Add to playlist", isEnglish: isEnglish))
+        .accessibilityIdentifier("breeze.player.addToPlaylist")
+
+        Button {
+            BreezeHaptics.selection()
+            activeSubSheet = .lyricPoster
+        } label: {
+            PlumpPosterSparkleGlyph(
+                color: primaryInk.opacity(0.86),
+                accentColor: stageAccent
+            )
+            .frame(width: 22, height: 22)
+            .frame(width: 44, height: 44)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.84))
+        .accessibilityLabel(breezeText("歌词海报", "Lyric poster", isEnglish: isEnglish))
+        .accessibilityIdentifier("breeze.player.poster")
     }
 
     private func portraitFiveIconBar(
@@ -1583,14 +1587,14 @@ private struct NowPlayingStageInner: View {
     private func subSheetDestination(for sheet: ActivePlayerSubSheet) -> some View {
         switch sheet {
         case .queue:
-            PlayQueueSheet(bindings: bindings, roles: roles)
+            PlayQueueSheet(bindings: bindings, roles: sheetRoles)
 
         case .more:
             if let song {
                 PlayerMoreControlSheet(
                     song: song,
                     bindings: bindings,
-                    roles: roles,
+                    roles: sheetRoles,
                     onOpenSpeedPitch: { openChained(.speedPitch) },
                     onOpenSleepTimer: { openChained(.sleepTimer) },
                     onOpenAudioEffect: { openChained(.audioEffect) },
@@ -1603,38 +1607,39 @@ private struct NowPlayingStageInner: View {
                     },
                     onOpenHdArtwork: { scheduleChainedAction(.hdArtwork) },
                     onOpenLyricPoster: { openChained(.lyricPoster) },
-                    onOpenCarDrivingMode: { scheduleChainedAction(.carDrivingMode) }
+                    onOpenCarDrivingMode: { scheduleChainedAction(.carDrivingMode) },
+                    onOpenQuality: { openChained(.quality) }
                 )
             }
 
         case .quality:
             if let song {
-                QualitySelectSheet(song: song, bindings: bindings, roles: roles)
+                QualitySelectSheet(song: song, bindings: bindings, roles: sheetRoles)
             }
 
         case .speedPitch:
-            SpeedPitchSheet(bindings: bindings, roles: roles)
+            SpeedPitchSheet(bindings: bindings, roles: sheetRoles)
 
         case .sleepTimer:
-            SleepTimerSheet(bindings: bindings, roles: roles)
+            SleepTimerSheet(bindings: bindings, roles: sheetRoles)
 
         case .songDetail:
             if let song {
                 SongDetailSheet(
                     song: song,
                     detail: bindings.state.resolvedSongDetail(for: song),
-                    roles: roles,
+                    roles: sheetRoles,
                     onToast: bindings.actions.onToast
                 )
             }
 
         case .songDownload:
             if let song {
-                SongDownloadSheet(song: song, bindings: bindings, roles: roles)
+                SongDownloadSheet(song: song, bindings: bindings, roles: sheetRoles)
             }
 
         case .lyricSettings:
-            LyricSettingsSheet(bindings: bindings, roles: roles)
+            LyricSettingsSheet(bindings: bindings, roles: sheetRoles)
 
         case .lyricPoster:
             if let song {
@@ -1660,10 +1665,10 @@ private struct NowPlayingStageInner: View {
             }
 
         case .audioEffect:
-            AudioEffectWorkbenchView(bindings: bindings, roles: roles)
+            AudioEffectWorkbenchView(bindings: bindings, roles: sheetRoles)
 
         case .focusPod:
-            FocusPodSheet(bindings: bindings, roles: roles)
+            FocusPodSheet(bindings: bindings, roles: sheetRoles)
         }
     }
 
@@ -1713,8 +1718,10 @@ private struct NowPlayingStageInner: View {
                 return [.height(compactHeight), .large]
             }
             return [.fraction(0.74), .large]
-        case .more, .lyricSettings:
-            return [.fraction(0.74), .large]
+        case .more:
+            return [.fraction(0.84), .large]
+        case .lyricSettings:
+            return [.fraction(0.76), .large]
         case .lyricPoster, .audioEffect, .focusPod, .hdArtwork:
             return [.large]
         }

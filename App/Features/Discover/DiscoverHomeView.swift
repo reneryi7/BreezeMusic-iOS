@@ -645,7 +645,7 @@ public struct DiscoverHomeView: View {
                         onOpenNewSongExpress()
                     } label: {
                         HStack(spacing: 2) {
-                            Text(breezeText("全部", "More", isEnglish: isEnglish))
+                            Text(breezeText("查看全部", "See All", isEnglish: isEnglish))
                                 .font(.system(size: 12.5, weight: .semibold))
                             Image(systemName: "chevron.right")
                                 .font(.system(size: 11, weight: .bold))
@@ -883,22 +883,40 @@ public struct DiscoverHomeView: View {
                     BreezeHaptics.selection()
                     onOpenRankSquare(nil)
                 } label: {
-                    HStack(spacing: 2) {
-                        Text(
-                            breezeText(
-                                "全部 \(viewModel.ranks.count) 席",
-                                "All \(viewModel.ranks.count)",
-                                isEnglish: isEnglish
+                    ZStack {
+                        Circle()
+                            .fill(palette.cardSurface)
+                            .frame(width: 36, height: 36)
+                            .shadow(
+                                color: palette.isDark ? .clear : Color(rgbHex: 0x0F172A, alpha: 0.055),
+                                radius: 8,
+                                x: 0,
+                                y: 2
                             )
-                        )
-                        .font(.system(size: 12.5, weight: .semibold).monospacedDigit())
-                        Image(systemName: "chevron.right")
-                            .font(.system(size: 11, weight: .bold))
+
+                        HStack(alignment: .bottom, spacing: 2.8) {
+                            Capsule(style: .continuous)
+                                .fill(palette.coralAccent)
+                                .frame(width: 3.4, height: 9.5)
+                            Capsule(style: .continuous)
+                                .fill(palette.brandPrimary)
+                                .frame(width: 3.4, height: 15.5)
+                            Capsule(style: .continuous)
+                                .fill(palette.mintAccent)
+                                .frame(width: 3.4, height: 12.0)
+                        }
                     }
-                    .foregroundStyle(palette.textSecondary)
-                    .padding(.vertical, 4)
+                    .frame(width: 38, height: 38)
+                    .contentShape(Circle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.90))
+                .accessibilityLabel(
+                    breezeText(
+                        "全部 \(viewModel.ranks.count) 席巅峰排行榜",
+                        "All \(viewModel.ranks.count) Charts",
+                        isEnglish: isEnglish
+                    )
+                )
                 .accessibilityIdentifier("breeze.discover.ranks.more")
             }
             .padding(.bottom, 10)
@@ -1222,21 +1240,32 @@ public struct DiscoverHomeView: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
 
-                HStack(spacing: 6) {
+                HStack(spacing: 8) {
                     Button {
                         BreezeHaptics.lightImpact()
                         curationRefreshSpin += 1
                         Task { await viewModel.triggerHomeCurationPreviewRefresh(batchSize: previewBatchSize) }
                     } label: {
-                        BreezeFluidRefreshIcon(
-                            tint: palette.textSecondary,
-                            isRefreshing: isLoading,
-                            spinTrigger: curationRefreshSpin,
-                            size: 16
-                        )
-                        .frame(width: 34, height: 34)
+                        ZStack {
+                            Circle()
+                                .fill(palette.cardSurface)
+                                .frame(width: 34, height: 34)
+                                .shadow(
+                                    color: palette.isDark ? .clear : Color(rgbHex: 0x0F172A, alpha: 0.05),
+                                    radius: 7,
+                                    x: 0,
+                                    y: 2
+                                )
+                            BreezeFluidRefreshIcon(
+                                tint: activeAccent,
+                                isRefreshing: isLoading,
+                                spinTrigger: curationRefreshSpin,
+                                size: 15.5
+                            )
+                        }
+                        .frame(width: 36, height: 36)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.90))
                     .disabled(isLoading)
                     .accessibilityLabel(breezeText("换一批灵感歌单", "Refresh Curated", isEnglish: isEnglish))
 
@@ -1244,16 +1273,24 @@ public struct DiscoverHomeView: View {
                         BreezeHaptics.selection()
                         onOpenInspirationPlaylists(InspirationCurationTab(discoverTab: activeTab), "")
                     } label: {
-                        HStack(spacing: 2) {
-                            Text(breezeText("更多", "More", isEnglish: isEnglish))
-                                .font(.system(size: 12.5, weight: .semibold))
-                            Image(systemName: "chevron.right")
-                                .font(.system(size: 11, weight: .bold))
+                        ZStack {
+                            Circle()
+                                .fill(palette.cardSurface)
+                                .frame(width: 34, height: 34)
+                                .shadow(
+                                    color: palette.isDark ? .clear : Color(rgbHex: 0x0F172A, alpha: 0.05),
+                                    radius: 7,
+                                    x: 0,
+                                    y: 2
+                                )
+                            Image(systemName: "arrow.up.right")
+                                .font(.system(size: 13, weight: .bold))
+                                .foregroundStyle(palette.textPrimary)
                         }
-                        .foregroundStyle(palette.textSecondary)
-                        .padding(.vertical, 4)
+                        .frame(width: 36, height: 36)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.90))
+                    .accessibilityLabel(breezeText("更多灵感歌单", "More Curated Playlists", isEnglish: isEnglish))
                     .accessibilityIdentifier("breeze.discover.inspiration.more")
                 }
             }
@@ -1361,24 +1398,13 @@ public struct DiscoverHomeView: View {
                 .clipShape(shape)
                 .allowsHitTesting(false)
 
-                VStack(alignment: .leading, spacing: 3) {
-                    if item.playCount > 0 {
-                        HStack(spacing: 3) {
-                            Image(systemName: "headphones")
-                                .font(.system(size: 9, weight: .bold))
-                            Text(DiscoverFormatters.formatPlayCount(item.playCount))
-                                .font(.system(size: 9.5, weight: .bold).monospacedDigit())
-                        }
-                        .foregroundStyle(.white.opacity(0.88))
-                    }
-                    Text(item.name)
-                        .font(.system(size: 11.5, weight: .bold))
-                        .foregroundStyle(.white)
-                        .lineLimit(2)
-                        .multilineTextAlignment(.leading)
-                }
-                .padding(.horizontal, 8)
-                .padding(.vertical, 7)
+                Text(item.name)
+                    .font(.system(size: 12, weight: .bold))
+                    .foregroundStyle(.white)
+                    .lineLimit(2)
+                    .multilineTextAlignment(.leading)
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 8)
             }
             .aspectRatio(1, contentMode: .fit)
             .clipShape(shape)
@@ -2666,8 +2692,8 @@ internal struct DiscoverSongRow: View {
         HStack(spacing: 11) {
             if let orderIndex {
                 VStack(spacing: 2) {
-                    Text("\(orderIndex)")
-                        .font(.system(size: 13.5, weight: orderIndex <= 3 ? .black : .bold).monospacedDigit())
+                    Text(orderIndex < 100 ? String(format: "%02d", orderIndex) : "\(orderIndex)")
+                        .font(.system(size: 13, weight: orderIndex <= 3 ? .black : .bold, design: .rounded).monospacedDigit())
                         .foregroundStyle(
                             isPlaying ? accent : (orderIndex <= 3 ? accent : palette.textTertiary)
                         )

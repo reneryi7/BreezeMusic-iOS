@@ -1690,7 +1690,7 @@ private struct ActiveInterludeTimelineRow: View {
 
 // MARK: - Lyric Dock Components & Minimalist Single-Row Bottom Bar
 
-/// 歌词页右下悬浮 Liquid Glass / 通透毛玻璃圆角控制按钮（44×44，连续圆角 16pt）。
+/// 歌词页右下悬浮无描边柔和半透圆角控制按钮（42×42，连续圆角 14pt，1:1 对齐 Android 08_now_playing_lyrics.png）。
 private struct LyricRightDockGlassButton<Content: View>: View {
     let active: Bool
     let activeColor: Color
@@ -1699,25 +1699,16 @@ private struct LyricRightDockGlassButton<Content: View>: View {
     @ViewBuilder let content: () -> Content
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
+        let _ = activeTintSRGB
+        let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
         Button(action: action) {
-            BreezeFrostedSurface(
-                variant: .floatingCapsule,
-                shape: shape,
-                coverTint: active ? activeTintSRGB : nil,
-                isInteractive: true
-            ) {
-                ZStack {
-                    if active {
-                        shape.fill(activeColor.opacity(0.24))
-                    }
-                    content()
-                }
-                .frame(width: 44, height: 44)
+            ZStack {
+                shape
+                    .fill(active ? activeColor.opacity(0.24) : Color.white.opacity(0.09))
+                content()
             }
-            .frame(width: 44, height: 44)
+            .frame(width: 42, height: 42)
             .contentShape(shape)
-            .environment(\.breezeIsDarkTheme, true)
             .animation(.easeInOut(duration: 0.2), value: active)
         }
         .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.86))
@@ -1898,15 +1889,14 @@ private struct LyricPageMinimalBottomBar: View {
                     GeometryReader { railGeo in
                         let trackWidth = max(railGeo.size.width, 1)
                         let activeWidth = trackWidth * CGFloat(effectiveFraction)
-                        let railHeight: CGFloat = isDragging ? 7.5 : 3.8
-                        let cursorWidth: CGFloat = isDragging ? 13.0 : 0.01
-                        let cursorHeight: CGFloat = isDragging ? 9.0 : 0.01
-                        let cursorX = min(max(activeWidth - cursorWidth * 0.5, 0), max(0, trackWidth - cursorWidth))
+                        let railHeight: CGFloat = isDragging ? 7.0 : 3.6
+                        let thumbDiameter: CGFloat = isDragging ? 12.5 : 7.5
+                        let cursorX = min(max(activeWidth - thumbDiameter * 0.5, 0), max(0, trackWidth - thumbDiameter))
                         let railAnimation: Animation? = reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.74)
 
                         ZStack(alignment: .leading) {
                             Capsule(style: .continuous)
-                                .fill(Color.white.opacity(0.14))
+                                .fill(Color.white.opacity(0.16))
                                 .frame(width: trackWidth, height: railHeight)
 
                             if activeWidth > 0.5 {
@@ -1914,7 +1904,7 @@ private struct LyricPageMinimalBottomBar: View {
                                     .fill(
                                         LinearGradient(
                                             colors: [
-                                                accentColor.opacity(0.58),
+                                                accentColor.opacity(0.64),
                                                 accentColor,
                                                 Color.white
                                             ],
@@ -1925,17 +1915,18 @@ private struct LyricPageMinimalBottomBar: View {
                                     .frame(width: min(trackWidth, max(railHeight, activeWidth)), height: railHeight)
                             }
 
-                            Capsule(style: .continuous)
-                                .fill(Color.white)
-                                .frame(width: cursorWidth, height: cursorHeight)
-                                .opacity(isDragging ? 1.0 : 0.0)
-                                .shadow(
-                                    color: Color.white.opacity(isDragging ? 0.68 : 0.0),
-                                    radius: isDragging ? 6 : 0,
-                                    x: 0,
-                                    y: 0
-                                )
-                                .offset(x: cursorX)
+                            if durationMs > 0 {
+                                Circle()
+                                    .fill(Color.white)
+                                    .frame(width: thumbDiameter, height: thumbDiameter)
+                                    .shadow(
+                                        color: Color.white.opacity(isDragging ? 0.75 : 0.45),
+                                        radius: isDragging ? 6 : 3.5,
+                                        x: 0,
+                                        y: 0
+                                    )
+                                    .offset(x: cursorX)
+                            }
                         }
                         .frame(width: trackWidth, height: railGeo.size.height, alignment: .leading)
                         .animation(railAnimation, value: isDragging)

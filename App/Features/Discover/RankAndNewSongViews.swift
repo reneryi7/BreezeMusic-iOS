@@ -272,15 +272,26 @@ public struct RankSquareAndDetailView: View {
             return Array(repeating: GridItem(.flexible(), spacing: 12), count: count)
         }()
 
+        let squareTabs: [BreezeSlidingCategoryTabItem<String>] = viewModel.rankCategories.map { category in
+            let accent = category == "全部"
+                ? palette.amberAccent
+                : DiscoverFormatters.rankCategoryAccentColor(category, palette: palette)
+            return BreezeSlidingCategoryTabItem(
+                key: category,
+                label: category,
+                accentColor: accent
+            )
+        }
+
         return ScrollView(.vertical, showsIndicators: false) {
             LazyVStack(alignment: .leading, spacing: 14) {
-                // Search inside 65 official charts
-                HStack(spacing: 8) {
+                // Search inside 65 official charts (1:1 Android Rounded Floating Capsule)
+                HStack(spacing: 9) {
                     Image(systemName: "magnifyingglass")
-                        .font(.system(size: 13.5, weight: .semibold))
+                        .font(.system(size: 14, weight: .semibold))
                         .foregroundStyle(palette.textTertiary)
-                    TextField("搜索 65 席巅峰榜（如 飙升榜、TOP500、城市热歌）", text: $squareSearchText)
-                        .font(.system(size: 13.5))
+                    TextField("搜索榜单名称...", text: $squareSearchText)
+                        .font(.system(size: 14))
                         .foregroundStyle(palette.textPrimary)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
@@ -289,54 +300,47 @@ public struct RankSquareAndDetailView: View {
                             squareSearchText = ""
                         } label: {
                             Image(systemName: "xmark.circle.fill")
-                                .font(.system(size: 14))
+                                .font(.system(size: 15))
                                 .foregroundStyle(palette.textTertiary)
                         }
                         .buttonStyle(.plain)
                     }
                 }
-                .padding(.horizontal, 13)
-                .padding(.vertical, 10)
-                .background(palette.elevatedCardSurface, in: RoundedRectangle(cornerRadius: 15, style: .continuous))
+                .padding(.horizontal, 15)
+                .frame(height: 46)
+                .background(palette.cardSurface, in: Capsule(style: .continuous))
+                .shadow(
+                    color: palette.isDark ? .clear : Color(rgbHex: 0x0F1D33, alpha: 0.045),
+                    radius: 10,
+                    x: 0,
+                    y: 3
+                )
                 .padding(.horizontal, adaptiveLayout.horizontalContentPadding)
 
-                // 5 Official Categories + All Horizontal Strip
-                ScrollView(.horizontal, showsIndicators: false) {
-                    LazyHStack(spacing: 8) {
-                        ForEach(viewModel.rankCategories, id: \.self) { category in
-                            let isSelected = selectedSquareCategory == category
-                            let accent = category == "全部"
-                                ? palette.amberAccent
-                                : DiscoverFormatters.rankCategoryAccentColor(category, palette: palette)
-                            let count = category == "全部"
-                                ? viewModel.ranks.count
-                                : viewModel.ranks.filter { ($0.category.isEmpty ? "特色分类" : $0.category) == category }.count
-
-                            Button {
-                                BreezeHaptics.selection()
+                // 5 Official Categories + All Open Colorful Sliding Tabs (1:1 Android)
+                if !squareTabs.isEmpty {
+                    VStack(spacing: 0) {
+                        BreezeSlidingCategoryTabs(
+                            tabs: squareTabs,
+                            selectedKey: selectedSquareCategory,
+                            itemSpacing: 20,
+                            fontSize: 14,
+                            indicatorWidth: 18,
+                            scrollable: true,
+                            onSelectTab: { category in
                                 withAnimation(BreezeMotion.resolved(BreezeMotion.expressiveMicro, reducedMotion: reducedMotion)) {
                                     selectedSquareCategory = category
                                 }
-                            } label: {
-                                HStack(spacing: 4) {
-                                    Text(category)
-                                        .font(.system(size: 12.5, weight: isSelected ? .heavy : .semibold))
-                                    Text("\(count)")
-                                        .font(.system(size: 10.5, weight: .bold).monospacedDigit())
-                                        .opacity(isSelected ? 0.90 : 0.68)
-                                }
-                                .foregroundStyle(isSelected ? .white : palette.textSecondary)
-                                .padding(.horizontal, 12)
-                                .padding(.vertical, 7)
-                                .background(isSelected ? accent : palette.elevatedCardSurface, in: Capsule())
                             }
-                            .buttonStyle(.plain)
-                        }
+                        )
+                        .padding(.horizontal, adaptiveLayout.horizontalContentPadding)
+
+                        Rectangle()
+                            .fill(palette.textPrimary.opacity(0.06))
+                            .frame(height: 0.5)
+                            .padding(.horizontal, adaptiveLayout.horizontalContentPadding)
                     }
-                    .scrollTargetLayout()
-                    .padding(.horizontal, adaptiveLayout.horizontalContentPadding)
                 }
-                .scrollTargetBehavior(.viewAligned)
 
                 if viewModel.ranks.isEmpty {
                     VStack(spacing: 12) {
@@ -1480,19 +1484,30 @@ public struct NewSongExpressView: View {
             )
         }
 
-        return BreezeSlidingCategoryTabs(
-            tabs: tabs,
-            selectedKey: viewModel.selectedNewSongLanguage,
-            onSelectTab: { lang in
-                withAnimation(BreezeMotion.resolved(BreezeMotion.categoryContent, reducedMotion: reducedMotion)) {
-                    viewModel.selectedNewSongLanguage = lang
+        return VStack(spacing: 0) {
+            BreezeSlidingCategoryTabs(
+                tabs: tabs,
+                selectedKey: viewModel.selectedNewSongLanguage,
+                itemSpacing: 24,
+                fontSize: 14.5,
+                indicatorWidth: 20,
+                scrollable: false,
+                onSelectTab: { lang in
+                    withAnimation(BreezeMotion.resolved(BreezeMotion.categoryContent, reducedMotion: reducedMotion)) {
+                        viewModel.selectedNewSongLanguage = lang
+                    }
+                    Task {
+                        await viewModel.selectNewSongLanguage(lang, forceRefresh: false)
+                    }
                 }
-                Task {
-                    await viewModel.selectNewSongLanguage(lang, forceRefresh: false)
-                }
-            }
-        )
-        .padding(.horizontal, adaptiveLayout.horizontalContentPadding)
+            )
+            .padding(.horizontal, adaptiveLayout.horizontalContentPadding)
+
+            Rectangle()
+                .fill(palette.textPrimary.opacity(0.06))
+                .frame(height: 0.5)
+                .padding(.horizontal, adaptiveLayout.horizontalContentPadding)
+        }
     }
 
     private var summaryAndCurtainControlBar: some View {
@@ -1503,25 +1518,26 @@ public struct NewSongExpressView: View {
                 BreezeHaptics.mediumImpact()
                 onPlaySongs(first, viewModel.currentNewSongs, sourceKey)
             } label: {
-                HStack(spacing: 5) {
-                    Image(systemName: "play.fill")
-                        .font(.system(size: 11.5, weight: .bold))
-                    Text("播放全部（\(viewModel.currentNewSongs.count)）")
-                        .font(.system(size: 12.5, weight: .heavy).monospacedDigit())
+                HStack(spacing: 9) {
+                    ZStack {
+                        Circle()
+                            .fill(violetAccent)
+                            .frame(width: 34, height: 34)
+                            .shadow(color: violetAccent.opacity(0.30), radius: 6, x: 0, y: 3)
+                        Image(systemName: "play.fill")
+                            .font(.system(size: 13, weight: .bold))
+                            .foregroundStyle(.white)
+                            .offset(x: 1)
+                    }
+                    Text("播放全部")
+                        .font(.system(size: 15, weight: .heavy, design: .rounded))
+                        .foregroundStyle(palette.textPrimary)
                 }
-                .foregroundStyle(.white)
-                .padding(.horizontal, 13)
-                .padding(.vertical, 7.5)
-                .background(violetAccent, in: Capsule())
+                .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.94))
             .disabled(viewModel.currentNewSongs.isEmpty)
-
-            if !viewModel.currentNewSongGroups.isEmpty {
-                Text("\(viewModel.currentNewSongGroups.count) 个发行日")
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(palette.textSecondary)
-            }
+            .opacity(viewModel.currentNewSongs.isEmpty ? 0.45 : 1.0)
 
             Spacer()
 
@@ -1533,14 +1549,14 @@ public struct NewSongExpressView: View {
                     }
                 } label: {
                     HStack(spacing: 4) {
-                        Image(systemName: allCollapsed ? "chevron.down.2" : "chevron.up.2")
-                            .font(.system(size: 11, weight: .bold))
-                        Text(allCollapsed ? "展开全部" : "折叠全部")
-                            .font(.system(size: 12, weight: .bold))
+                        Text(allCollapsed ? "展开全部日期" : "折叠全部日期")
+                            .font(.system(size: 12, weight: .bold, design: .rounded))
+                        Image(systemName: allCollapsed ? "chevron.down" : "chevron.up")
+                            .font(.system(size: 10, weight: .bold))
                     }
                     .foregroundStyle(violetAccent)
                     .padding(.horizontal, 11)
-                    .padding(.vertical, 7)
+                    .padding(.vertical, 6.5)
                     .background(violetAccent.opacity(palette.isDark ? 0.16 : 0.10), in: Capsule())
                 }
                 .buttonStyle(.plain)
@@ -1548,7 +1564,7 @@ public struct NewSongExpressView: View {
             }
         }
         .padding(.horizontal, adaptiveLayout.horizontalContentPadding)
-        .padding(.vertical, 8)
+        .padding(.vertical, 9)
     }
 
     // MARK: - Sticky Date Timeline Header & Collapsible Rows
@@ -1560,42 +1576,39 @@ public struct NewSongExpressView: View {
                 viewModel.toggleNewSongDateCollapsed(group.key)
             }
         } label: {
-            HStack(spacing: 10) {
+            HStack(spacing: 9) {
                 Capsule()
                     .fill(violetAccent)
-                    .frame(width: 4, height: 18)
+                    .frame(width: 3.5, height: 15)
 
-                VStack(alignment: .leading, spacing: 1) {
+                Text(group.key.isEmpty ? group.label : group.key)
+                    .font(.system(size: 14.5, weight: .heavy, design: .rounded).monospacedDigit())
+                    .foregroundStyle(palette.textPrimary)
+
+                if group.label != group.key && !group.label.isEmpty {
                     Text(group.label)
-                        .font(.system(size: 15, weight: .heavy))
-                        .foregroundStyle(palette.textPrimary)
-                    if !group.subtitle.isEmpty && group.subtitle != group.label {
-                        Text(group.subtitle)
-                            .font(.system(size: 11, weight: .medium))
-                            .foregroundStyle(palette.textSecondary)
-                    }
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundStyle(violetAccent)
                 }
-
-                Text("\(group.songs.count) 首")
-                    .font(.system(size: 11, weight: .bold).monospacedDigit())
-                    .foregroundStyle(violetAccent)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 2.5)
-                    .background(violetAccent.opacity(palette.isDark ? 0.16 : 0.11), in: Capsule())
 
                 Spacer()
 
-                Image(systemName: "chevron.down")
-                    .font(.system(size: 12.5, weight: .bold))
-                    .foregroundStyle(palette.textSecondary)
-                    .rotationEffect(.degrees(isCollapsed ? -90 : 0))
-                    .animation(
-                        BreezeMotion.resolved(BreezeMotion.curtainCollapse, reducedMotion: reducedMotion),
-                        value: isCollapsed
-                    )
+                HStack(spacing: 4) {
+                    Text(isCollapsed ? "展开" : "收起")
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(palette.textSecondary)
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 11.5, weight: .bold))
+                        .foregroundStyle(palette.textSecondary)
+                        .rotationEffect(.degrees(isCollapsed ? -90 : 0))
+                        .animation(
+                            BreezeMotion.resolved(BreezeMotion.curtainCollapse, reducedMotion: reducedMotion),
+                            value: isCollapsed
+                        )
+                }
             }
             .padding(.horizontal, adaptiveLayout.horizontalContentPadding)
-            .padding(.vertical, 10)
+            .padding(.vertical, 9)
             .background(palette.background.opacity(palette.isDark ? 0.94 : 0.96))
             .contentShape(Rectangle())
         }

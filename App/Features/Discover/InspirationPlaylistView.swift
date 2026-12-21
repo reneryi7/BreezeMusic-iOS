@@ -274,18 +274,29 @@ public struct InspirationPlaylistView: View {
             BreezeSlidingCategoryTabItem(key: .scenes, label: "场景", accentColor: palette.mintAccent)
         ]
 
-        return BreezeSlidingCategoryTabs(
-            tabs: tabs,
-            selectedKey: primarySelectedTab,
-            onSelectTab: { tab in
-                withAnimation(BreezeMotion.resolved(BreezeMotion.categoryContent, reducedMotion: reducedMotion)) {
-                    showSoundEffectsInsideFeatured = false
-                    viewModel.inspirationTab = tab
+        return VStack(spacing: 0) {
+            BreezeSlidingCategoryTabs(
+                tabs: tabs,
+                selectedKey: primarySelectedTab,
+                itemSpacing: 24,
+                fontSize: 15,
+                indicatorWidth: 20,
+                scrollable: false,
+                onSelectTab: { tab in
+                    withAnimation(BreezeMotion.resolved(BreezeMotion.categoryContent, reducedMotion: reducedMotion)) {
+                        showSoundEffectsInsideFeatured = false
+                        viewModel.inspirationTab = tab
+                    }
+                    Task { await ensureTabDataLoaded(tab) }
                 }
-                Task { await ensureTabDataLoaded(tab) }
-            }
-        )
-        .padding(.horizontal, adaptiveLayout.horizontalContentPadding)
+            )
+            .padding(.horizontal, adaptiveLayout.horizontalContentPadding)
+
+            Rectangle()
+                .fill(palette.textPrimary.opacity(0.06))
+                .frame(height: 0.5)
+                .padding(.horizontal, adaptiveLayout.horizontalContentPadding)
+        }
     }
 
     // MARK: - 1. Featured Tab (精选分栏，内置 主题策划 / 高品音效 收纳入口)
@@ -1590,7 +1601,8 @@ private struct InspirationPlaylistGridCard: View {
             VStack(alignment: .leading, spacing: 7) {
                 GeometryReader { geo in
                     let side = geo.size.width
-                    ZStack(alignment: .topTrailing) {
+                    let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    ZStack(alignment: .bottomLeading) {
                         DiscoverArtworkView(
                             urlString: item.coverUrl,
                             size: side,
@@ -1600,17 +1612,24 @@ private struct InspirationPlaylistGridCard: View {
                         )
 
                         if item.playCount > 0 {
+                            LinearGradient(
+                                colors: [Color.clear, Color.black.opacity(0.58)],
+                                startPoint: .center,
+                                endPoint: .bottom
+                            )
+                            .clipShape(shape)
+                            .allowsHitTesting(false)
+
                             HStack(spacing: 3) {
                                 Image(systemName: "headphones")
-                                    .font(.system(size: 8.5, weight: .bold))
+                                    .font(.system(size: 9, weight: .bold))
                                 Text(DiscoverFormatters.formatPlayCount(item.playCount))
-                                    .font(.system(size: 9.5, weight: .bold).monospacedDigit())
+                                    .font(.system(size: 10, weight: .bold, design: .rounded).monospacedDigit())
                             }
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 6.5)
-                            .padding(.vertical, 3)
-                            .background(Color.black.opacity(0.48), in: Capsule())
-                            .padding(6)
+                            .foregroundStyle(.white.opacity(0.94))
+                            .shadow(color: .black.opacity(0.45), radius: 3, x: 0, y: 1)
+                            .padding(.horizontal, 8)
+                            .padding(.bottom, 7)
                         }
                     }
                 }
@@ -1635,12 +1654,12 @@ private struct InspirationPlaylistGridCard: View {
     }
 
     private var metaLine: String {
-        if !item.creatorName.isEmpty && item.trackCount > 0 {
-            return "\(item.creatorName) · \(item.trackCount)首"
+        if !item.creatorName.isEmpty {
+            return item.creatorName
         }
         if item.trackCount > 0 {
             return "\(item.trackCount)首歌曲"
         }
-        return item.creatorName
+        return ""
     }
 }

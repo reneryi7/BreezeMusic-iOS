@@ -871,12 +871,12 @@ public struct BreezeSongItemRow: View {
                 } else if let indexNumber {
                     if isCurrentPlaying {
                         BreezePlayingWaveIndicator(isPlaying: isPlaying, tint: palette.brandPrimary)
-                            .frame(width: 26)
+                            .frame(width: 28)
                     } else {
-                        Text("\(indexNumber)")
-                            .breezeFont(.labelMedium)
+                        Text(indexNumber < 100 ? String(format: "%02d", indexNumber) : "\(indexNumber)")
+                            .font(.system(size: 13, weight: indexNumber <= 3 ? .black : .bold, design: .rounded).monospacedDigit())
                             .foregroundStyle(indexNumber <= 3 ? palette.brandPrimary : palette.textTertiary)
-                            .frame(width: 26)
+                            .frame(width: 28)
                     }
                 }
 

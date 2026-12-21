@@ -112,18 +112,62 @@ public struct SettingsAppearanceView: View {
                 BreezeSettingsRowDivider()
 
                 VStack(alignment: .leading, spacing: 8) {
-                    Text(breezeText("播放页背景效果", "Stage Background", isEnglish: isEnglish))
-                        .font(.system(size: 12.5, weight: .semibold))
-                        .foregroundStyle(palette.textSecondary)
+                    let isImmersiveCover = viewModel.themeManager.coverStyle == .immersive
+                    HStack(spacing: 8) {
+                        Text(breezeText("播放页背景效果", "Stage Background", isEnglish: isEnglish))
+                            .font(.system(size: 12.5, weight: .semibold))
+                            .foregroundStyle(palette.textSecondary)
 
-                    BreezeFlowChipLayout(horizontalSpacing: 8, verticalSpacing: 8) {
-                        ForEach(BreezeDesignSystem.PlayerBackgroundStyle.allCases) { bg in
-                            BreezeBorderlessChoicePill(
-                                label: localizedBgStyleLabel(bg),
-                                isSelected: viewModel.themeManager.playerBackgroundStyle == bg,
-                                accentColor: palette.violetAccent
-                            ) {
-                                viewModel.themeManager.playerBackgroundStyle = bg
+                        Spacer()
+
+                        if isImmersiveCover {
+                            Text(breezeText("沉浸渐变已接管", "Immersive Active", isEnglish: isEnglish))
+                                .font(.system(size: 10.5, weight: .bold, design: .rounded))
+                                .foregroundStyle(palette.violetAccent)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 3)
+                                .background(
+                                    palette.violetAccent.opacity(palette.isDark ? 0.18 : 0.12),
+                                    in: Capsule()
+                                )
+                        }
+                    }
+
+                    if isImmersiveCover {
+                        HStack(alignment: .top, spacing: 8) {
+                            Image(systemName: "sparkles")
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(palette.violetAccent)
+                                .padding(.top, 1.5)
+
+                            Text(
+                                breezeText(
+                                    "当前「沉浸渐变」封面自带全屏融色背景；切回「黑胶封面」或「圆角方形」后可自由选择 4 款动态背景。",
+                                    "Immersive Fade blends full-screen cover colors automatically. Switch to Vinyl or Square to customize background effects.",
+                                    isEnglish: isEnglish
+                                )
+                            )
+                            .font(.system(size: 12, weight: .regular))
+                            .foregroundStyle(palette.textSecondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 10)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(
+                            palette.surfaceVariant.opacity(palette.isDark ? 0.65 : 0.58),
+                            in: RoundedRectangle(cornerRadius: 13, style: .continuous)
+                        )
+                    } else {
+                        BreezeFlowChipLayout(horizontalSpacing: 8, verticalSpacing: 8) {
+                            ForEach(BreezeDesignSystem.PlayerBackgroundStyle.allCases) { bg in
+                                BreezeBorderlessChoicePill(
+                                    label: localizedBgStyleLabel(bg),
+                                    isSelected: viewModel.themeManager.playerBackgroundStyle == bg,
+                                    accentColor: palette.violetAccent
+                                ) {
+                                    viewModel.themeManager.playerBackgroundStyle = bg
+                                }
                             }
                         }
                     }

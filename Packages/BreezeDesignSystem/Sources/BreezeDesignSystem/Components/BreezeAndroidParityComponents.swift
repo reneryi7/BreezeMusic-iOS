@@ -167,6 +167,7 @@ public struct BreezeSlidingCategoryTabs<Key: Hashable & Sendable, TrailingConten
                     trailingContent()
                 }
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
             .dynamicTypeSize(...DynamicTypeSize.accessibility1)
             .animation(activeAnimation, value: selectedKey)
         }
@@ -2016,10 +2017,14 @@ public struct BreezeSettingsSectionCard<Content: View>: View {
     public var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 8) {
+                Capsule(style: .continuous)
+                    .fill(accentColor)
+                    .frame(width: 3.5, height: 16)
+
                 Image(systemName: symbolName)
                     .font(.system(size: min(headerFontSize, 20), weight: .semibold))
                     .foregroundStyle(accentColor)
-                    .frame(width: 22, alignment: .center)
+                    .frame(width: 20, alignment: .center)
 
                 Text(title)
                     .font(.system(size: min(headerFontSize, 20), weight: .bold, design: .rounded))
@@ -2125,13 +2130,22 @@ public struct BreezeSettingsRadioCardRow<Leading: View>: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
 
-                Image(systemName: "checkmark")
-                    .font(.system(size: 14.5, weight: .bold))
-                    .foregroundStyle(accentColor)
-                    .frame(width: 22, height: 22)
-                    .scaleEffect(isSelected ? 1.0 : (reducedMotion ? 1.0 : 0.52))
-                    .opacity(isSelected ? 1.0 : 0.0)
-                    .animation(checkMotion, value: isSelected)
+                ZStack {
+                    Circle()
+                        .strokeBorder(
+                            isSelected ? accentColor : palette.textTertiary.opacity(isDark ? 0.42 : 0.36),
+                            lineWidth: isSelected ? 2.0 : 1.65
+                        )
+                        .frame(width: 20, height: 20)
+
+                    Circle()
+                        .fill(accentColor)
+                        .frame(width: 10, height: 10)
+                        .scaleEffect(isSelected ? 1.0 : (reducedMotion ? 1.0 : 0.35))
+                        .opacity(isSelected ? 1.0 : 0.0)
+                }
+                .frame(width: 22, height: 22)
+                .animation(checkMotion, value: isSelected)
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 12)
@@ -2202,15 +2216,15 @@ public struct BreezeBorderlessChoicePill: View {
             BreezeHaptics.selection()
             onTap()
         } label: {
-            HStack(spacing: 5.5) {
+            HStack(spacing: 6) {
                 if let leadingSymbol {
                     Image(systemName: leadingSymbol)
                         .font(.system(size: min(pillFontSize, 16), weight: .semibold))
                         .foregroundStyle(isSelected ? accentColor : palette.textSecondary)
                 } else if isSelected {
-                    Image(systemName: "checkmark")
-                        .font(.system(size: 10, weight: .heavy))
-                        .foregroundStyle(accentColor)
+                    Circle()
+                        .fill(accentColor)
+                        .frame(width: 6, height: 6)
                 }
 
                 Text(label)

@@ -1660,9 +1660,9 @@ private struct PeqVerticalBandSlider: View {
     }
 }
 
-// MARK: - FocusPodSheet (4-Channel Ambient Sound Mixer + Pomodoro Focus Ring)
+// MARK: - FocusPodSheet (1:1 Android Flow Lavender Focus Stage + 4-Column Presets + 4-Channel Ambient Mixer)
 
-/// 心流白噪音混音台与番茄钟专注舱（4 路独立白噪音 + 4 快捷场景 + 随音乐同步/独立助眠开关 + 番茄钟环形倒计时）。
+/// 心流舱弹窗（1:1 对齐 Android 20_focus_pod.png：顶栏整合今日专注统计、紫雾圆角矩形计时舞台、单行 4 列时长预设方卡、联动开关分组卡与置底全宽主控按钮）。
 public struct FocusPodSheet: View {
     public let bindings: PlayerStageBindings
     public let roles: CoverColorRoles
@@ -1675,20 +1675,20 @@ public struct FocusPodSheet: View {
     @State private var selectedTab: FocusTab = .pomodoro
 
     private enum FocusTab: String, CaseIterable, Hashable, Sendable {
-        case pomodoro = "番茄钟专注舱"
-        case ambient = "4路心流白噪音"
+        case pomodoro = "心流专注定时"
+        case ambient = "环境伴音舱"
 
         var icon: String {
             switch self {
             case .pomodoro: return "timer"
-            case .ambient: return "cloud.rain.fill"
+            case .ambient: return "waveform"
             }
         }
 
         func title(isEnglish: Bool) -> String {
             switch self {
-            case .pomodoro: return breezeText("番茄钟专注舱", "Pomodoro Focus", isEnglish: isEnglish)
-            case .ambient: return breezeText("4路心流白噪音", "Ambient Mixer", isEnglish: isEnglish)
+            case .pomodoro: return breezeText("心流专注定时", "Focus Timer", isEnglish: isEnglish)
+            case .ambient: return breezeText("环境伴音舱", "Ambient Pod", isEnglish: isEnglish)
             }
         }
     }
@@ -1705,19 +1705,35 @@ public struct FocusPodSheet: View {
         self.roles = roles
     }
 
+    private var focusAccent: Color {
+        roles.isDark ? Color(rgbHex: 0x9F86FF) : Color(rgbHex: 0x7C5CFF)
+    }
+
     public var body: some View {
         let state = bindings.state
+        let pod = state.focusPodState
         let primaryInk = roles.isDark ? Color.white : Color(rgbHex: 0x0F172A)
         let secondaryInk = roles.isDark ? Color.white.opacity(0.62) : Color(rgbHex: 0x475569)
-        let cardFill = primaryInk.opacity(roles.isDark ? 0.08 : 0.05)
+        let cardFill = roles.isDark ? Color.white.opacity(0.08) : Color.white.opacity(0.86)
+
+        let headerSubtitle: String = {
+            if pod.isRunning {
+                return breezeText(
+                    "专注进行中 · 今日累计 \(pod.totalFocusMinutesToday) 分钟",
+                    "Focusing · \(pod.totalFocusMinutesToday)m today",
+                    isEnglish: isEnglish
+                )
+            }
+            return breezeText(
+                "今日专注 \(pod.completedPodsToday) 次 · 累计 \(pod.totalFocusMinutesToday) 分钟",
+                "\(pod.completedPodsToday) sessions · \(pod.totalFocusMinutesToday)m today",
+                isEnglish: isEnglish
+            )
+        }()
 
         BreezePlayerSheetScaffold(
-            title: breezeText("心流白噪音 & 专注舱", "Focus Pod & Ambient", isEnglish: isEnglish),
-            subtitle: state.focusPodState.isRunning
-                ? breezeText("专注进行中 · 剩余 \(state.focusPodState.formattedRemaining)", "Focus Active · \(state.focusPodState.formattedRemaining) left", isEnglish: isEnglish)
-                : (state.ambientMixerState.masterEnabled
-                    ? breezeText("白噪音合成运行中", "Ambient Synth Running", isEnglish: isEnglish)
-                    : breezeText("零分配 C++17 程序化自然白噪音", "Zero-Allocation C++17 Procedural Ambient", isEnglish: isEnglish)),
+            title: breezeText("心流舱", "Focus Pod", isEnglish: isEnglish),
+            subtitle: headerSubtitle,
             roles: roles,
             onDismiss: { dismiss() }
         ) {
@@ -1725,10 +1741,10 @@ public struct FocusPodSheet: View {
                 focusTabBar(secondaryInk: secondaryInk, cardFill: cardFill)
                     .padding(.horizontal, 18)
                     .padding(.top, 4)
-                    .padding(.bottom, 10)
+                    .padding(.bottom, 12)
 
                 if selectedTab == .pomodoro {
-                    pomodoroTab(pod: state.focusPodState, primaryInk: primaryInk, secondaryInk: secondaryInk, cardFill: cardFill)
+                    pomodoroTab(pod: pod, primaryInk: primaryInk, secondaryInk: secondaryInk, cardFill: cardFill)
                 } else {
                     ambientMixerTab(mixer: state.ambientMixerState, primaryInk: primaryInk, secondaryInk: secondaryInk, cardFill: cardFill)
                 }
@@ -1740,6 +1756,7 @@ public struct FocusPodSheet: View {
 
     private func focusTabBar(secondaryInk: Color, cardFill: Color) -> some View {
         let motion = BreezeMotion.resolved(BreezeMotion.expressiveMicro, reducedMotion: reducedMotion)
+        let accent = focusAccent
 
         return HStack(spacing: 6) {
             ForEach(FocusTab.allCases, id: \.self) { tab in
@@ -1754,19 +1771,19 @@ public struct FocusPodSheet: View {
                     ZStack {
                         if isSelected {
                             RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                .fill(roles.controlAccent)
+                                .fill(accent)
                                 .matchedGeometryEffect(id: "focusPodSlidingTabPill", in: focusTabNamespace)
                         }
 
                         HStack(spacing: 6) {
                             Image(systemName: tab.icon)
-                                .font(.system(size: 13.5, weight: isSelected ? .bold : .semibold))
+                                .font(.system(size: 13, weight: isSelected ? .bold : .semibold))
                             Text(tab.title(isEnglish: isEnglish))
                                 .font(.system(size: 13, weight: isSelected ? .heavy : .semibold, design: .rounded))
                                 .lineLimit(1)
                         }
-                        .foregroundStyle(isSelected ? roles.onPrimary : secondaryInk)
-                        .scaleEffect(isSelected && !reducedMotion ? 1.03 : 1.0)
+                        .foregroundStyle(isSelected ? Color.white : secondaryInk)
+                        .scaleEffect(isSelected && !reducedMotion ? 1.02 : 1.0)
                         .padding(.horizontal, 8)
                     }
                     .frame(maxWidth: .infinity)
@@ -1791,180 +1808,226 @@ public struct FocusPodSheet: View {
         secondaryInk: Color,
         cardFill: Color
     ) -> some View {
-        ScrollView(.vertical, showsIndicators: false) {
-            VStack(spacing: 16) {
-                // 1. 环形番茄钟倒计时舞台
-                ZStack {
-                    Circle()
-                        .stroke(primaryInk.opacity(0.12), lineWidth: 10)
-                        .frame(width: 196, height: 196)
+        let accent = focusAccent
 
-                    Circle()
-                        .trim(from: 0, to: CGFloat(pod.isRunning ? max(0.02, pod.progressFraction) : 0))
-                        .stroke(
-                            AngularGradient(
-                                colors: [roles.controlAccent, roles.primary, roles.controlAccent],
-                                center: .center
-                            ),
-                            style: StrokeStyle(lineWidth: 10, lineCap: .round)
-                        )
-                        .rotationEffect(.degrees(-90))
-                        .frame(width: 196, height: 196)
-                        .animation(.easeInOut(duration: 0.35), value: pod.progressFraction)
+        return VStack(spacing: 0) {
+            ScrollView(.vertical, showsIndicators: false) {
+                VStack(alignment: .leading, spacing: 16) {
+                    // 1. 圆润 24pt 薰衣草紫雾倒计时大舞台卡（取代旧版粗笨灰圆环）
+                    VStack(spacing: 10) {
+                        Text(pod.selectedPreset.title)
+                            .font(.system(size: 11.5, weight: .bold, design: .rounded))
+                            .foregroundStyle(accent)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 4.5)
+                            .background(
+                                Capsule(style: .continuous)
+                                    .fill(accent.opacity(roles.isDark ? 0.20 : 0.12))
+                            )
 
-                    VStack(spacing: 6) {
-                        Text(pod.selectedPreset.title.components(separatedBy: " · ").last ?? "专注")
-                            .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(roles.controlAccent)
                         Text(pod.formattedRemaining)
-                            .font(.system(size: 38, weight: .bold, design: .rounded).monospacedDigit())
+                            .font(.system(size: 52, weight: .heavy, design: .rounded).monospacedDigit())
                             .foregroundStyle(primaryInk)
-                        Text(pod.isRunning ? breezeText("心流守护进行中", "Flow Session Active", isEnglish: isEnglish) : breezeText("准备开启专注", "Ready to Focus", isEnglish: isEnglish))
-                            .font(.system(size: 11.5))
-                            .foregroundStyle(secondaryInk)
-                    }
-                }
-                .padding(.top, 8)
+                            .contentTransition(.numericText())
+                            .padding(.vertical, 2)
 
-                // 启动 / 终止主按钮
-                Button {
-                    BreezeHaptics.mediumImpact(intensity: 0.78)
-                    if pod.isRunning {
-                        bindings.actions.onStopFocusPod()
-                    } else {
-                        bindings.actions.onStartFocusPod()
-                    }
-                } label: {
-                    HStack(spacing: 8) {
-                        Image(systemName: pod.isRunning ? "stop.fill" : "play.fill")
                         Text(
                             pod.isRunning
-                                ? breezeText("结束本次专注", "End Focus Session", isEnglish: isEnglish)
-                                : breezeText("开启 \(pod.selectedPreset.minutes) 分钟心流专注", "Start \(pod.selectedPreset.minutes)m Focus", isEnglish: isEnglish)
+                                ? breezeText("心流守护中 · \(pod.selectedPreset.subtitle)", "Flow Active · \(pod.selectedPreset.subtitle)", isEnglish: isEnglish)
+                                : pod.selectedPreset.subtitle
                         )
-                    }
-                    .font(.system(size: 15, weight: .bold, design: .rounded))
-                    .foregroundStyle(roles.onPrimary)
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 13.5)
-                    .background(Capsule().fill(pod.isRunning ? Color(rgbHex: 0xFF5A6E) : roles.controlAccent))
-                }
-                .buttonStyle(BreezeSoftPressButtonStyle())
-                .accessibilityIdentifier("breeze.focuspod.toggle")
-
-                // 今日专注统计卡
-                HStack(spacing: 10) {
-                    focusStatCard(
-                        breezeText("今日完成专注", "Sessions Today", isEnglish: isEnglish),
-                        value: breezeText("\(pod.completedPodsToday) 次", "\(pod.completedPodsToday)", isEnglish: isEnglish),
-                        primaryInk: primaryInk,
-                        secondaryInk: secondaryInk,
-                        cardFill: cardFill
-                    )
-                    focusStatCard(
-                        breezeText("今日累计专注", "Focus Time Today", isEnglish: isEnglish),
-                        value: breezeText("\(pod.totalFocusMinutesToday) 分钟", "\(pod.totalFocusMinutesToday)m", isEnglish: isEnglish),
-                        primaryInk: primaryInk,
-                        secondaryInk: secondaryInk,
-                        cardFill: cardFill
-                    )
-                }
-
-                // 4 套预设番茄钟场景（无边框着色选中）
-                VStack(alignment: .leading, spacing: 8) {
-                    Text(breezeText("选择专注场景", "Focus Presets", isEnglish: isEnglish))
-                        .font(.system(size: 13, weight: .semibold))
+                        .font(.system(size: 12.5, weight: .medium))
                         .foregroundStyle(secondaryInk)
 
-                    let cols = [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)]
-                    LazyVGrid(columns: cols, spacing: 10) {
-                        ForEach(FocusPreset.allCases) { preset in
-                            let selected = pod.selectedPreset == preset
-                            Button {
-                                BreezeHaptics.selection()
-                                bindings.actions.onSelectFocusPreset(preset)
-                            } label: {
-                                VStack(alignment: .leading, spacing: 4) {
-                                    HStack(spacing: 4) {
-                                        Text(preset.title)
-                                            .font(.system(size: 13.5, weight: .bold, design: .rounded))
-                                            .foregroundStyle(selected ? roles.controlAccent : primaryInk)
-                                            .lineLimit(1)
-                                        Spacer(minLength: 2)
-                                        if selected {
-                                            Image(systemName: "checkmark.circle.fill")
-                                                .font(.system(size: 13))
-                                                .foregroundStyle(roles.controlAccent)
-                                        }
-                                    }
-                                    Text(preset.subtitle)
-                                        .font(.system(size: 11.5))
-                                        .foregroundStyle(secondaryInk)
-                                        .lineLimit(1)
+                        GeometryReader { geo in
+                            let w = max(geo.size.width, 10)
+                            let ratio = CGFloat(pod.isRunning ? max(0.03, pod.progressFraction) : 0.0)
+                            ZStack(alignment: .leading) {
+                                Capsule(style: .continuous)
+                                    .fill(accent.opacity(roles.isDark ? 0.18 : 0.13))
+                                    .frame(height: 5)
+
+                                if ratio > 0 {
+                                    Capsule(style: .continuous)
+                                        .fill(
+                                            LinearGradient(
+                                                colors: [accent.opacity(0.75), accent],
+                                                startPoint: .leading,
+                                                endPoint: .trailing
+                                            )
+                                        )
+                                        .frame(width: min(w, max(6, w * ratio)), height: 5)
                                 }
-                                .padding(12)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .background(
-                                    RoundedRectangle(cornerRadius: 15, style: .continuous)
-                                        .fill(selected ? roles.controlAccent.opacity(roles.isDark ? 0.22 : 0.14) : cardFill)
+                            }
+                        }
+                        .frame(height: 5)
+                        .padding(.horizontal, 18)
+                        .padding(.top, 6)
+                    }
+                    .padding(.vertical, 22)
+                    .padding(.horizontal, 16)
+                    .frame(maxWidth: .infinity)
+                    .background(
+                        RoundedRectangle(cornerRadius: 24, style: .continuous)
+                            .fill(
+                                LinearGradient(
+                                    colors: [
+                                        accent.opacity(roles.isDark ? 0.18 : 0.11),
+                                        accent.opacity(roles.isDark ? 0.07 : 0.04)
+                                    ],
+                                    startPoint: .topLeading,
+                                    endPoint: .bottomTrailing
                                 )
+                            )
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 24, style: .continuous)
+                            .strokeBorder(accent.opacity(roles.isDark ? 0.22 : 0.15), lineWidth: 1)
+                    )
+
+                    // 2. 单行 4 列专注时长预设竖卡（25 / 45 / 30 / 60 分钟，1:1 Android 20_focus_pod.png）
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text(breezeText("专注时长预设", "Duration Presets", isEnglish: isEnglish))
+                            .font(.system(size: 12.5, weight: .bold, design: .rounded))
+                            .foregroundStyle(secondaryInk)
+
+                        HStack(spacing: 8) {
+                            ForEach(FocusPreset.allCases) { preset in
+                                let selected = pod.selectedPreset == preset
+                                let shortTag = preset.title.components(separatedBy: " · ").last ?? preset.title
+                                Button {
+                                    BreezeHaptics.selection()
+                                    bindings.actions.onSelectFocusPreset(preset)
+                                } label: {
+                                    VStack(spacing: 4) {
+                                        Text(breezeText("\(preset.minutes) 分钟", "\(preset.minutes)m", isEnglish: isEnglish))
+                                            .font(.system(size: 14, weight: .heavy, design: .rounded).monospacedDigit())
+                                            .foregroundStyle(selected ? accent : primaryInk)
+                                            .lineLimit(1)
+                                            .minimumScaleFactor(0.85)
+                                        Text(shortTag)
+                                            .font(.system(size: 11, weight: selected ? .bold : .medium))
+                                            .foregroundStyle(selected ? accent.opacity(0.92) : secondaryInk)
+                                            .lineLimit(1)
+                                            .minimumScaleFactor(0.85)
+                                    }
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 12)
+                                    .padding(.horizontal, 4)
+                                    .background(
+                                        RoundedRectangle(cornerRadius: 15, style: .continuous)
+                                            .fill(selected ? accent.opacity(roles.isDark ? 0.20 : 0.13) : cardFill)
+                                    )
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 15, style: .continuous)
+                                            .strokeBorder(selected ? accent.opacity(0.65) : Color.clear, lineWidth: 1.5)
+                                    )
+                                }
+                                .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.95))
                             }
-                            .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.96))
                         }
                     }
+
+                    // 3. 联动选项分组卡
+                    VStack(spacing: 12) {
+                        HStack {
+                            VStack(alignment: .leading, spacing: 2.5) {
+                                Text(breezeText("联动播放场景轻音乐", "Auto-Play Focus Scene Music", isEnglish: isEnglish))
+                                    .font(.system(size: 14, weight: .bold))
+                                    .foregroundStyle(primaryInk)
+                                Text(breezeText("开始专注时自动调取与预设契合的轻音乐", "Match instrumental playlist to selected preset", isEnglish: isEnglish))
+                                    .font(.system(size: 11.5))
+                                    .foregroundStyle(secondaryInk)
+                            }
+                            Spacer(minLength: 8)
+                            Toggle("", isOn: Binding(
+                                get: { pod.autoPlaySceneMusic },
+                                set: { on in
+                                    BreezeHaptics.selection()
+                                    bindings.actions.onSetFocusAutoPlaySceneMusic(on)
+                                }
+                            ))
+                            .labelsHidden()
+                            .toggleStyle(BreezeCompactToggleStyle(onColor: accent))
+                        }
+
+                        Rectangle().fill(primaryInk.opacity(0.07)).frame(height: 0.6)
+
+                        HStack {
+                            VStack(alignment: .leading, spacing: 2.5) {
+                                Text(breezeText("联动开启环境伴音", "Auto-Mix Ambient Soundscape", isEnglish: isEnglish))
+                                    .font(.system(size: 14, weight: .bold))
+                                    .foregroundStyle(primaryInk)
+                                Text(breezeText("自动叠加雨夜、黑胶或潮汐自然环境声", "Blend rain, vinyl, or ocean procedural audio", isEnglish: isEnglish))
+                                    .font(.system(size: 11.5))
+                                    .foregroundStyle(secondaryInk)
+                            }
+                            Spacer(minLength: 8)
+                            Toggle("", isOn: Binding(
+                                get: { pod.autoMixAmbient },
+                                set: { on in
+                                    BreezeHaptics.selection()
+                                    bindings.actions.onSetFocusAutoMixAmbient(on)
+                                }
+                            ))
+                            .labelsHidden()
+                            .toggleStyle(BreezeCompactToggleStyle(onColor: accent))
+                        }
+                    }
+                    .padding(14)
+                    .background(
+                        RoundedRectangle(cornerRadius: 18, style: .continuous)
+                            .fill(cardFill)
+                    )
+                    .shadow(
+                        color: roles.isDark ? .clear : Color(rgbHex: 0x0F172A, alpha: 0.035),
+                        radius: 8,
+                        x: 0,
+                        y: 2
+                    )
                 }
-
-                // 联动选项
-                VStack(spacing: 12) {
-                    HStack {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("开启专注时自动混入场景白噪音")
-                                .font(.system(size: 14, weight: .semibold))
-                                .foregroundStyle(primaryInk)
-                            Text("一键叠加雨声、黑胶或潮汐营造沉浸环境")
-                                .font(.system(size: 11.5))
-                                .foregroundStyle(secondaryInk)
-                        }
-                        Spacer()
-                        Toggle("", isOn: Binding(
-                            get: { pod.autoMixAmbient },
-                            set: { on in
-                                BreezeHaptics.selection()
-                                bindings.actions.onSetFocusAutoMixAmbient(on)
-                            }
-                        ))
-                        .labelsHidden()
-                        .toggleStyle(BreezeCompactToggleStyle(onColor: roles.toggleOnTrack))
-                    }
-
-                    Rectangle().fill(primaryInk.opacity(0.08)).frame(height: 0.6)
-
-                    HStack {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("开启专注时自动播放轻音歌单")
-                                .font(.system(size: 14, weight: .semibold))
-                                .foregroundStyle(primaryInk)
-                            Text("匹配当前专注场景自动续播纯音旋律")
-                                .font(.system(size: 11.5))
-                                .foregroundStyle(secondaryInk)
-                        }
-                        Spacer()
-                        Toggle("", isOn: Binding(
-                            get: { pod.autoPlaySceneMusic },
-                            set: { on in
-                                BreezeHaptics.selection()
-                                bindings.actions.onSetFocusAutoPlaySceneMusic(on)
-                            }
-                        ))
-                        .labelsHidden()
-                        .toggleStyle(BreezeCompactToggleStyle(onColor: roles.toggleOnTrack))
-                    }
-                }
-                .padding(14)
-                .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(cardFill))
+                .padding(.horizontal, 18)
+                .padding(.bottom, 12)
             }
+
+            // 4. 置底全宽心流紫主控按钮（1:1 Android 20_focus_pod.png）
+            Button {
+                BreezeHaptics.mediumImpact(intensity: 0.78)
+                if pod.isRunning {
+                    bindings.actions.onStopFocusPod()
+                } else {
+                    bindings.actions.onStartFocusPod()
+                }
+            } label: {
+                HStack(spacing: 8) {
+                    Image(systemName: pod.isRunning ? "stop.fill" : "play.fill")
+                        .font(.system(size: 14, weight: .bold))
+                    Text(
+                        pod.isRunning
+                            ? breezeText("结束本次专注", "End Focus Session", isEnglish: isEnglish)
+                            : breezeText("开启心流专注", "Start Flow Focus", isEnglish: isEnglish)
+                    )
+                    .font(.system(size: 15.5, weight: .heavy, design: .rounded))
+                }
+                .foregroundStyle(Color.white)
+                .frame(maxWidth: .infinity)
+                .frame(height: 50)
+                .background(
+                    RoundedRectangle(cornerRadius: 16, style: .continuous)
+                        .fill(pod.isRunning ? Color(rgbHex: 0xFF5A6E) : accent)
+                )
+                .shadow(
+                    color: (pod.isRunning ? Color(rgbHex: 0xFF5A6E) : accent).opacity(0.32),
+                    radius: 10,
+                    x: 0,
+                    y: 4
+                )
+            }
+            .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.97))
+            .accessibilityIdentifier("breeze.focuspod.toggle")
             .padding(.horizontal, 18)
-            .padding(.bottom, 22)
+            .padding(.top, 8)
+            .padding(.bottom, 16)
         }
     }
 
@@ -1974,13 +2037,15 @@ public struct FocusPodSheet: View {
         secondaryInk: Color,
         cardFill: Color
     ) -> some View {
-        ScrollView(.vertical, showsIndicators: false) {
+        let accent = focusAccent
+
+        return ScrollView(.vertical, showsIndicators: false) {
             VStack(alignment: .leading, spacing: 16) {
                 // 1. 总开关 + 随音乐同步/独立助眠开关
                 VStack(spacing: 12) {
                     HStack {
                         VStack(alignment: .leading, spacing: 2) {
-                            Text("心流白噪音主开关")
+                            Text("心流环境伴音主开关")
                                 .font(.system(size: 15, weight: .bold, design: .rounded))
                                 .foregroundStyle(primaryInk)
                             Text("直混 AVAudioEngine 主总线 · 同音频时钟零断音")
@@ -2001,7 +2066,7 @@ public struct FocusPodSheet: View {
                             }
                         ))
                         .labelsHidden()
-                        .toggleStyle(BreezeCompactToggleStyle(onColor: roles.toggleOnTrack))
+                        .toggleStyle(BreezeCompactToggleStyle(onColor: accent))
                     }
 
                     Rectangle().fill(primaryInk.opacity(0.08)).frame(height: 0.6)
@@ -2011,7 +2076,7 @@ public struct FocusPodSheet: View {
                             Text(mixer.syncWithMusic ? "随音乐同步启停" : "独立助眠模式（暂停音乐仍发声）")
                                 .font(.system(size: 14, weight: .semibold))
                                 .foregroundStyle(primaryInk)
-                            Text(mixer.syncWithMusic ? "音乐暂停时白噪音同步渐弱休眠" : "纯白噪音独立后台发声，适合冥想与入眠")
+                            Text(mixer.syncWithMusic ? "音乐暂停时环境伴音同步渐弱休眠" : "纯白噪音独立后台发声，适合冥想与入眠")
                                 .font(.system(size: 11.5))
                                 .foregroundStyle(secondaryInk)
                         }
@@ -2026,7 +2091,7 @@ public struct FocusPodSheet: View {
                             }
                         ))
                         .labelsHidden()
-                        .toggleStyle(BreezeCompactToggleStyle(onColor: roles.toggleOnTrack))
+                        .toggleStyle(BreezeCompactToggleStyle(onColor: accent))
                     }
                 }
                 .padding(14)
@@ -2035,7 +2100,7 @@ public struct FocusPodSheet: View {
                 // 2. 4 快捷氛围场景
                 VStack(alignment: .leading, spacing: 9) {
                     Text(breezeText("一键氛围配方", "Quick Ambient Recipes", isEnglish: isEnglish))
-                        .font(.system(size: 13, weight: .semibold))
+                        .font(.system(size: 12.5, weight: .bold, design: .rounded))
                         .foregroundStyle(secondaryInk)
 
                     let cols = [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)]
@@ -2047,10 +2112,10 @@ public struct FocusPodSheet: View {
                             } label: {
                                 HStack(spacing: 10) {
                                     Image(systemName: scene.icon)
-                                        .font(.system(size: 16, weight: .semibold))
-                                        .foregroundStyle(roles.controlAccent)
+                                        .font(.system(size: 15.5, weight: .semibold))
+                                        .foregroundStyle(accent)
                                         .frame(width: 32, height: 32)
-                                        .background(Circle().fill(roles.controlAccent.opacity(0.15)))
+                                        .background(Circle().fill(accent.opacity(0.15)))
                                     VStack(alignment: .leading, spacing: 2) {
                                         Text(breezeText(scene.title, scene.enTitle, isEnglish: isEnglish))
                                             .font(.system(size: 13.5, weight: .bold, design: .rounded))
@@ -2078,7 +2143,7 @@ public struct FocusPodSheet: View {
                             HStack {
                                 Image(systemName: ambientSymbol(channel))
                                     .font(.system(size: 14, weight: .semibold))
-                                    .foregroundStyle(level > 0.01 ? roles.controlAccent : secondaryInk)
+                                    .foregroundStyle(level > 0.01 ? accent : secondaryInk)
                                 VStack(alignment: .leading, spacing: 1) {
                                     Text(channel.title)
                                         .font(.system(size: 14, weight: .bold, design: .rounded))
@@ -2091,7 +2156,7 @@ public struct FocusPodSheet: View {
                                 Spacer()
                                 Text("\(Int((level * 100).rounded()))%")
                                     .font(.system(size: 13, weight: .bold, design: .rounded).monospacedDigit())
-                                    .foregroundStyle(roles.controlAccent)
+                                    .foregroundStyle(accent)
                             }
 
                             Slider(
@@ -2115,7 +2180,7 @@ public struct FocusPodSheet: View {
                                 in: 0 ... 1,
                                 step: 0.02
                             )
-                            .tint(roles.sliderActiveTrack)
+                            .tint(accent)
                         }
                     }
                 }
@@ -2125,26 +2190,6 @@ public struct FocusPodSheet: View {
             .padding(.horizontal, 18)
             .padding(.bottom, 22)
         }
-    }
-
-    private func focusStatCard(
-        _ title: String,
-        value: String,
-        primaryInk: Color,
-        secondaryInk: Color,
-        cardFill: Color
-    ) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(title)
-                .font(.system(size: 11.5, weight: .medium))
-                .foregroundStyle(secondaryInk)
-            Text(value)
-                .font(.system(size: 18, weight: .bold, design: .rounded).monospacedDigit())
-                .foregroundStyle(primaryInk)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(12)
-        .background(RoundedRectangle(cornerRadius: 15, style: .continuous).fill(cardFill))
     }
 
     private func ambientSymbol(_ channel: AmbientSoundChannel) -> String {

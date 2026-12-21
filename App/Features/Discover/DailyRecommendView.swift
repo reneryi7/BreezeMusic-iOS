@@ -390,17 +390,10 @@ public struct DailyRecommendView: View {
                         compactOpenHeroHeader
                             .padding(.horizontal, adaptiveLayout.horizontalContentPadding)
 
-                        if !viewModel.dailyHistoryEntries.isEmpty {
-                            dateCapsuleSelectorStrip(horizontalPadding: adaptiveLayout.horizontalContentPadding)
-                        }
-
                         if !isHistoryMode && viewModel.dailyFilteredOutCount > 0 {
                             filteredHardBlockPill
                                 .padding(.horizontal, adaptiveLayout.horizontalContentPadding)
                         }
-
-                        trackCountSummaryRow
-                            .padding(.horizontal, adaptiveLayout.horizontalContentPadding)
 
                         if isBusy && activeSongs.isEmpty {
                             loadingStateView
@@ -525,40 +518,52 @@ public struct DailyRecommendView: View {
                 .disabled(activeSongs.isEmpty)
             }
         } else {
-            HStack(spacing: 10) {
+            HStack(spacing: 12) {
                 Button {
                     playAllSongs()
                 } label: {
-                    HStack(spacing: 6) {
-                        Image(systemName: "play.fill")
-                            .font(.system(size: 12.5, weight: .bold))
+                    HStack(spacing: 8) {
+                        ZStack {
+                            Circle()
+                                .fill(palette.coralAccent)
+                                .frame(width: 36, height: 36)
+                                .shadow(color: palette.coralAccent.opacity(0.32), radius: 7, x: 0, y: 3)
+                            Image(systemName: "play.fill")
+                                .font(.system(size: 13.5, weight: .bold))
+                                .foregroundStyle(.white)
+                                .offset(x: 1)
+                        }
                         Text("播放全部")
-                            .font(.system(size: 13.5, weight: .heavy))
+                            .font(.system(size: 15, weight: .heavy, design: .rounded))
+                            .foregroundStyle(palette.textPrimary)
                     }
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 9)
-                    .background(palette.coralAccent, in: Capsule())
+                    .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.94))
                 .disabled(activeSongs.isEmpty)
+                .opacity(activeSongs.isEmpty ? 0.45 : 1.0)
 
-                Button {
-                    collectAllAction()
-                } label: {
-                    HStack(spacing: 5) {
-                        Image(systemName: "folder.badge.plus")
-                            .font(.system(size: 12.5, weight: .semibold))
-                        Text("收藏")
-                            .font(.system(size: 13, weight: .bold))
+                if onCollectAllSongs != nil {
+                    Button {
+                        collectAllAction()
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "folder.badge.plus")
+                                .font(.system(size: 12, weight: .semibold))
+                            Text("收藏")
+                                .font(.system(size: 12.5, weight: .bold))
+                        }
+                        .foregroundStyle(palette.coralAccent)
+                        .padding(.horizontal, 11)
+                        .padding(.vertical, 7)
+                        .background(
+                            palette.coralAccent.opacity(palette.isDark ? 0.16 : 0.11),
+                            in: Capsule()
+                        )
                     }
-                    .foregroundStyle(palette.textPrimary)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 9)
-                    .background(palette.elevatedCardSurface, in: Capsule())
+                    .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.94))
+                    .disabled(activeSongs.isEmpty)
                 }
-                .buttonStyle(.plain)
-                .disabled(activeSongs.isEmpty)
             }
         }
     }
@@ -655,34 +660,21 @@ public struct DailyRecommendView: View {
     }
 
     private func dailySongRowCell(song: Song, orderIndex: Int) -> some View {
-        HStack(spacing: 2) {
-            DiscoverSongRow(
-                song: song,
-                orderIndex: orderIndex,
-                isPlaying: DiscoverFormatters.isSameSong(currentSong, song),
-                accentColor: palette.coralAccent,
-                onTap: {
-                    onPlaySongs(song, activeSongs, sourceKey)
-                },
-                onMore: {
-                    onSongMoreClick(song)
-                }
-            )
-
-            if let onToggleFavoriteSong {
-                Button {
-                    BreezeHaptics.selection()
-                    onToggleFavoriteSong(song)
-                } label: {
-                    Image(systemName: song.isFavorite ? "heart.fill" : "heart")
-                        .font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(song.isFavorite ? palette.roseAccent : palette.textTertiary)
-                        .frame(width: 34, height: 36)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(song.isFavorite ? "取消收藏" : "收藏歌曲")
+        DiscoverSongRow(
+            song: song,
+            orderIndex: orderIndex,
+            isPlaying: DiscoverFormatters.isSameSong(currentSong, song),
+            accentColor: palette.coralAccent,
+            onTap: {
+                onPlaySongs(song, activeSongs, sourceKey)
+            },
+            onMore: {
+                onSongMoreClick(song)
+            },
+            onToggleFavorite: onToggleFavoriteSong.map { callback in
+                { callback(song) }
             }
-        }
+        )
     }
 
     private var loadingStateView: some View {
