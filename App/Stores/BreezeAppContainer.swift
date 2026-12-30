@@ -125,6 +125,8 @@ public final class BreezeAppContainer {
     // MARK: - Private Runtime Coordination
 
     @ObservationIgnored private let enableSystemObservers: Bool
+    @ObservationIgnored private let discoverSwrCacheDir: URL
+    @ObservationIgnored private let kugouDiscoverCacheDir: URL
     @ObservationIgnored private var isSyncingPermissions: Bool = false
     @ObservationIgnored private var isSyncingPreferences: Bool = false
     @ObservationIgnored nonisolated(unsafe) private var toastDismissTask: Task<Void, Never>?
@@ -323,6 +325,10 @@ public final class BreezeAppContainer {
         )
 
         // Assign stored properties
+        self.discoverSwrCacheDir = discoverStoreFile.baseDirectory
+        self.kugouDiscoverCacheDir = storageBaseDirectory != nil
+            ? storageBaseDirectory!.appendingPathComponent("KugouKit/Discover", isDirectory: true)
+            : AtomicFileStore.resolveDirectoryURL(for: .applicationSupport(subdirectory: "BreezeMusic/Discover"))
         self.permissionCenter = permissionCenter
         self.themeManager = themeManager
         self.kugouClient = kugouClient
@@ -1251,15 +1257,93 @@ public final class BreezeAppContainer {
             self?.openCarDrivingMode()
         }
 
+        settingsViewModel.usbDirectState = playbackStore.usbDirectState
+        settingsViewModel.onSetUsbDirectEnabled = { [weak self] enabled in
+            self?.playbackStore.setUsbDirectEnabled(enabled)
+        }
+        settingsViewModel.onRefreshUsbDirectDevices = { [weak self] in
+            self?.playbackStore.refreshUsbDirectDevices()
+        }
+        settingsViewModel.applyLivePlaybackControlState(
+            speed: playbackStore.playbackSpeed,
+            pitchSemitones: playbackStore.pitchSemitones,
+            linkPitchToSpeed: playbackStore.linkPitchToSpeed,
+            sleepTimer: playbackStore.sleepTimer
+        )
+        settingsViewModel.onSetPlaybackSpeed = { [weak self] speed in
+            self?.playbackStore.setPlaybackSpeed(speed)
+        }
+        settingsViewModel.onSetPitchSemitones = { [weak self] semitones in
+            self?.playbackStore.setPitchSemitones(semitones)
+        }
+        settingsViewModel.onSetLinkPitchToSpeed = { [weak self] linked in
+            self?.playbackStore.setLinkPitchToSpeed(linked)
+        }
+        settingsViewModel.onResetSpeedAndPitch = { [weak self] in
+            self?.playbackStore.resetSpeedAndPitch()
+        }
+        settingsViewModel.onStartSleepTimer = { [weak self] minutes, stopAfter in
+            self?.playbackStore.engine.startSleepTimer(minutes: minutes, stopAfterCurrentSong: stopAfter)
+        }
+        settingsViewModel.onSetSleepTimerStopAfterCurrentSong = { [weak self] stopAfter in
+            self?.playbackStore.engine.setSleepTimerStopAfterCurrentSong(stopAfter)
+        }
+        settingsViewModel.onCancelSleepTimer = { [weak self] in
+            self?.playbackStore.engine.cancelSleepTimer()
+        }
+        playbackStore.onPlaybackControlStateUpdated = { [weak self] speed, pitch, linked, timer in
+            self?.settingsViewModel.applyLivePlaybackControlState(
+                speed: speed,
+                pitchSemitones: pitch,
+                linkPitchToSpeed: linked,
+                sleepTimer: timer
+            )
+        }
+        playbackStore.onUsbDirectStateUpdated = { [weak self] nextUsbState in
+            guard let self else { return }
+            self.settingsViewModel.usbDirectState = nextUsbState
+            if !self.isSyncingPreferences && self.settingsViewModel.playbackPreferences.usbDirectAudioEnabled != nextUsbState.isPreferenceEnabled {
+                self.isSyncingPreferences = true
+                self.settingsViewModel.playbackPreferences.usbDirectAudioEnabled = nextUsbState.isPreferenceEnabled
+                self.isSyncingPreferences = false
+            }
+        }
+
         settingsViewModel.onFetchExternalCacheBreakdown = { [weak self] in
             let imageMem = Int64(URLCache.shared.currentMemoryUsage)
             let imageDisk = Int64(URLCache.shared.currentDiskUsage)
             let lyricCount = await self?.kugouClient.lyrics.cachedEntryCount() ?? 0
+            let discoverDir = self?.discoverSwrCacheDir
+            let kugouDiscoverDir = self?.kugouDiscoverCacheDir
+            let (discoverBytes, discoverFileCount) = await Task.detached(priority: .utility) { () -> (Int64, Int) in
+                var totalBytes: Int64 = 0
+                var count = 0
+                let fm = FileManager.default
+                for dir in [discoverDir, kugouDiscoverDir].compactMap({ $0 }) {
+                    guard let enumerator = fm.enumerator(
+                        at: dir,
+                        includingPropertiesForKeys: [.isRegularFileKey, .fileSizeKey],
+                        options: [.skipsHiddenFiles]
+                    ) else { continue }
+                    for case let fileURL as URL in enumerator {
+                        guard let values = try? fileURL.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
+                              values.isRegularFile == true else { continue }
+                        totalBytes += Int64(values.fileSize ?? 0)
+                        count += 1
+                    }
+                }
+                return (totalBytes, count)
+            }.value
+            let tagCacheStats = await self?.recommendationCoordinator.tagMetadataCache.cachedEntryCount() ?? 0
             return DetailedCacheStats(
                 imageDiskCacheBytes: imageDisk,
                 imageMemoryCacheBytes: imageMem,
+                swrPlaylistDiskBytes: 0,
+                swrPlaylistCount: 0,
+                swrDiscoverBytes: discoverBytes,
                 lyricCacheCount: lyricCount,
-                lyricEstimatedBytes: Int64(lyricCount) * 6_144
+                lyricEstimatedBytes: Int64(lyricCount) * 6_144,
+                runtimeMetaCacheCount: discoverFileCount + tagCacheStats
             )
         }
 
@@ -1272,6 +1356,17 @@ public final class BreezeAppContainer {
 
         settingsViewModel.onClearExternalMetadataCache = { [weak self] in
             await self?.recommendationCoordinator.tagMetadataCache.clear()
+            let discoverDir = self?.discoverSwrCacheDir
+            let kugouDiscoverDir = self?.kugouDiscoverCacheDir
+            await Task.detached(priority: .utility) {
+                let fm = FileManager.default
+                for dir in [discoverDir, kugouDiscoverDir].compactMap({ $0 }) {
+                    guard let items = try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) else { continue }
+                    for fileURL in items where fileURL.pathExtension.lowercased() == "json" {
+                        try? fm.removeItem(at: fileURL)
+                    }
+                }
+            }.value
         }
 
         settingsViewModel.onClearExternalLyricCache = { [weak self] in
@@ -1391,6 +1486,12 @@ public final class BreezeAppContainer {
             guard let self else {
                 return VipClaimResult(outcome: .failed, message: "应用实例未就绪")
             }
+            guard self.permissionCenter.isEnabledNonisolated(.backgroundPlaybackAndVip) else {
+                return VipClaimResult(outcome: .pending, message: "「后台播放与每日领 VIP」已在权限中心关闭，请前往设置开启")
+            }
+            guard self.permissionCenter.isEnabledNonisolated(.networkAccess) else {
+                return VipClaimResult(outcome: .failed, message: "网络访问权限已关闭，无法执行每日领 VIP")
+            }
             return await self.performDailyVipClaim(triggerSource: "快捷指令自动化")
         }
 
@@ -1415,8 +1516,13 @@ public final class BreezeAppContainer {
             self?.resolveAndPresentSharedMusicText(detection.rawText)
         }
 
-        // 4. ThemeManager -> WidgetKit timeline sync
+        // 4. ThemeManager & LanguageManager -> WidgetKit timeline sync
         themeManager.onThemeChangedForWidgets = {
+            #if canImport(WidgetKit)
+            WidgetCenter.shared.reloadAllTimelines()
+            #endif
+        }
+        BreezeLanguageManager.shared.onLanguageChangedForWidgets = {
             #if canImport(WidgetKit)
             WidgetCenter.shared.reloadAllTimelines()
             #endif
@@ -1550,9 +1656,13 @@ public final class BreezeAppContainer {
                 guard let self else { return }
                 Task { @MainActor [weak self] in
                     guard let self else { return }
-                    await self.recommendationCoordinator.tasteProfileRepository.resetTasteProfile(userId: userId)
+                    await self.recommendationCoordinator.engine.resetCleanSlate(
+                        userId: userId,
+                        tasteProfileRepo: self.recommendationCoordinator.tasteProfileRepository
+                    )
                     await self.syncRecommendationBindingToSettings()
-                    self.showToast("端侧音乐品味画像已重置")
+                    await self.discoverViewModel.refreshAll(forceNetwork: true)
+                    self.showToast("端侧音乐品味画像已净盘重置并刷新推荐")
                 }
             },
             onRefreshFromCloud: { [weak self] in

@@ -4,6 +4,9 @@ import BreezeAudioUnitObjC
 import BreezeCore
 import BreezeDspCore
 import Foundation
+#if canImport(UIKit)
+import UIKit
+#endif
 
 // MARK: - Playback Engine State & Events
 
@@ -43,6 +46,11 @@ public struct BreezePlaybackEngineState: Hashable, Sendable {
     public var playbackSpeed: Float
     public var pitchSemitones: Float
     public var crossfadeSeconds: Int
+    public var manualSkipCrossfadeEnabled: Bool
+    public var fadeOnPlayPauseEnabled: Bool
+    public var isRepeatOneMode: Bool
+    public var isUsbDirectBypassActive: Bool
+    public var activeGraphSampleRateHz: Double
     public var climaxModeEnabled: Bool
     public var isPureBypass: Bool
     public var formatInfo: BreezeAudioFormatInfo?
@@ -59,6 +67,11 @@ public struct BreezePlaybackEngineState: Hashable, Sendable {
         playbackSpeed: Float = 1.0,
         pitchSemitones: Float = 0.0,
         crossfadeSeconds: Int = 0,
+        manualSkipCrossfadeEnabled: Bool = false,
+        fadeOnPlayPauseEnabled: Bool = true,
+        isRepeatOneMode: Bool = false,
+        isUsbDirectBypassActive: Bool = false,
+        activeGraphSampleRateHz: Double = 48_000.0,
         climaxModeEnabled: Bool = false,
         isPureBypass: Bool = true,
         formatInfo: BreezeAudioFormatInfo? = nil,
@@ -74,6 +87,11 @@ public struct BreezePlaybackEngineState: Hashable, Sendable {
         self.playbackSpeed = playbackSpeed
         self.pitchSemitones = pitchSemitones
         self.crossfadeSeconds = max(0, crossfadeSeconds)
+        self.manualSkipCrossfadeEnabled = manualSkipCrossfadeEnabled
+        self.fadeOnPlayPauseEnabled = fadeOnPlayPauseEnabled
+        self.isRepeatOneMode = isRepeatOneMode
+        self.isUsbDirectBypassActive = isUsbDirectBypassActive
+        self.activeGraphSampleRateHz = max(8_000.0, activeGraphSampleRateHz)
         self.climaxModeEnabled = climaxModeEnabled
         self.isPureBypass = isPureBypass
         self.formatInfo = formatInfo
@@ -85,6 +103,7 @@ public struct BreezePlaybackEngineState: Hashable, Sendable {
 public enum BreezePlaybackEvent: Sendable {
     case stateChanged(BreezePlaybackEngineState)
     case trackFinished(song: Song?, stoppedBySleepTimer: Bool)
+    case preloadStandbyRequested(song: Song, remainingMs: Int64)
     case crossfadeTriggerRequested(song: Song, remainingMs: Int64)
     case playbackError(song: Song?, message: String, isCopyrightOrUnavailable: Bool, reachedSkipCap: Bool)
     case hardwareFormatChanged(BreezeAudioFormatInfo)
@@ -116,6 +135,8 @@ private final class DeckState {
         return created
     }
     let pipeline: BreezeAudioDecoderPipeline
+    var gainAVAudioUnit: AVAudioUnit?
+    var gainAudioUnit: BreezeCrossfadeGainAUAudioUnit?
     var song: Song?
     var formatInfo: BreezeAudioFormatInfo?
     var outputFormat: AVAudioFormat?
@@ -124,6 +145,7 @@ private final class DeckState {
     var inFlightBuffers: Int = 0
     var reachedEOF: Bool = false
     var isDecodingNext: Bool = false
+    var isPreloadedStandby: Bool = false
     var feedTask: Task<Void, Never>?
 
     init(slot: DeckSlot, streamCache: StreamDiskCache) {
@@ -160,6 +182,7 @@ public final class BreezeAudioPlayerEngine {
     // Audio graph components (lazily allocated on first playback/graph preparation to avoid 20s+ CoreAudio HAL stalls in idle/test states)
     nonisolated(unsafe) private var _audioEngine: AVAudioEngine?
     nonisolated(unsafe) private var configChangeObserver: NSObjectProtocol?
+    nonisolated(unsafe) private var memoryWarningObserver: NSObjectProtocol?
     private let deckA: DeckState
     private let deckB: DeckState
     private var _deckMixer: AVAudioMixerNode?
@@ -207,11 +230,13 @@ public final class BreezeAudioPlayerEngine {
 
     private var graphPrepared: Bool = false
     private var graphSampleRate: Double = 48_000.0
+    private var isTimePitchConnectedInGraph: Bool = false
     private var activeSlot: DeckSlot = .deckA
 
     // DSP & mix parameters
     private var currentEffectConfig: AudioEffectConfig = AudioEffectConfig()
     private var currentCarOverlay: CarCabinDspOverlay = .disabled
+    private var activeImpulseResponse: ParsedImpulseResponse?
     private var currentReplayGainDb: Float = 0.0
     private var currentPlaybackDuckGain: Float = 1.0
     private var currentNavSpectralDuckActive: Bool = false
@@ -221,12 +246,15 @@ public final class BreezeAudioPlayerEngine {
     private var sleepFadeVolumeScale: Float = 1.0
     private var climaxFadeVolumeScale: Float = 1.0
     private var climaxFadeOutTriggeredForGen: UInt64 = 0
+    private var preloadTriggerDispatchedForGen: UInt64 = 0
     private var crossfadeTriggerDispatchedForGen: UInt64 = 0
+    private var nextTrackDurationHintMs: Int64 = 0
 
     // Background tasks
     nonisolated(unsafe) private var progressTask: Task<Void, Never>?
     nonisolated(unsafe) private var crossfadeTask: Task<Void, Never>?
     nonisolated(unsafe) private var sleepTimerTask: Task<Void, Never>?
+    nonisolated(unsafe) private var idleStandbyReclaimTask: Task<Void, Never>?
 
     public init(streamCache: StreamDiskCache = StreamDiskCache()) {
         self.streamCache = streamCache
@@ -234,14 +262,30 @@ public final class BreezeAudioPlayerEngine {
         self.deckB = DeckState(slot: .deckB, streamCache: streamCache)
         self.ambientHost = BreezeAmbientSynthHost(sampleRate: 48_000.0)
         BreezeMasteringAUAudioUnit.registerComponent()
+        BreezeCrossfadeGainAUAudioUnit.registerComponent()
+        #if canImport(UIKit)
+        memoryWarningObserver = NotificationCenter.default.addObserver(
+            forName: UIApplication.didReceiveMemoryWarningNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                await self?.reclaimIdleStandbyDeck()
+            }
+        }
+        #endif
     }
 
     deinit {
         progressTask?.cancel()
         crossfadeTask?.cancel()
         sleepTimerTask?.cancel()
+        idleStandbyReclaimTask?.cancel()
         if let observer = configChangeObserver {
             NotificationCenter.default.removeObserver(observer)
+        }
+        if let memObs = memoryWarningObserver {
+            NotificationCenter.default.removeObserver(memObs)
         }
         ambientHost.invalidate()
         _audioEngine?.stop()
@@ -257,23 +301,39 @@ public final class BreezeAudioPlayerEngine {
 
     // MARK: - Graph Lifecycle
 
-    private static func normalizeDownstreamGraphSampleRate(_ requestedRate: Double) -> Double {
+    /// Computes downstream `AVAudioEngine` graph sample rate:
+    /// - When `AVAudioUnitTimePitch` is physically bypassed out of the graph (unity 1.0x/0st or USB Direct),
+    ///   passes native Hi-Res / DXD sample rates straight through up to 384 kHz without forced halving;
+    /// - Only folds `>96 kHz` cleanly by integer powers of 2 when `AVAudioUnitTimePitch` is actively inserted
+    ///   (avoiding CoreAudio `-10868` `SetOutputFormat` failures).
+    public static func normalizeDownstreamGraphSampleRate(
+        _ requestedRate: Double,
+        bypassTimePitch: Bool = true
+    ) -> Double {
         guard requestedRate.isFinite, requestedRate >= 8_000.0 else {
             return 48_000.0
         }
         var rate = min(requestedRate, 384_000.0)
-        // AVAudioUnitTimePitch (NewTimePitch) reliably supports up to 96 kHz without throwing -10868;
-        // fold DSD/DXD rates (e.g. 352.8 kHz -> 88.2 kHz, 192/384 kHz -> 96 kHz) cleanly by integer factors.
-        while rate > 96_000.0 {
-            rate *= 0.5
+        if !bypassTimePitch {
+            while rate > 96_000.0 {
+                rate *= 0.5
+            }
         }
         return max(rate, 8_000.0)
     }
 
-    /// Lazily instantiates the custom C++17 `BreezeMasteringAUAudioUnit` and connects the unified `AVAudioEngine` graph.
+    private var shouldBypassTimePitchInGraph: Bool {
+        state.isUsbDirectBypassActive
+            || (abs(state.playbackSpeed - 1.0) < 0.005 && abs(state.pitchSemitones) < 0.005)
+    }
+
+    /// Lazily instantiates the custom C++17 `BreezeMasteringAUAudioUnit` & per-deck `BreezeCrossfadeGainAUAudioUnit`s
+    /// and connects the unified `AVAudioEngine` graph (dynamically bypassing `AVAudioUnitTimePitch` when unity/USB Direct).
     public func prepareAudioGraphIfNeeded(targetSampleRate: Double = 48_000.0) async throws {
-        let safeRate = Self.normalizeDownstreamGraphSampleRate(targetSampleRate)
-        if graphPrepared && abs(safeRate - graphSampleRate) < 1.0 {
+        let bypassTP = shouldBypassTimePitchInGraph
+        let safeRate = Self.normalizeDownstreamGraphSampleRate(targetSampleRate, bypassTimePitch: bypassTP)
+        let topologyMatches = (isTimePitchConnectedInGraph == !bypassTP)
+        if graphPrepared && abs(safeRate - graphSampleRate) < 1.0 && topologyMatches {
             return
         }
 
@@ -286,13 +346,22 @@ public final class BreezeAudioPlayerEngine {
             if self.masteringAVAudioUnit == nil {
                 self.masteringAVAudioUnit = avUnit
                 self.masteringAudioUnit = avUnit.auAudioUnit as? BreezeMasteringAUAudioUnit
-                self.masteringAudioUnit?.dspBypassed = false
+                self.masteringAudioUnit?.dspBypassed = self.state.isUsbDirectBypassActive
+                if let cachedIr = self.activeImpulseResponse {
+                    _ = applyImpulseResponseToMasteringUnit(cachedIr)
+                }
             }
         }
 
+        await ensureDeckGainUnitInstantiated(for: deckA)
+        await ensureDeckGainUnitInstantiated(for: deckB)
+
         guard let masteringAVAudioUnit else { return }
 
-        if graphPrepared && abs(safeRate - graphSampleRate) < 1.0 && masteringAVAudioUnit.engine === audioEngine {
+        if graphPrepared
+            && abs(safeRate - graphSampleRate) < 1.0
+            && (isTimePitchConnectedInGraph == !bypassTP)
+            && masteringAVAudioUnit.engine === audioEngine {
             return
         }
 
@@ -314,14 +383,17 @@ public final class BreezeAudioPlayerEngine {
 
         attachIfNeeded(deckA.playerNode)
         attachIfNeeded(deckB.playerNode)
+        if let gA = deckA.gainAVAudioUnit { attachIfNeeded(gA) }
+        if let gB = deckB.gainAVAudioUnit { attachIfNeeded(gB) }
         attachIfNeeded(deckMixer)
-        attachIfNeeded(timePitchNode)
         attachIfNeeded(masteringAVAudioUnit)
 
         // Preserve already-connected deck inputs to `deckMixer` so an active outgoing crossfade deck
         // is never severed when the incoming deck triggers a downstream sample-rate reconfiguration.
         safeDisconnectOutput(deckMixer)
-        safeDisconnectOutput(timePitchNode)
+        if let tp = _timePitchNode, tp.engine === audioEngine {
+            safeDisconnectOutput(tp)
+        }
         safeDisconnectOutput(masteringAVAudioUnit)
 
         if let oldAmb = ambientSourceNode {
@@ -336,12 +408,22 @@ public final class BreezeAudioPlayerEngine {
 
         connectDeckToMixerIfNeeded(deckA, fallbackFormat: graphFormat)
         connectDeckToMixerIfNeeded(deckB, fallbackFormat: graphFormat)
-        audioEngine.connect(deckMixer, to: timePitchNode, format: graphFormat)
-        audioEngine.connect(timePitchNode, to: masteringAVAudioUnit, format: graphFormat)
+
+        if bypassTP {
+            // Physically disconnect `AVAudioUnitTimePitch` out of the graph so >96kHz up to 384kHz passes natively
+            audioEngine.connect(deckMixer, to: masteringAVAudioUnit, format: graphFormat)
+            isTimePitchConnectedInGraph = false
+        } else {
+            attachIfNeeded(timePitchNode)
+            audioEngine.connect(deckMixer, to: timePitchNode, format: graphFormat)
+            audioEngine.connect(timePitchNode, to: masteringAVAudioUnit, format: graphFormat)
+            isTimePitchConnectedInGraph = true
+        }
         audioEngine.connect(masteringAVAudioUnit, to: mainMixer, format: graphFormat)
         audioEngine.connect(ambNode, to: mainMixer, format: graphFormat)
 
         graphSampleRate = safeRate
+        state.activeGraphSampleRateHz = safeRate
         graphPrepared = true
 
         applyTimePitchSettings()
@@ -355,6 +437,17 @@ public final class BreezeAudioPlayerEngine {
         }
     }
 
+    private func ensureDeckGainUnitInstantiated(for deck: DeckState) async {
+        guard deck.gainAVAudioUnit == nil else { return }
+        if let avUnit = try? await AVAudioUnit.instantiate(
+            with: BreezeCrossfadeGainAUAudioUnit.componentDescription,
+            options: []
+        ), deck.gainAVAudioUnit == nil {
+            deck.gainAVAudioUnit = avUnit
+            deck.gainAudioUnit = avUnit.auAudioUnit as? BreezeCrossfadeGainAUAudioUnit
+        }
+    }
+
     /// Rebuilds the audio graph cleanly and idempotently after `AVAudioSession.mediaServicesWereResetNotification`.
     public func handleMediaServicesReset() async {
         stopPlaybackInternal(keepSongMetadata: true)
@@ -362,17 +455,30 @@ public final class BreezeAudioPlayerEngine {
         if let oldMastering = masteringAVAudioUnit {
             safeDetach(oldMastering)
         }
+        if let oldGA = deckA.gainAVAudioUnit {
+            safeDetach(oldGA)
+        }
+        if let oldGB = deckB.gainAVAudioUnit {
+            safeDetach(oldGB)
+        }
         if let oldAmb = ambientSourceNode {
             safeDetach(oldAmb)
         }
         safeDisconnectOutput(deckA.playerNode)
         safeDisconnectOutput(deckB.playerNode)
         safeDisconnectOutput(deckMixer)
-        safeDisconnectOutput(timePitchNode)
+        if let tp = _timePitchNode {
+            safeDisconnectOutput(tp)
+        }
         audioEngine.reset()
         graphPrepared = false
+        isTimePitchConnectedInGraph = false
         masteringAVAudioUnit = nil
         masteringAudioUnit = nil
+        deckA.gainAVAudioUnit = nil
+        deckA.gainAudioUnit = nil
+        deckB.gainAVAudioUnit = nil
+        deckB.gainAudioUnit = nil
         ambientSourceNode = nil
         try? await prepareAudioGraphIfNeeded(targetSampleRate: graphSampleRate)
     }
@@ -420,33 +526,220 @@ public final class BreezeAudioPlayerEngine {
     private func connectDeckToMixerIfNeeded(_ deck: DeckState, fallbackFormat: AVAudioFormat) {
         attachIfNeeded(deck.playerNode)
         attachIfNeeded(deckMixer)
-        let isConnectedToMixer = audioEngine
-            .outputConnectionPoints(for: deck.playerNode, outputBus: 0)
-            .contains(where: { $0.node === deckMixer })
-        if !isConnectedToMixer {
-            safeDisconnectOutput(deck.playerNode)
-            audioEngine.connect(deck.playerNode, to: deckMixer, format: deck.outputFormat ?? fallbackFormat)
+        let format = deck.outputFormat ?? fallbackFormat
+        if let gainNode = deck.gainAVAudioUnit {
+            attachIfNeeded(gainNode)
+            let playerToGain = audioEngine
+                .outputConnectionPoints(for: deck.playerNode, outputBus: 0)
+                .contains(where: { $0.node === gainNode })
+            let gainToMixer = audioEngine
+                .outputConnectionPoints(for: gainNode, outputBus: 0)
+                .contains(where: { $0.node === deckMixer })
+            if !playerToGain || !gainToMixer {
+                safeDisconnectOutput(deck.playerNode)
+                safeDisconnectOutput(gainNode)
+                audioEngine.connect(deck.playerNode, to: gainNode, format: format)
+                audioEngine.connect(gainNode, to: deckMixer, format: format)
+            }
+        } else {
+            let isConnectedToMixer = audioEngine
+                .outputConnectionPoints(for: deck.playerNode, outputBus: 0)
+                .contains(where: { $0.node === deckMixer })
+            if !isConnectedToMixer {
+                safeDisconnectOutput(deck.playerNode)
+                audioEngine.connect(deck.playerNode, to: deckMixer, format: format)
+            }
+        }
+    }
+
+    private func reconnectDeckFormat(_ deck: DeckState, format: AVAudioFormat) {
+        if deck.playerNode.engine === audioEngine {
+            deck.playerNode.stop()
+        }
+        attachIfNeeded(deck.playerNode)
+        attachIfNeeded(deckMixer)
+        safeDisconnectOutput(deck.playerNode)
+        if let gainNode = deck.gainAVAudioUnit {
+            attachIfNeeded(gainNode)
+            safeDisconnectOutput(gainNode)
+            audioEngine.connect(deck.playerNode, to: gainNode, format: format)
+            audioEngine.connect(gainNode, to: deckMixer, format: format)
+        } else {
+            audioEngine.connect(deck.playerNode, to: deckMixer, format: format)
+        }
+    }
+
+    // MARK: - Standby Deck Ahead-of-Time Preloading & Idle Reclamation
+
+    /// Preloads the upcoming track silently into the standby deck (`D + 5s` ahead of crossfade start)
+    /// so auto-crossfade launches with zero network/decoder latency.
+    public func preloadStandbyDeck(song: Song, source: BreezeAudioSource) async {
+        guard !state.isUsbDirectBypassActive,
+              !state.climaxModeEnabled,
+              !state.sleepTimer.pendingStopAtTrackEnd,
+              !state.sleepTimer.isInFinalFade,
+              crossfadeTask == nil else {
+            return
+        }
+        let targetDeck = standbyDeck
+        if targetDeck.isPreloadedStandby && targetDeck.song?.id == song.id && targetDeck.inFlightBuffers > 0 {
+            return
+        }
+
+        await teardownDeck(targetDeck)
+
+        do {
+            let formatInfo = try await targetDeck.pipeline.open(source: source)
+            let decoderFormat = await targetDeck.pipeline.currentOutputFormat
+            try await prepareAudioGraphIfNeeded(targetSampleRate: max(graphSampleRate, formatInfo.sampleRate))
+
+            if let decoderFormat {
+                let needsReconnect = targetDeck.outputFormat?.sampleRate != decoderFormat.sampleRate
+                    || targetDeck.outputFormat?.channelCount != decoderFormat.channelCount
+                targetDeck.outputFormat = decoderFormat
+                if needsReconnect {
+                    reconnectDeckFormat(targetDeck, format: decoderFormat)
+                }
+            }
+
+            targetDeck.generation &+= 1
+            targetDeck.song = song
+            targetDeck.formatInfo = formatInfo
+            targetDeck.anchorFramePosition = 0
+            targetDeck.reachedEOF = false
+            targetDeck.inFlightBuffers = 0
+            targetDeck.isPreloadedStandby = true
+            targetDeck.gainAudioUnit?.setHeldZero()
+            targetDeck.playerNode.volume = 1.0
+
+            try await primeDeckBuffers(targetDeck, count: Self.targetInFlightBuffers)
+            nextTrackDurationHintMs = formatInfo.durationSeconds > 0
+                ? Int64(formatInfo.durationSeconds * 1000.0)
+                : max(0, song.durationMs)
+            scheduleIdleStandbyReclaim()
+        } catch {
+            await teardownDeck(targetDeck)
+        }
+    }
+
+    /// Reclaims idle standby deck buffers and decoder resources (invoked after 45s idle or iOS memory warning).
+    public func reclaimIdleStandbyDeck() async {
+        guard crossfadeTask == nil else { return }
+        idleStandbyReclaimTask?.cancel()
+        idleStandbyReclaimTask = nil
+        if standbyDeck.song != nil || standbyDeck.inFlightBuffers > 0 || standbyDeck.isPreloadedStandby {
+            await teardownDeck(standbyDeck)
+        }
+    }
+
+    private func scheduleIdleStandbyReclaim() {
+        idleStandbyReclaimTask?.cancel()
+        idleStandbyReclaimTask = Task { @MainActor [weak self] in
+            let delayNs = UInt64(CrossfadePolicy.secondaryIdleReclaimSeconds * 1_000_000_000.0)
+            try? await Task.sleep(nanoseconds: delayNs)
+            guard let self, !Task.isCancelled else { return }
+            if self.crossfadeTask == nil && (!self.state.isPlaying || self.standbyDeck.isPreloadedStandby) {
+                await self.reclaimIdleStandbyDeck()
+            }
         }
     }
 
     // MARK: - Loading, Playback & True Dual-Deck Crossfade
 
     /// Loads a song into the active (or standby crossfade) deck and optionally starts playback immediately.
+    /// - Parameter crossfadeDurationOverrideMs: Explicit crossfade duration in ms (e.g. `1000ms` for manual-skip crossfade
+    ///   or short-track-adapted auto crossfade). When `nil`, falls back to `CrossfadePolicy.computeEffectiveAutoCrossfadeMs`.
     public func loadAndPlay(
         song: Song,
         source: BreezeAudioSource,
         startPositionMs: Int64 = 0,
         autoPlay: Bool = true,
-        allowCrossfade: Bool = false
+        allowCrossfade: Bool = false,
+        crossfadeDurationOverrideMs: Int64? = nil
     ) async {
-        let shouldCrossfade = allowCrossfade
-            && state.crossfadeSeconds > 0
+        let effectiveCrossfadeMs: Int64
+        if allowCrossfade
+            && !state.isUsbDirectBypassActive
+            && !state.sleepTimer.pendingStopAtTrackEnd
+            && !state.sleepTimer.isInFinalFade
             && state.isPlaying
             && autoPlay
-            && activeDeck.playerNode.isPlaying
+            && activeDeck.playerNode.isPlaying {
+            if let overrideMs = crossfadeDurationOverrideMs {
+                effectiveCrossfadeMs = min(max(overrideMs, 0), Int64(CrossfadePolicy.maxCrossfadeSeconds) * 1000)
+            } else {
+                effectiveCrossfadeMs = CrossfadePolicy.computeEffectiveAutoCrossfadeMs(
+                    configuredSeconds: state.crossfadeSeconds,
+                    currentDurationMs: state.durationMs,
+                    nextDurationMs: max(song.durationMs, nextTrackDurationHintMs),
+                    isRepeatOne: state.isRepeatOneMode,
+                    climaxModeEnabled: state.climaxModeEnabled,
+                    sleepPendingStopAtTrackEnd: state.sleepTimer.pendingStopAtTrackEnd || state.sleepTimer.isInFinalFade,
+                    usbDirectActive: state.isUsbDirectBypassActive
+                )
+            }
+        } else {
+            effectiveCrossfadeMs = 0
+        }
 
+        let shouldCrossfade = effectiveCrossfadeMs > 0
         let targetDeck = shouldCrossfade ? standbyDeck : activeDeck
         let previousDeck = shouldCrossfade ? activeDeck : nil
+
+        // Fast-path: zero-latency crossfade launch when standby deck was already preloaded at D + 5s
+        if shouldCrossfade,
+           let previousDeck,
+           startPositionMs == 0,
+           !state.climaxModeEnabled,
+           targetDeck.isPreloadedStandby,
+           targetDeck.song?.id == song.id,
+           let preloadedInfo = targetDeck.formatInfo,
+           targetDeck.inFlightBuffers > 0 {
+            do {
+                targetDeck.isPreloadedStandby = false
+                targetDeck.song = song
+                if let gain = song.replayGainDb, gain.isFinite {
+                    currentReplayGainDb = Float(gain)
+                } else {
+                    currentReplayGainDb = 0.0
+                }
+                pushDspParamsToAudioUnit()
+
+                activeSlot = targetDeck.slot
+                try ensureEngineRunning()
+                targetDeck.playerNode.volume = 1.0
+                if targetDeck.playerNode.engine === audioEngine {
+                    targetDeck.playerNode.play()
+                }
+                startCrossfadeEnvelope(
+                    outgoing: previousDeck,
+                    incoming: targetDeck,
+                    durationMs: effectiveCrossfadeMs
+                )
+
+                let durationMs = preloadedInfo.durationSeconds > 0
+                    ? Int64(preloadedInfo.durationSeconds * 1000.0)
+                    : max(0, song.durationMs)
+                climaxFadeOutTriggeredForGen = 0
+                preloadTriggerDispatchedForGen = 0
+                crossfadeTriggerDispatchedForGen = 0
+                nextTrackDurationHintMs = 0
+                state.currentSong = song
+                state.formatInfo = preloadedInfo
+                state.durationMs = durationMs
+                state.positionMs = 0
+                state.bufferedPositionMs = await targetDeck.pipeline.bufferedDurationMs()
+                state.isBuffering = false
+                state.isPlaying = true
+                state.consecutiveUnavailableSkips = 0
+                startProgressLoop()
+                onEvent?(.hardwareFormatChanged(preloadedInfo))
+                emitState()
+                return
+            } catch {
+                await teardownDeck(targetDeck)
+            }
+        }
 
         state.isBuffering = true
         emitState()
@@ -463,13 +756,7 @@ public final class BreezeAudioPlayerEngine {
                     || targetDeck.outputFormat?.channelCount != decoderFormat.channelCount
                 targetDeck.outputFormat = decoderFormat
                 if needsReconnect {
-                    if targetDeck.playerNode.engine === audioEngine {
-                        targetDeck.playerNode.stop()
-                    }
-                    attachIfNeeded(targetDeck.playerNode)
-                    attachIfNeeded(deckMixer)
-                    safeDisconnectOutput(targetDeck.playerNode)
-                    audioEngine.connect(targetDeck.playerNode, to: deckMixer, format: decoderFormat)
+                    reconnectDeckFormat(targetDeck, format: decoderFormat)
                 }
             }
 
@@ -492,6 +779,7 @@ public final class BreezeAudioPlayerEngine {
             targetDeck.formatInfo = formatInfo
             targetDeck.reachedEOF = false
             targetDeck.inFlightBuffers = 0
+            targetDeck.isPreloadedStandby = false
             targetDeck.feedTask?.cancel()
             targetDeck.feedTask = nil
             if targetDeck.playerNode.engine === audioEngine {
@@ -503,9 +791,11 @@ public final class BreezeAudioPlayerEngine {
                 crossfadeTask = nil
                 await teardownDeck(standbyDeck)
                 masteringAudioUnit?.resetDspState()
+                targetDeck.gainAudioUnit?.resetToUnity()
                 targetDeck.playerNode.volume = 1.0
             } else {
-                targetDeck.playerNode.volume = 0.0
+                targetDeck.gainAudioUnit?.setHeldZero()
+                targetDeck.playerNode.volume = (targetDeck.gainAudioUnit != nil) ? 1.0 : 0.0
             }
 
             if let gain = song.replayGainDb, gain.isFinite {
@@ -531,7 +821,7 @@ public final class BreezeAudioPlayerEngine {
                 startCrossfadeEnvelope(
                     outgoing: previousDeck,
                     incoming: targetDeck,
-                    durationSeconds: TimeInterval(state.crossfadeSeconds)
+                    durationMs: effectiveCrossfadeMs
                 )
             } else {
                 activeSlot = targetDeck.slot
@@ -547,6 +837,9 @@ public final class BreezeAudioPlayerEngine {
                     } else {
                         climaxFadeVolumeScale = 1.0
                         updateDeckMixerVolume()
+                        if state.fadeOnPlayPauseEnabled && !state.isUsbDirectBypassActive {
+                            masteringAudioUnit?.requestAntiPopFadeIn(durationMs: 48)
+                        }
                         if targetDeck.playerNode.engine === audioEngine {
                             targetDeck.playerNode.play()
                         }
@@ -555,7 +848,9 @@ public final class BreezeAudioPlayerEngine {
             }
 
             climaxFadeOutTriggeredForGen = 0
+            preloadTriggerDispatchedForGen = 0
             crossfadeTriggerDispatchedForGen = 0
+            nextTrackDurationHintMs = 0
             state.currentSong = song
             state.formatInfo = formatInfo
             state.durationMs = durationMs
@@ -602,6 +897,9 @@ public final class BreezeAudioPlayerEngine {
         do {
             try ensureEngineRunning()
             if !node.isPlaying {
+                if state.fadeOnPlayPauseEnabled && !state.isUsbDirectBypassActive {
+                    masteringAudioUnit?.requestAntiPopFadeIn(durationMs: 65)
+                }
                 node.play()
             }
             state.isPlaying = true
@@ -620,14 +918,31 @@ public final class BreezeAudioPlayerEngine {
     }
 
     public func pause() {
+        let hadCrossfade = crossfadeTask != nil
+        crossfadeTask?.cancel()
+        crossfadeTask = nil
         if let engine = _audioEngine {
-            if let activeNode = activeDeck.existingPlayerNode, activeNode.engine === engine && activeNode.isPlaying {
-                activeNode.pause()
+            if let activeNode = activeDeck.existingPlayerNode, activeNode.engine === engine {
+                if activeNode.isPlaying {
+                    activeNode.pause()
+                }
+                if hadCrossfade {
+                    activeNode.volume = 1.0
+                    activeDeck.gainAudioUnit?.resetToUnity()
+                }
             }
             if let standbyNode = standbyDeck.existingPlayerNode, standbyNode.engine === engine && standbyNode.isPlaying {
                 standbyNode.pause()
             }
         }
+        if hadCrossfade {
+            let outgoing = standbyDeck
+            outgoing.gainAudioUnit?.setHeldZero()
+            Task { @MainActor [weak self] in
+                await self?.teardownDeck(outgoing)
+            }
+        }
+        scheduleIdleStandbyReclaim()
         state.isPlaying = false
         pauseEngineIfIdle()
         emitState()
@@ -652,12 +967,23 @@ public final class BreezeAudioPlayerEngine {
         let clampedMs = min(max(0, targetMs), max(0, state.durationMs))
         let wasPlaying = state.isPlaying
 
+        if crossfadeTask != nil {
+            crossfadeTask?.cancel()
+            crossfadeTask = nil
+            standbyDeck.gainAudioUnit?.setHeldZero()
+            await teardownDeck(standbyDeck)
+        }
+        preloadTriggerDispatchedForGen = 0
+        crossfadeTriggerDispatchedForGen = 0
+
         deck.generation &+= 1
         deck.feedTask?.cancel()
         deck.feedTask = nil
         if deck.playerNode.engine === audioEngine {
             deck.playerNode.stop()
+            deck.playerNode.volume = 1.0
         }
+        deck.gainAudioUnit?.resetToUnity()
         deck.inFlightBuffers = 0
         deck.reachedEOF = false
         masteringAudioUnit?.resetDspState()
@@ -671,6 +997,9 @@ public final class BreezeAudioPlayerEngine {
             state.bufferedPositionMs = await deck.pipeline.bufferedDurationMs()
             if wasPlaying && deck.playerNode.engine === audioEngine {
                 try ensureEngineRunning()
+                if state.fadeOnPlayPauseEnabled && !state.isUsbDirectBypassActive {
+                    masteringAudioUnit?.requestAntiPopFadeIn(durationMs: 40)
+                }
                 deck.playerNode.play()
             }
             emitState()
@@ -686,12 +1015,13 @@ public final class BreezeAudioPlayerEngine {
         }
     }
 
-    // MARK: - Speed, Pitch, Crossfade, Climax & ReplayGain Controls
+    // MARK: - Speed, Pitch, Crossfade, Climax, Convolver & USB Direct Controls
 
     public func setPlaybackSpeed(_ speed: Float) {
         let clamped = speed.isFinite ? min(max(speed, 0.5), 2.0) : 1.0
         state.playbackSpeed = clamped
         applyTimePitchSettings()
+        reconfigureTopologyIfTimePitchEligibilityChanged()
         emitState()
     }
 
@@ -699,12 +1029,32 @@ public final class BreezeAudioPlayerEngine {
         let clamped = semitones.isFinite ? min(max(semitones, -12.0), 12.0) : 0.0
         state.pitchSemitones = clamped
         applyTimePitchSettings()
+        reconfigureTopologyIfTimePitchEligibilityChanged()
         emitState()
     }
 
     public func setCrossfadeSeconds(_ seconds: Int) {
-        state.crossfadeSeconds = min(max(seconds, 0), 12)
+        state.crossfadeSeconds = min(max(seconds, CrossfadePolicy.minCrossfadeSeconds), CrossfadePolicy.maxCrossfadeSeconds)
         emitState()
+    }
+
+    public func setManualSkipCrossfadeEnabled(_ enabled: Bool) {
+        state.manualSkipCrossfadeEnabled = enabled
+        emitState()
+    }
+
+    public func setFadeOnPlayPauseEnabled(_ enabled: Bool) {
+        state.fadeOnPlayPauseEnabled = enabled
+        emitState()
+    }
+
+    public func setRepeatOneMode(_ isRepeatOne: Bool) {
+        state.isRepeatOneMode = isRepeatOne
+        emitState()
+    }
+
+    public func setNextTrackDurationHintMs(_ durationMs: Int64) {
+        nextTrackDurationHintMs = max(0, durationMs)
     }
 
     public func setClimaxModeEnabled(_ enabled: Bool) {
@@ -714,6 +1064,90 @@ public final class BreezeAudioPlayerEngine {
         emitState()
     }
 
+    /// Loads or clears a decoded `.irs`/`.wav` impulse response into the C++17 513-bin UPOLS stereo convolver.
+    @discardableResult
+    public func setImpulseResponse(_ ir: ParsedImpulseResponse?) -> Bool {
+        activeImpulseResponse = ir
+        guard let ir else {
+            masteringAudioUnit?.clearImpulseResponse()
+            pushDspParamsToAudioUnit()
+            emitState()
+            return true
+        }
+        let ok = applyImpulseResponseToMasteringUnit(ir)
+        pushDspParamsToAudioUnit()
+        emitState()
+        return ok
+    }
+
+    public func clearImpulseResponse() {
+        _ = setImpulseResponse(nil)
+    }
+
+    private func applyImpulseResponseToMasteringUnit(_ ir: ParsedImpulseResponse) -> Bool {
+        guard let unit = masteringAudioUnit, ir.frameCount > 0 else {
+            return ir.frameCount > 0
+        }
+        let count = UInt32(ir.frameCount)
+        let ok = ir.leftTaps.withUnsafeBufferPointer { leftBuf in
+            ir.rightTaps.withUnsafeBufferPointer { rightBuf in
+                guard let lPtr = leftBuf.baseAddress else { return false }
+                return unit.setImpulseResponse(
+                    left: lPtr,
+                    right: rightBuf.baseAddress,
+                    count: count,
+                    sampleRate: Double(ir.sampleRateHz)
+                )
+            }
+        }
+        return ok
+    }
+
+    /// Non-destructively activates or deactivates iOS USB DAC Direct bypass:
+    /// - Preserves user `AudioEffectConfig` untouched;
+    /// - Hard-bypasses 64-bit DSP, loudness, and crossfade while active;
+    /// - Physically removes `AVAudioUnitTimePitch` from the graph to unlock native `>96kHz` up to `384kHz`.
+    public func setUsbDirectBypass(_ active: Bool, preferredSampleRateHz: Double? = nil) async {
+        let changed = (state.isUsbDirectBypassActive != active)
+        state.isUsbDirectBypassActive = active
+
+        if active {
+            if crossfadeTask != nil {
+                crossfadeTask?.cancel()
+                crossfadeTask = nil
+                activeDeck.gainAudioUnit?.armSmoothRestoreToUnity(durationMs: 32)
+                standbyDeck.gainAudioUnit?.setHeldZero()
+                await teardownDeck(standbyDeck)
+            }
+            masteringAudioUnit?.dspBypassed = true
+        } else {
+            masteringAudioUnit?.dspBypassed = false
+        }
+
+        if graphPrepared {
+            let targetRate = preferredSampleRateHz
+                ?? activeDeck.formatInfo?.sampleRate
+                ?? graphSampleRate
+            if changed || (active && abs(targetRate - graphSampleRate) > 1.0) {
+                try? await prepareAudioGraphIfNeeded(targetSampleRate: targetRate)
+            }
+        }
+
+        pushDspParamsToAudioUnit()
+        refreshPowerOptimizationPolicy()
+        emitState()
+    }
+
+    private func reconfigureTopologyIfTimePitchEligibilityChanged() {
+        guard graphPrepared else { return }
+        let wantBypassTP = shouldBypassTimePitchInGraph
+        guard isTimePitchConnectedInGraph != !wantBypassTP else { return }
+        let targetRate = activeDeck.formatInfo?.sampleRate ?? graphSampleRate
+        Task { @MainActor [weak self] in
+            try? await self?.prepareAudioGraphIfNeeded(targetSampleRate: targetRate)
+        }
+    }
+
     public func setReplayGainDb(_ gainDb: Float) {
         currentReplayGainDb = gainDb.isFinite ? min(max(gainDb, -15.0), 12.0) : 0.0
         pushDspParamsToAudioUnit()
@@ -721,6 +1155,15 @@ public final class BreezeAudioPlayerEngine {
 
     public func resetConsecutiveSkipCounter() {
         state.consecutiveUnavailableSkips = 0
+    }
+
+    /// Records an upstream (e.g. URL resolution) copyright/unavailable skip failure and returns
+    /// `true` once `maxConsecutiveUnavailableSkips` is reached so callers can halt skip loops.
+    @discardableResult
+    public func recordUnavailableSkipFailure() -> Bool {
+        state.consecutiveUnavailableSkips += 1
+        emitState()
+        return state.consecutiveUnavailableSkips >= Self.maxConsecutiveUnavailableSkips
     }
 
     // MARK: - 64-bit DSP, Car Cabin Overlay, Ducking & Telemetry
@@ -1048,39 +1491,65 @@ public final class BreezeAudioPlayerEngine {
     private func startCrossfadeEnvelope(
         outgoing: DeckState,
         incoming: DeckState,
-        durationSeconds: TimeInterval
+        durationMs: Int64
     ) {
         crossfadeTask?.cancel()
-        let totalDur = max(0.3, durationSeconds)
-        let startTime = Date()
+        idleStandbyReclaimTask?.cancel()
+        let clampedMs = min(max(durationMs, 150), Int64(CrossfadePolicy.maxCrossfadeSeconds) * 1000)
         let outgoingGen = outgoing.generation
         let incomingGen = incoming.generation
 
+        if let outGain = outgoing.gainAudioUnit, let inGain = incoming.gainAudioUnit {
+            // Pure audio-thread 64-bit sample-accurate equal-power sin/cos crossfade + 420ms silence drain tail
+            outgoing.playerNode.volume = 1.0
+            incoming.playerNode.volume = 1.0
+            outGain.armEqualPowerFadeOut(durationMs: Int32(clampedMs))
+            inGain.armEqualPowerFadeIn(durationMs: Int32(clampedMs))
+
+            crossfadeTask = Task { @MainActor [weak self] in
+                let totalWaitMs = clampedMs + CrossfadePolicy.silenceDrainTailMs
+                try? await Task.sleep(nanoseconds: UInt64(totalWaitMs) * 1_000_000)
+                guard let self, !Task.isCancelled else { return }
+                if incoming.generation == incomingGen {
+                    incoming.gainAudioUnit?.resetToUnity()
+                }
+                if outgoing.generation == outgoingGen {
+                    await self.teardownDeck(outgoing)
+                }
+                self.crossfadeTask = nil
+            }
+            return
+        }
+
+        // Fallback safety envelope when AUv3 gain nodes are unavailable
+        let totalDur = max(0.15, Double(clampedMs) / 1000.0)
+        let startTime = Date()
         crossfadeTask = Task { @MainActor [weak self] in
             while !Task.isCancelled {
                 guard self != nil else { return }
                 let elapsed = Date().timeIntervalSince(startTime)
-                let progress = min(max(elapsed / totalDur, 0.0), 1.0)
-                // Equal-power raised-cosine crossfade curve
-                let angle = progress * (.pi * 0.5)
+                let progress = Float(min(max(elapsed / totalDur, 0.0), 1.0))
+                let (outG, inG) = CrossfadePolicy.computeEqualPowerGains(progress: progress)
                 if outgoing.generation == outgoingGen {
-                    outgoing.playerNode.volume = Float(cos(angle))
+                    outgoing.playerNode.volume = outG
                 }
                 if incoming.generation == incomingGen {
-                    incoming.playerNode.volume = Float(sin(angle))
+                    incoming.playerNode.volume = inG
                 }
                 if progress >= 1.0 {
                     break
                 }
-                try? await Task.sleep(nanoseconds: 16_666_666) // ~60 Hz
+                try? await Task.sleep(nanoseconds: 16_666_666)
             }
-            guard let self else { return }
+            try? await Task.sleep(nanoseconds: UInt64(CrossfadePolicy.silenceDrainTailMs) * 1_000_000)
+            guard let self, !Task.isCancelled else { return }
             if incoming.generation == incomingGen {
                 incoming.playerNode.volume = 1.0
             }
             if outgoing.generation == outgoingGen {
                 await self.teardownDeck(outgoing)
             }
+            self.crossfadeTask = nil
         }
     }
 
@@ -1139,17 +1608,33 @@ public final class BreezeAudioPlayerEngine {
                         }
                     }
 
-                    // Crossfade pre-trigger signal near track end
-                    if self.state.crossfadeSeconds > 0,
-                       !self.state.climaxModeEnabled,
-                       let song = deck.song,
-                       self.state.durationMs > 0,
-                       self.crossfadeTriggerDispatchedForGen != deck.generation {
-                        let remainingMs = self.state.durationMs - clampedPos
-                        let thresholdMs = Int64(self.state.crossfadeSeconds) * 1000
-                        if remainingMs > 200 && remainingMs <= thresholdMs {
-                            self.crossfadeTriggerDispatchedForGen = deck.generation
-                            self.onEvent?(.crossfadeTriggerRequested(song: song, remainingMs: remainingMs))
+                    // Standby D+5s preload + Short-track-adapted crossfade pre-trigger signal near track end
+                    if let song = deck.song, self.state.durationMs > 0 {
+                        let effectiveXfadeMs = CrossfadePolicy.computeEffectiveAutoCrossfadeMs(
+                            configuredSeconds: self.state.crossfadeSeconds,
+                            currentDurationMs: self.state.durationMs,
+                            nextDurationMs: self.nextTrackDurationHintMs,
+                            isRepeatOne: self.state.isRepeatOneMode,
+                            climaxModeEnabled: self.state.climaxModeEnabled,
+                            sleepPendingStopAtTrackEnd: self.state.sleepTimer.pendingStopAtTrackEnd
+                                || self.state.sleepTimer.isInFinalFade,
+                            usbDirectActive: self.state.isUsbDirectBypassActive
+                        )
+                        if effectiveXfadeMs > 0 {
+                            let remainingMs = self.state.durationMs - clampedPos
+                            let preloadThresholdMs = effectiveXfadeMs + CrossfadePolicy.secondaryPreloadLeadMs
+                            if remainingMs > effectiveXfadeMs
+                                && remainingMs <= preloadThresholdMs
+                                && self.preloadTriggerDispatchedForGen != deck.generation {
+                                self.preloadTriggerDispatchedForGen = deck.generation
+                                self.onEvent?(.preloadStandbyRequested(song: song, remainingMs: remainingMs))
+                            }
+                            if remainingMs > 200
+                                && remainingMs <= effectiveXfadeMs
+                                && self.crossfadeTriggerDispatchedForGen != deck.generation {
+                                self.crossfadeTriggerDispatchedForGen = deck.generation
+                                self.onEvent?(.crossfadeTriggerRequested(song: song, remainingMs: remainingMs))
+                            }
                         }
                     }
 
@@ -1172,8 +1657,10 @@ public final class BreezeAudioPlayerEngine {
             }
             node.volume = 1.0
         }
+        deck.gainAudioUnit?.resetToUnity()
         deck.inFlightBuffers = 0
         deck.reachedEOF = false
+        deck.isPreloadedStandby = false
         deck.song = nil
         deck.formatInfo = nil
         await deck.pipeline.close()
@@ -1207,6 +1694,10 @@ public final class BreezeAudioPlayerEngine {
         dB.inFlightBuffers = 0
         dA.reachedEOF = false
         dB.reachedEOF = false
+        dA.isPreloadedStandby = false
+        dB.isPreloadedStandby = false
+        dA.gainAudioUnit?.resetToUnity()
+        dB.gainAudioUnit?.resetToUnity()
         dA.song = nil
         dB.song = nil
         dA.formatInfo = nil
@@ -1248,16 +1739,20 @@ public final class BreezeAudioPlayerEngine {
             playbackDuckGain: currentPlaybackDuckGain,
             navSpectralDuckActive: currentNavSpectralDuckActive
         )
-        masteringAudioUnit?.dspBypassed = false
+        masteringAudioUnit?.dspBypassed = state.isUsbDirectBypassActive
         masteringAudioUnit?.update(mapped)
-        state.isPureBypass = masteringAudioUnit?.isPureBypass
-            ?? AudioEffectParameterMapper.isPureBypass(
-                config: currentEffectConfig,
-                carCabinOverlay: currentCarOverlay,
-                trackReplayGainDb: currentReplayGainDb,
-                playbackDuckGain: currentPlaybackDuckGain,
-                navSpectralDuckActive: currentNavSpectralDuckActive
-            )
+        if state.isUsbDirectBypassActive {
+            state.isPureBypass = true
+        } else {
+            state.isPureBypass = masteringAudioUnit?.isPureBypass
+                ?? AudioEffectParameterMapper.isPureBypass(
+                    config: currentEffectConfig,
+                    carCabinOverlay: currentCarOverlay,
+                    trackReplayGainDb: currentReplayGainDb,
+                    playbackDuckGain: currentPlaybackDuckGain,
+                    navSpectralDuckActive: currentNavSpectralDuckActive
+                )
+        }
     }
 
     private func refreshPowerOptimizationPolicy() {

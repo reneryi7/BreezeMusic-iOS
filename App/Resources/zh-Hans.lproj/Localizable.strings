@@ -1,0 +1,8 @@
+/* BreezeMusic-iOS Base Localizable Strings (Simplified Chinese) */
+"app.name" = "微风音乐";
+"tab.discover" = "发现";
+"tab.library" = "我的";
+"action.play_all" = "播放全部";
+"action.search" = "搜索";
+"action.settings" = "设置";
+"action.recognize" = "听歌识曲";

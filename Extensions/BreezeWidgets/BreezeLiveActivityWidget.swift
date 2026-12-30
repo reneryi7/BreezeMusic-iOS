@@ -154,6 +154,7 @@ private struct BreezeLockScreenLiveLyricBanner: View {
         let accent = Color(argbHex: state.accentHex)
         let cleanLyric = state.currentLine.trimmingCharacters(in: .whitespacesAndNewlines)
         let cleanTrans = state.translationLine.trimmingCharacters(in: .whitespacesAndNewlines)
+        let isEnglish = BreezeLanguageManager.readSharedLanguageMode().resolveIsEnglish()
 
         HStack(spacing: 12) {
             Capsule(style: .continuous)
@@ -184,7 +185,11 @@ private struct BreezeLockScreenLiveLyricBanner: View {
                         .lineLimit(1)
                 }
 
-                Text(cleanLyric.isEmpty ? "♪  微风音乐正在播放  ♪" : cleanLyric)
+                Text(
+                    cleanLyric.isEmpty
+                        ? breezeText("♪  微风音乐正在播放  ♪", "♪  Now Playing on BreezeMusic  ♪", isEnglish: isEnglish)
+                        : cleanLyric
+                )
                     .font(.system(size: 15.5, weight: .bold))
                     .foregroundStyle(.white)
                     .lineLimit(2)

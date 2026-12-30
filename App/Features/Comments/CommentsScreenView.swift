@@ -204,7 +204,9 @@ public final class CommentsViewModel {
     public func postComment(
         content: String,
         replyToCommentId: String? = nil,
-        replyToUserName: String? = nil
+        replyToUserName: String? = nil,
+        rootCommentId: String? = nil,
+        replyToContent: String? = nil
     ) async -> SongComment? {
         let trimmed = content.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, !isPosting else { return nil }
@@ -218,7 +220,9 @@ public final class CommentsViewModel {
                     for: song,
                     content: trimmed,
                     replyToCommentId: replyToCommentId,
-                    replyToUserName: replyToUserName
+                    replyToUserName: replyToUserName,
+                    rootCommentId: rootCommentId,
+                    replyToContent: replyToContent
                 )
             } else {
                 created = try await kugouClient.comments.postResourceComment(
@@ -227,11 +231,14 @@ public final class CommentsViewModel {
                     resourceName: source.title,
                     content: trimmed,
                     replyToCommentId: replyToCommentId,
-                    replyToUserName: replyToUserName
+                    replyToUserName: replyToUserName,
+                    rootCommentId: rootCommentId,
+                    replyToContent: replyToContent
                 )
             }
 
-            if let replyId = replyToCommentId,
+            let lookupId = rootCommentId ?? replyToCommentId
+            if let replyId = lookupId,
                let rootIdx = comments.firstIndex(where: { $0.id == replyId || $0.replies.contains(where: { $0.id == replyId }) }) {
                 comments[rootIdx].replies.insert(created, at: 0)
                 comments[rootIdx].replyCount += 1
@@ -252,23 +259,33 @@ public final class CommentsViewModel {
     public func toggleLike(commentId: String) async {
         guard !commentId.isEmpty else { return }
         var targetLiked = true
+        let specialCid = findSpecialChildId(for: commentId)
         applyLikeMutation(commentId: commentId) { current in
             targetLiked = !current
             return targetLiked
         }
         BreezeHaptics.lightImpact()
 
-        if let song = source.songForApi {
-            do {
-                let ok = try await kugouClient.comments.likeSongComment(song: song, commentId: commentId, like: targetLiked)
-                if !ok {
-                    applyLikeMutation(commentId: commentId) { _ in !targetLiked }
-                    toastMessage = "点赞失败，请确认登录状态"
-                }
-            } catch {
-                applyLikeMutation(commentId: commentId) { _ in !targetLiked }
-                toastMessage = error.localizedDescription
+        do {
+            let ok: Bool
+            if let song = source.songForApi {
+                ok = try await kugouClient.comments.likeSongComment(song: song, commentId: commentId, like: targetLiked)
+            } else {
+                ok = try await kugouClient.comments.likeResourceComment(
+                    targetType: source.targetType,
+                    resourceId: source.resourceId,
+                    commentId: commentId,
+                    like: targetLiked,
+                    specialChildId: specialCid
+                )
             }
+            if !ok {
+                applyLikeMutation(commentId: commentId) { _ in !targetLiked }
+                toastMessage = "点赞失败，请确认登录状态"
+            }
+        } catch {
+            applyLikeMutation(commentId: commentId) { _ in !targetLiked }
+            toastMessage = error.localizedDescription
         }
     }
 
@@ -306,17 +323,35 @@ public final class CommentsViewModel {
     }
 
     public func fetchFloorReplies(rootComment: SongComment, page: Int) async -> [SongComment] {
-        guard let song = source.songForApi else {
-            return page == 1 ? rootComment.replies : []
+        if let song = source.songForApi {
+            return (try? await kugouClient.comments.fetchSongCommentReplies(
+                for: song,
+                commentId: rootComment.id,
+                page: page,
+                pageSize: 30,
+                specialChildId: rootComment.specialChildId
+            )) ?? []
         }
-        let fetched = (try? await kugouClient.comments.fetchSongCommentReplies(
-            for: song,
+        return (try? await kugouClient.comments.fetchResourceCommentReplies(
+            targetType: source.targetType,
+            resourceId: source.resourceId,
             commentId: rootComment.id,
             page: page,
             pageSize: 30,
             specialChildId: rootComment.specialChildId
-        )) ?? []
-        return fetched
+        )) ?? (page == 1 ? rootComment.replies : [])
+    }
+
+    private func findSpecialChildId(for commentId: String) -> String {
+        if let c = comments.first(where: { $0.id == commentId }) {
+            return c.specialChildId
+        }
+        for c in comments {
+            if let r = c.replies.first(where: { $0.id == commentId }) {
+                return r.specialChildId.isEmpty ? c.specialChildId : r.specialChildId
+            }
+        }
+        return ""
     }
 
     public func syncFloorReplies(rootId: String, actualCount: Int, latestReplies: [SongComment]) {
@@ -419,6 +454,7 @@ public struct ResourceCommentsScreenView: View {
 
 private struct UnifiedThreeTierCommentsStage: View {
     @Environment(\.breezeIsDarkTheme) private var isDark
+    @Environment(\.breezeIsEnglishUI) private var isEnglish
     @Environment(\.breezeAdaptiveLayout) private var adaptiveLayout
     @Environment(\.dismiss) private var dismiss
 
@@ -429,7 +465,7 @@ private struct UnifiedThreeTierCommentsStage: View {
     // 0ms synchronous cache resolution from CoverPaletteExtractor
     @State private var extractedMesh: CoverMeshColors?
     @State private var inputText: String = ""
-    @State private var replyTarget: (commentId: String, userName: String)?
+    @State private var replyTarget: (commentId: String, userName: String, content: String)?
     @State private var showEmojiPicker: Bool = false
     @State private var activeFloorRoot: SongComment?
     @State private var activeDialogueChain: CommentConversationChain?
@@ -459,7 +495,10 @@ private struct UnifiedThreeTierCommentsStage: View {
     var body: some View {
         let pal = commentPalette
         let sortTabs: [BreezeSlidingCategoryTabItem<CommentSortOrder>] = CommentSortOrder.allCases.map { order in
-            BreezeSlidingCategoryTabItem(key: order, label: order.label, accentColor: pal.accent)
+            let title = order == .hot
+                ? breezeText("最热", "Top", isEnglish: isEnglish)
+                : breezeText("最新", "Latest", isEnglish: isEnglish)
+            return BreezeSlidingCategoryTabItem(key: order, label: title, accentColor: pal.accent)
         }
 
         ZStack {
@@ -479,7 +518,7 @@ private struct UnifiedThreeTierCommentsStage: View {
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.88))
-                    .accessibilityLabel("返回")
+                    .accessibilityLabel(breezeText("返回", "Back", isEnglish: isEnglish))
 
                     BreezeLibraryArtworkView(
                         urlString: viewModel.source.coverUrl,
@@ -580,7 +619,7 @@ private struct UnifiedThreeTierCommentsStage: View {
                                     palette: pal,
                                     currentUserId: viewModel.currentUserId,
                                     onLike: { Task { await viewModel.toggleLike(commentId: comment.id) } },
-                                    onReply: { replyTarget = (comment.id, comment.userName) },
+                                    onReply: { replyTarget = (comment.id, comment.userName, comment.content) },
                                     onDelete: comment.userId == viewModel.currentUserId && !viewModel.currentUserId.isEmpty
                                         ? { pendingDeleteComment = comment }
                                         : nil,
@@ -828,14 +867,20 @@ private struct MainCommentCardView: View {
                 }
                 .padding(.top, 2)
 
-                // Inline 2-reply floor preview + expand button
+                // Inline up-to-3 level-1 floor reply preview + expand button (aligned with Android)
                 if comment.replyCount > 0 || !comment.replies.isEmpty {
+                    let level1Previews: [SongComment] = {
+                        let direct = comment.replies.filter {
+                            CommentTreeEngine.isLevel1DirectReply(rootComment: comment, reply: $0)
+                        }
+                        return Array((direct.isEmpty ? comment.replies : direct).prefix(3))
+                    }()
                     Button(action: {
                         BreezeHaptics.selection()
                         onOpenFloor()
                     }) {
                         VStack(alignment: .leading, spacing: 6) {
-                            ForEach(comment.replies.prefix(2)) { reply in
+                            ForEach(level1Previews) { reply in
                                 let repText = KugouCommentEmojiParser.formatContent(reply.content)
                                 let authorText = Text("\(reply.userName)：")
                                     .font(BreezeTypography.labelMedium)
@@ -887,7 +932,7 @@ public struct CommentFloorSheet: View {
     @State private var page: Int = 1
     @State private var isLoading: Bool = false
     @State private var hasMore: Bool = true
-    @State private var replyTarget: (commentId: String, userName: String)?
+    @State private var replyTarget: (commentId: String, userName: String, content: String)?
     @State private var inputText: String = ""
     @State private var showEmojiPicker: Bool = false
     @State private var floorDialogueChain: CommentConversationChain?
@@ -967,7 +1012,7 @@ public struct CommentFloorSheet: View {
                                             palette: palette,
                                             currentUserId: viewModel.currentUserId,
                                             onLike: { Task { await viewModel.toggleLike(commentId: comment.id) } },
-                                            onReply: { replyTarget = (comment.id, comment.userName) },
+                                            onReply: { replyTarget = (comment.id, comment.userName, comment.content) },
                                             onDelete: comment.userId == viewModel.currentUserId && !viewModel.currentUserId.isEmpty
                                                 ? {
                                                     Task {
@@ -1032,11 +1077,14 @@ public struct CommentFloorSheet: View {
                             let content = inputText
                             let tid = replyTarget?.commentId ?? rootComment.id
                             let tUser = replyTarget?.userName ?? rootComment.userName
+                            let tQuote = replyTarget?.content
                             Task {
                                 if let created = await viewModel.postComment(
                                     content: content,
                                     replyToCommentId: tid,
-                                    replyToUserName: tUser
+                                    replyToUserName: tUser,
+                                    rootCommentId: rootComment.id,
+                                    replyToContent: tQuote
                                 ) {
                                     floorReplies.insert(created, at: 0)
                                     inputText = ""
@@ -1203,7 +1251,7 @@ public struct CommentDialogueSheet: View {
 
     @State private var inputText: String = ""
     @State private var showEmojiPicker: Bool = false
-    @State private var replyTarget: (commentId: String, userName: String)?
+    @State private var replyTarget: (commentId: String, userName: String, content: String)?
     @State private var appendedNodes: [CommentConversationNode] = []
     @State private var dialoguePreviewAttachment: CommentAttachment?
 
@@ -1275,7 +1323,7 @@ public struct CommentDialogueSheet: View {
                                         }
 
                                         Button("回复此条") {
-                                            replyTarget = (node.comment.id, node.comment.userName)
+                                            replyTarget = (node.comment.id, node.comment.userName, node.comment.content)
                                         }
                                         .breezeFont(.labelSmall)
                                         .foregroundStyle(palette.secondaryText)
@@ -1302,11 +1350,15 @@ public struct CommentDialogueSheet: View {
                             let content = inputText
                             let tid = replyTarget?.commentId ?? chain.rootClusterComment.id
                             let tUser = replyTarget?.userName ?? chain.rootClusterComment.userName
+                            let tQuote = replyTarget?.content ?? chain.rootClusterComment.content
+                            let rootId = chain.rootClusterComment.rootId ?? chain.rootClusterComment.id
                             Task {
                                 if let created = await viewModel.postComment(
                                     content: content,
                                     replyToCommentId: tid,
-                                    replyToUserName: tUser
+                                    replyToUserName: tUser,
+                                    rootCommentId: rootId,
+                                    replyToContent: tQuote
                                 ) {
                                     let nextLevel = (allNodes.last?.level ?? 1) + 1
                                     appendedNodes.append(CommentConversationNode(comment: created, level: nextLevel))

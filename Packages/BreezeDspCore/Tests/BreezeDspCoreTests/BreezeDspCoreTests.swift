@@ -571,4 +571,223 @@ final class BreezeDspCoreTests: XCTestCase {
         }
         XCTAssertTrue(silent.allSatisfy { $0 == 0.0 })
     }
+
+    // MARK: - 9. Loudness Enhancer Gain (loudnessGainMb) & Pure-Bypass Invariant
+
+    func testLoudnessGainMbExitsPureBypassAndAppliesExpectedGain() {
+        guard let handle = breeze_dsp_create(Self.sampleRate) else {
+            XCTFail("Expected non-null DSP engine handle")
+            return
+        }
+        defer { breeze_dsp_destroy(handle) }
+
+        breeze_dsp_set_bypass(handle, false)
+
+        var params = breeze_dsp_params_default()
+        params.effectEnabled = true
+        params.antiClipEnabled = false
+        params.loudnessGainMb = 0
+        breeze_dsp_update_params(handle, &params)
+        XCTAssertTrue(breeze_dsp_is_pure_bypass(handle))
+
+        // 1000 mB -> (1000 / 100) * 0.45 dB = +4.5 dB
+        params.loudnessGainMb = 1_000
+        breeze_dsp_update_params(handle, &params)
+        XCTAssertFalse(breeze_dsp_is_pure_bypass(handle))
+
+        let frameCount = 4_800
+        let input = makeSine(frequencyHz: 1_000.0, amplitude: 0.2, frameCount: frameCount)
+        var left = input
+        var right = input
+        processStereo(handle, left: &left, right: &right)
+
+        let inRms = rms(input, start: frameCount - 960)
+        let outRms = rms(left, start: frameCount - 960)
+        let measuredDb = 20.0 * log10(outRms / inRms)
+        XCTAssertEqual(measuredDb, 4.5, accuracy: 0.25)
+
+        // Resetting back to 0 mB restores pure bypass
+        params.loudnessGainMb = 0
+        breeze_dsp_update_params(handle, &params)
+        XCTAssertTrue(breeze_dsp_is_pure_bypass(handle))
+    }
+
+    // MARK: - 10. 513-bin Hermitian UPOLS Stereo Convolver, Anti-Pop & Crossfade Envelopes (Phase 2)
+
+    func testConvolverAdaptivePartitionCaps() {
+        XCTAssertEqual(breeze_dsp_convolver_max_partitions_for_rate(44_100.0), 96)
+        XCTAssertEqual(breeze_dsp_convolver_max_partitions_for_rate(48_000.0), 96)
+        XCTAssertEqual(breeze_dsp_convolver_max_partitions_for_rate(88_200.0), 48)
+        XCTAssertEqual(breeze_dsp_convolver_max_partitions_for_rate(96_000.0), 48)
+        XCTAssertEqual(breeze_dsp_convolver_max_partitions_for_rate(192_000.0), 32)
+        XCTAssertEqual(breeze_dsp_convolver_max_partitions_for_rate(384_000.0), 32)
+    }
+
+    func testConvolverAsymmetricDelayedImpulseAndPureBypassLifecycle() {
+        guard let handle = breeze_dsp_create(Self.sampleRate) else {
+            XCTFail("Expected non-null DSP engine handle")
+            return
+        }
+        defer { breeze_dsp_destroy(handle) }
+
+        breeze_dsp_set_bypass(handle, false)
+
+        // Enabling convolverRequested without any loaded IR must remain pure bypass
+        var params = breeze_dsp_params_default()
+        params.effectEnabled = true
+        params.antiClipEnabled = false
+        params.convolverEnabled = true
+        params.irsWetMix = 1_000
+        breeze_dsp_update_params(handle, &params)
+        XCTAssertFalse(breeze_dsp_has_impulse_response(handle))
+        XCTAssertTrue(breeze_dsp_is_pure_bypass(handle))
+
+        // Build stereo asymmetric delayed impulse: L tap at index 20, R tap at index 45
+        var irL = [Float](repeating: 0.0, count: 128)
+        var irR = [Float](repeating: 0.0, count: 128)
+        irL[20] = 1.0
+        irR[45] = 1.0
+
+        let loaded = irL.withUnsafeBufferPointer { lBuf in
+            irR.withUnsafeBufferPointer { rBuf in
+                breeze_dsp_set_impulse_response(
+                    handle,
+                    lBuf.baseAddress,
+                    rBuf.baseAddress,
+                    UInt32(irL.count),
+                    Self.sampleRate
+                )
+            }
+        }
+        XCTAssertTrue(loaded)
+        XCTAssertTrue(breeze_dsp_has_impulse_response(handle))
+        XCTAssertFalse(breeze_dsp_is_pure_bypass(handle))
+
+        // Feed warm-up silence to settle wetMix ramp, then an impulse at sample 64 of the stimulus block
+        var warmL = [Float](repeating: 0.0, count: 4_096)
+        var warmR = [Float](repeating: 0.0, count: 4_096)
+        processStereo(handle, left: &warmL, right: &warmR)
+
+        let totalFrames = 2_048
+        let inputIdx = 64
+        var sigL = [Float](repeating: 0.0, count: totalFrames)
+        var sigR = [Float](repeating: 0.0, count: totalFrames)
+        sigL[inputIdx] = 0.5
+        sigR[inputIdx] = 0.5
+        processStereo(handle, left: &sigL, right: &sigR)
+
+        var peakIdxL = 0
+        var peakValL: Float = 0.0
+        var peakIdxR = 0
+        var peakValR: Float = 0.0
+        for i in 0..<totalFrames {
+            XCTAssertTrue(sigL[i].isFinite)
+            XCTAssertTrue(sigR[i].isFinite)
+            if abs(sigL[i]) > peakValL {
+                peakValL = abs(sigL[i])
+                peakIdxL = i
+            }
+            if abs(sigR[i]) > peakValR {
+                peakValR = abs(sigR[i])
+                peakIdxR = i
+            }
+        }
+
+        // Exact UPOLS latency (512) + IR tap offset (L=+20 -> 596, R=+45 -> 621, diff = 25 samples)
+        XCTAssertEqual(peakIdxL, inputIdx + 512 + 20)
+        XCTAssertEqual(peakIdxR, inputIdx + 512 + 45)
+        XCTAssertEqual(peakIdxR - peakIdxL, 25)
+        XCTAssertGreaterThan(peakValL, 0.2)
+        XCTAssertGreaterThan(peakValR, 0.2)
+
+        // Clearing IR lock-free restores pure bypass cleanly
+        breeze_dsp_clear_impulse_response(handle)
+        XCTAssertFalse(breeze_dsp_has_impulse_response(handle))
+        XCTAssertTrue(breeze_dsp_is_pure_bypass(handle))
+    }
+
+    func testConvolverResamplesCleanlyAcrossSampleRateReconfigurations() {
+        guard let handle = breeze_dsp_create(44_100.0) else {
+            XCTFail("Expected non-null DSP engine handle")
+            return
+        }
+        defer { breeze_dsp_destroy(handle) }
+
+        breeze_dsp_set_bypass(handle, false)
+        var params = breeze_dsp_params_default()
+        params.effectEnabled = true
+        params.convolverEnabled = true
+        params.irsWetMix = 850
+        breeze_dsp_update_params(handle, &params)
+
+        // Short decaying stereo IR at 44.1 kHz
+        var irL = [Float](repeating: 0.0, count: 1_024)
+        var irR = [Float](repeating: 0.0, count: 1_024)
+        for i in 0..<irL.count {
+            let env = Float(exp(-Double(i) / 180.0))
+            irL[i] = env * (i == 0 ? 1.0 : 0.15 * Float(sin(Double(i) * 0.25)))
+            irR[i] = env * (i == 0 ? 1.0 : 0.15 * Float(cos(Double(i) * 0.21)))
+        }
+        let ok = irL.withUnsafeBufferPointer { lBuf in
+            irR.withUnsafeBufferPointer { rBuf in
+                breeze_dsp_set_impulse_response(handle, lBuf.baseAddress, rBuf.baseAddress, UInt32(irL.count), 44_100.0)
+            }
+        }
+        XCTAssertTrue(ok)
+
+        for targetRate in [96_000.0, 192_000.0] {
+            breeze_dsp_configure(handle, targetRate)
+            var left = makeSine(frequencyHz: 440.0, amplitude: 0.35, frameCount: 2_048, sampleRate: targetRate)
+            var right = makeSine(frequencyHz: 660.0, amplitude: 0.35, frameCount: 2_048, sampleRate: targetRate)
+            processStereo(handle, left: &left, right: &right)
+            for i in 0..<left.count {
+                XCTAssertTrue(left[i].isFinite)
+                XCTAssertTrue(right[i].isFinite)
+                XCTAssertLessThanOrEqual(abs(left[i]), 1.0)
+                XCTAssertLessThanOrEqual(abs(right[i]), 1.0)
+            }
+            XCTAssertGreaterThan(rms(left, start: 1_024), 0.05)
+        }
+    }
+
+    func testAntiPopFadeInAndEqualPowerCrossfadeEnvelopes() {
+        guard let handle = breeze_dsp_create(Self.sampleRate) else {
+            XCTFail("Expected non-null DSP engine handle")
+            return
+        }
+        defer { breeze_dsp_destroy(handle) }
+
+        breeze_dsp_set_bypass(handle, false)
+
+        // 1. Anti-pop raised-cosine fade-in runs smoothly even in flat pure-bypass mode
+        breeze_dsp_request_anti_pop_fade_in(handle, 40) // 1920 frames @ 48 kHz
+        var left = [Float](repeating: 0.5, count: 2_400)
+        var right = [Float](repeating: 0.5, count: 2_400)
+        processStereo(handle, left: &left, right: &right)
+
+        XCTAssertLessThan(abs(left[0]), 0.005, "Raised-cosine fade-in must begin at zero")
+        XCTAssertEqual(left[960], 0.25, accuracy: 0.02, "Midpoint of raised-cosine should be 0.5 * amplitude")
+        XCTAssertEqual(left[2_300], 0.5, accuracy: 1e-4, "Post-fade must settle to exact unity")
+
+        // 2. Equal-power crossfade fade-out decays via cos(t*pi/2) and holds exact zero tail
+        breeze_dsp_arm_crossfade_gain(handle, false, 100) // 4800 frames @ 48 kHz
+        var fadeL = [Float](repeating: 0.8, count: 5_400)
+        var fadeR = [Float](repeating: 0.8, count: 5_400)
+        processStereo(handle, left: &fadeL, right: &fadeR)
+
+        XCTAssertEqual(fadeL[0], 0.8, accuracy: 0.01)
+        let expectedMid = Float(0.8 * cos(Double.pi * 0.25))
+        XCTAssertEqual(fadeL[2_400], expectedMid, accuracy: 0.02)
+        for i in 4_850..<5_400 {
+            XCTAssertEqual(fadeL[i], 0.0, "Held-zero tail must stay silent after fade-out completes")
+            XCTAssertEqual(fadeR[i], 0.0)
+        }
+
+        // Clearing crossfade restores unity immediately
+        breeze_dsp_clear_crossfade_gain(handle)
+        var unityL = [Float](repeating: 0.4, count: 128)
+        var unityR = [Float](repeating: 0.4, count: 128)
+        processStereo(handle, left: &unityL, right: &unityR)
+        XCTAssertEqual(unityL[64], 0.4, accuracy: 1e-5)
+    }
 }

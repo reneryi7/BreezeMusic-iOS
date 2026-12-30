@@ -1,6 +1,117 @@
 import Foundation
 import CryptoKit
+import ImageIO
+import UniformTypeIdentifiers
 import BreezeCore
+
+// MARK: - CloudUploadedCoverStore (Local Embedded Cover Persistence for Uploaded Cloud Tracks)
+
+/// Persists downscaled (<=640px) JPEG covers extracted from uploaded local/external audio files,
+/// keyed by sanitized file MD5 / cloud hash, so custom uploaded tracks display their embedded artwork in Cloud Disk.
+public enum CloudUploadedCoverStore: Sendable {
+    private static let subdirectory = "BreezeMusic/CloudUploadedCovers"
+    private static let maxCoverDimension = 640
+    private static let maxCloudCoverBytes = 8 * 1024 * 1024
+
+    public static func sanitizeHashKey(_ raw: String) -> String {
+        let lower = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        var out = ""
+        out.reserveCapacity(min(lower.count, 64))
+        for scalar in lower.unicodeScalars {
+            let v = scalar.value
+            if (0x61 ... 0x7A).contains(v) || (0x30 ... 0x39).contains(v) || v == 0x5F || v == 0x2D {
+                out.unicodeScalars.append(scalar)
+                if out.count >= 64 { break }
+            }
+        }
+        return out
+    }
+
+    private static func coverDirectoryURL() -> URL {
+        let dir = AtomicFileStore.resolveDirectoryURL(for: .applicationSupport(subdirectory: subdirectory))
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+
+    /// Saves downscaled JPEG cover bytes for all provided hash keys (`localMd5`, `bssHash`, `hashStd`).
+    /// Returns the `file://` URL string of the primary saved cover or `""` on validation failure.
+    @discardableResult
+    public static func saveCoverBytes(_ rawBytes: Data, forKeys keys: [String]) -> String {
+        guard !rawBytes.isEmpty, rawBytes.count <= maxCloudCoverBytes,
+              SecurityGuards.isSafeImagePayload(rawBytes, maxBytes: maxCloudCoverBytes) else {
+            return ""
+        }
+        var cleanKeys: [String] = []
+        var seen = Set<String>()
+        for k in keys {
+            let s = sanitizeHashKey(k)
+            if !s.isEmpty && seen.insert(s).inserted { cleanKeys.append(s) }
+        }
+        guard !cleanKeys.isEmpty else { return "" }
+
+        let jpegData = downscaleToBoundedJpeg(rawBytes) ?? rawBytes
+        guard !jpegData.isEmpty, jpegData.count <= maxCloudCoverBytes else { return "" }
+
+        let dir = coverDirectoryURL()
+        var primaryUrl = ""
+        for (idx, key) in cleanKeys.enumerated() {
+            let dest = dir.appendingPathComponent("\(key).jpg")
+            if (try? jpegData.write(to: dest, options: .atomic)) != nil, idx == 0 {
+                primaryUrl = dest.absoluteString
+            }
+        }
+        return primaryUrl
+    }
+
+    /// Copies an existing local cover file (e.g. `LocalAudioTrack.coverFilePath`) into `CloudUploadedCoverStore`.
+    @discardableResult
+    public static func copyCoverFile(at sourcePathOrUri: String, forKeys keys: [String]) -> String {
+        let clean = sourcePathOrUri.trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: "file://", with: "")
+        guard !clean.isEmpty else { return "" }
+        let srcURL = URL(fileURLWithPath: clean)
+        guard let attrs = try? FileManager.default.attributesOfItem(atPath: srcURL.path),
+              let fileSize = (attrs[.size] as? NSNumber)?.intValue,
+              fileSize > 0, fileSize <= maxCloudCoverBytes,
+              let data = try? Data(contentsOf: srcURL) else {
+            return ""
+        }
+        return saveCoverBytes(data, forKeys: keys)
+    }
+
+    /// Resolves a previously stored uploaded cover `file://` URL for any of the candidate hashes.
+    public static func resolveCoverUrl(forHashes hashes: [String]) -> String {
+        let dir = coverDirectoryURL()
+        for raw in hashes {
+            let key = sanitizeHashKey(raw)
+            guard !key.isEmpty else { continue }
+            let fileURL = dir.appendingPathComponent("\(key).jpg")
+            if let attrs = try? FileManager.default.attributesOfItem(atPath: fileURL.path),
+               let size = (attrs[.size] as? NSNumber)?.int64Value, size > 0 {
+                return fileURL.absoluteString
+            }
+        }
+        return ""
+    }
+
+    private static func downscaleToBoundedJpeg(_ rawBytes: Data) -> Data? {
+        guard let src = CGImageSourceCreateWithData(rawBytes as CFData, nil) else { return nil }
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceShouldCacheImmediately: true,
+            kCGImageSourceThumbnailMaxPixelSize: maxCoverDimension
+        ]
+        guard let cgImage = CGImageSourceCreateThumbnailAtIndex(src, 0, options as CFDictionary) else { return nil }
+        let outData = NSMutableData()
+        guard let dest = CGImageDestinationCreateWithData(outData, UTType.jpeg.identifier as CFString, 1, nil) else {
+            return nil
+        }
+        CGImageDestinationAddImage(dest, cgImage, [kCGImageDestinationLossyCompressionQuality: 0.88] as CFDictionary)
+        guard CGImageDestinationFinalize(dest) else { return nil }
+        return outData as Data
+    }
+}
 
 // MARK: - KugouCloudDiskRepository
 
@@ -334,10 +445,13 @@ public actor KugouCloudDiskRepository {
                     ?? fallbackExt
 
                 let qualityInfo = Self.parseCloudDiskBitrateAndQuality(brRaw: brRaw, extRaw: rawExt, fileSize: fSize, durationMs: durMs)
-                let cover = KugouSongParser.imageUrl(
+                let rawCover = KugouSongParser.imageUrl(
                     obj.text("sizable_cover") ?? obj.text("cover") ?? obj.text("union_cover")
                         ?? kmr?.obj("trans_param")?.text("union_cover") ?? kmrAlbum?.text("sizable_cover")
                 )
+                let cover = Self.isValidCloudCoverUrl(rawCover)
+                    ? rawCover
+                    : CloudUploadedCoverStore.resolveCoverUrl(forHashes: [hash])
                 let addTimeSec = obj.int64("addtime") ?? obj.int64("add_time") ?? 0
 
                 let item = CloudSongItem(
@@ -1104,9 +1218,164 @@ public actor KugouCloudDiskRepository {
         }
     }
 
+    // MARK: - Background Missing Cover & Album Hydration (`fillMissingCloudDiskCovers`)
+
+    /// Low-priority background backfill for cloud disk items missing covers or album names:
+    /// 1. Local `CloudUploadedCoverStore` lookup;
+    /// 2. Batch `/v2/get_res_privilege/lite` + `/kmr/v2/albums`;
+    /// 3. Bounded-4 concurrency `fetchAlbumDetail` + artist/title `searchSongs` fallback.
+    public func fillMissingCloudDiskCovers(
+        items: [CloudSongItem],
+        maxBatchCount: Int = 40,
+        onPatch: @Sendable ([String: (coverUrl: String, album: String)]) async -> Void
+    ) async {
+        let missing = Array(items.filter { !Self.isValidCloudCoverUrl($0.coverUrl) }.prefix(max(1, maxBatchCount)))
+        guard !missing.isEmpty else { return }
+
+        var patches: [String: (coverUrl: String, album: String)] = [:]
+        var stillMissing: [CloudSongItem] = []
+
+        for item in missing {
+            let localCover = CloudUploadedCoverStore.resolveCoverUrl(forHashes: [item.hash])
+            if Self.isValidCloudCoverUrl(localCover) {
+                patches[Self.cloudSongDedupKey(item)] = (localCover, item.album)
+            } else {
+                stillMissing.append(item)
+            }
+        }
+
+        if !stillMissing.isEmpty {
+            let baseSongs = stillMissing.map { $0.toSong() }
+            let privSongs = await catalogRepo.enrichSongsPrivilegeLite(baseSongs)
+            var privByHash: [String: Song] = [:]
+            for s in privSongs {
+                for h in s.allLowercaseHashes { privByHash[h] = s }
+            }
+
+            var needAlbumSongs: [Song] = []
+            for (idx, target) in stillMissing.enumerated() {
+                let ps = privByHash[target.hash.lowercased()] ?? baseSongs[idx]
+                let hasCover = Self.isValidCloudCoverUrl(ps.coverUrl)
+                let cleanAlb = KugouSongParser.cleanResolvedAlbumName(ps.album)
+                let hasAlbum = !target.album.isEmpty || (!cleanAlb.isEmpty && cleanAlb != "我的音乐云盘")
+                if !hasCover || !hasAlbum {
+                    needAlbumSongs.append(ps)
+                }
+            }
+
+            var albumByHash: [String: Song] = [:]
+            if !needAlbumSongs.isEmpty {
+                let batchAlbums = await catalogRepo.enrichSongsAlbumNamesBatch(needAlbumSongs)
+                for s in batchAlbums {
+                    for h in s.allLowercaseHashes { albumByHash[h] = s }
+                }
+            }
+
+            var fallbackQueue: [(item: CloudSongItem, initAlbum: String, albumId: String)] = []
+            for target in stillMissing {
+                let hKey = target.hash.lowercased()
+                let ps = privByHash[hKey]
+                let als = albumByHash[hKey]
+                var resolvedCover = ""
+                var resolvedAlbum = target.album.trimmingCharacters(in: .whitespacesAndNewlines)
+                var resolvedAlbumId = target.albumId.trimmingCharacters(in: .whitespacesAndNewlines)
+                if resolvedAlbumId == "0" { resolvedAlbumId = "" }
+
+                for cand in [ps, als].compactMap({ $0 }) {
+                    if resolvedCover.isEmpty && Self.isValidCloudCoverUrl(cand.coverUrl) {
+                        resolvedCover = cand.coverUrl
+                    }
+                    let alb = KugouSongParser.cleanResolvedAlbumName(cand.album)
+                    if resolvedAlbum.isEmpty && !alb.isEmpty && alb != "我的音乐云盘" {
+                        resolvedAlbum = alb
+                    }
+                    if resolvedAlbumId.isEmpty && !cand.albumId.isEmpty && cand.albumId != "0" {
+                        resolvedAlbumId = cand.albumId
+                    }
+                }
+
+                if Self.isValidCloudCoverUrl(resolvedCover) {
+                    patches[Self.cloudSongDedupKey(target)] = (resolvedCover, resolvedAlbum)
+                } else {
+                    fallbackQueue.append((target, resolvedAlbum, resolvedAlbumId))
+                }
+            }
+
+            if !fallbackQueue.isEmpty {
+                await withTaskGroup(of: (String, String, String)?.self) { group in
+                    var active = 0
+                    for entry in fallbackQueue {
+                        if active >= 4 {
+                            if let res = await group.next(), let (k, cov, alb) = res {
+                                patches[k] = (cov, alb)
+                            }
+                            active -= 1
+                        }
+                        active += 1
+                        group.addTask {
+                            var resolvedCover = ""
+                            var resolvedAlbum = entry.initAlbum
+
+                            if !entry.albumId.isEmpty,
+                               let detail = try? await self.catalogRepo.fetchAlbumDetail(albumId: entry.albumId) {
+                                if Self.isValidCloudCoverUrl(detail.coverUrl) {
+                                    resolvedCover = detail.coverUrl
+                                }
+                                let dAlb = KugouSongParser.cleanResolvedAlbumName(detail.name)
+                                if resolvedAlbum.isEmpty && !dAlb.isEmpty { resolvedAlbum = dAlb }
+                            }
+
+                            if resolvedCover.isEmpty {
+                                let baseTitle = KugouSongParser.extractBaseSongTitle(entry.item.title)
+                                let cleanTitle = baseTitle.isEmpty ? entry.item.title.trimmingCharacters(in: .whitespacesAndNewlines) : baseTitle
+                                let cleanArtist = (entry.item.artist == "云盘曲目" || entry.item.artist == "未知歌手")
+                                    ? ""
+                                    : entry.item.artist.trimmingCharacters(in: .whitespacesAndNewlines)
+                                if !cleanTitle.isEmpty && cleanTitle != "未命名云盘曲目" && cleanTitle != "未知歌曲" {
+                                    let q = "\(cleanArtist) \(cleanTitle)".trimmingCharacters(in: .whitespacesAndNewlines)
+                                    let hits = (try? await self.catalogRepo.searchSongs(keyword: q, page: 1, pageSize: 5).songs) ?? []
+                                    let normTitle = cleanTitle.lowercased()
+                                    let normArtist = cleanArtist.lowercased()
+                                    let best = hits.first(where: { cand in
+                                        guard Self.isValidCloudCoverUrl(cand.coverUrl) else { return false }
+                                        let ct = KugouSongParser.extractBaseSongTitle(cand.title).lowercased()
+                                        let titleOk = ct == normTitle || (normTitle.count >= 2 && (ct.contains(normTitle) || normTitle.contains(ct)))
+                                        let artistOk = normArtist.isEmpty
+                                            || cand.artist.lowercased().contains(normArtist)
+                                            || normArtist.contains(cand.artist.lowercased())
+                                        return titleOk && artistOk
+                                    }) ?? hits.first(where: { cand in
+                                        Self.isValidCloudCoverUrl(cand.coverUrl)
+                                            && KugouSongParser.extractBaseSongTitle(cand.title).lowercased() == normTitle
+                                    })
+                                    if let best {
+                                        resolvedCover = best.coverUrl
+                                        if resolvedAlbum.isEmpty {
+                                            resolvedAlbum = KugouSongParser.cleanResolvedAlbumName(best.album)
+                                        }
+                                    }
+                                }
+                            }
+
+                            guard Self.isValidCloudCoverUrl(resolvedCover) else { return nil }
+                            return (Self.cloudSongDedupKey(entry.item), resolvedCover, resolvedAlbum)
+                        }
+                    }
+                    for await res in group {
+                        if let (k, cov, alb) = res { patches[k] = (cov, alb) }
+                    }
+                }
+            }
+        }
+
+        if !patches.isEmpty {
+            await onPatch(patches)
+        }
+    }
+
     // MARK: - Private Helpers
 
-    private static func cloudSongDedupKey(_ item: CloudSongItem) -> String {
+    public nonisolated static func cloudSongDedupKey(_ item: CloudSongItem) -> String {
         if item.kvId > 0 { return "kv:\(item.kvId)" }
         if !item.hash.isEmpty { return "h:\(item.hash.lowercased())" }
         return "n:\(item.name.lowercased())_\(item.fileSize)"

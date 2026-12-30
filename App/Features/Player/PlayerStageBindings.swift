@@ -107,6 +107,60 @@ public struct PlayerLyricSyncExtras: Hashable, Sendable {
     }
 }
 
+/// 官方在线音效库、热门耳机与品牌适配目录的只读 UI 状态快照。
+public struct OfficialEffectCatalogState: Hashable, Sendable {
+    public var communityItems: [OfficialSoundEffectItem]
+    public var communityTotal: Int
+    public var communitySort: Int
+    public var communityPage: Int
+    public var communityLoading: Bool
+    public var commonEarphoneEffect: OfficialSoundEffectItem?
+    public var hotEarphoneEffects: [OfficialSoundEffectItem]
+    public var earphoneBrands: [OfficialEarphoneBrand]
+    public var selectedEarphoneBrandId: Int?
+    public var brandModels: [OfficialSoundEffectItem]
+    public var earphoneLoading: Bool
+    public var brandModelsLoading: Bool
+    public var applyingEffectId: String?
+    public var errorMessage: String?
+
+    public init(
+        communityItems: [OfficialSoundEffectItem] = [],
+        communityTotal: Int = 0,
+        communitySort: Int = 3,
+        communityPage: Int = 0,
+        communityLoading: Bool = false,
+        commonEarphoneEffect: OfficialSoundEffectItem? = nil,
+        hotEarphoneEffects: [OfficialSoundEffectItem] = [],
+        earphoneBrands: [OfficialEarphoneBrand] = [],
+        selectedEarphoneBrandId: Int? = nil,
+        brandModels: [OfficialSoundEffectItem] = [],
+        earphoneLoading: Bool = false,
+        brandModelsLoading: Bool = false,
+        applyingEffectId: String? = nil,
+        errorMessage: String? = nil
+    ) {
+        self.communityItems = communityItems
+        self.communityTotal = max(0, communityTotal)
+        self.communitySort = communitySort
+        self.communityPage = max(0, communityPage)
+        self.communityLoading = communityLoading
+        self.commonEarphoneEffect = commonEarphoneEffect
+        self.hotEarphoneEffects = hotEarphoneEffects
+        self.earphoneBrands = earphoneBrands
+        self.selectedEarphoneBrandId = selectedEarphoneBrandId
+        self.brandModels = brandModels
+        self.earphoneLoading = earphoneLoading
+        self.brandModelsLoading = brandModelsLoading
+        self.applyingEffectId = applyingEffectId
+        self.errorMessage = errorMessage
+    }
+
+    public var hasMoreCommunity: Bool {
+        communityItems.count < communityTotal
+    }
+}
+
 // MARK: - PlayerStageState (Immutable Value Snapshot)
 
 /// 旗舰播放舞台的完整只读状态快照，供 `MiniPlayerBar`、`NowPlayingSheet`、歌词页及声学工作台统一消费。
@@ -150,9 +204,12 @@ public struct PlayerStageState: Hashable, Sendable {
     public var lyricPreferences: LyricDisplayPreferences
     public var lyricSyncExtras: PlayerLyricSyncExtras
 
-    // 视觉舞台样式
+    // 视觉舞台样式（横竖屏完全独立持久化）
     public var coverStyle: PlayerCoverStyle
     public var backgroundStyle: PlayerStageBackgroundStyle
+    public var landscapeCoverStyle: PlayerCoverStyle
+    public var landscapeBackgroundStyle: PlayerStageBackgroundStyle
+    public var landscapeImmersiveBackgroundStyle: PlayerStageBackgroundStyle?
     public var dynamicCoverAccentEnabled: Bool
 
     // 声学引擎、心流白噪音与番茄钟专注舱
@@ -172,6 +229,10 @@ public struct PlayerStageState: Hashable, Sendable {
 
     // 当前外部输出路由提示（如蓝牙耳机 / AirPlay / USB DAC）
     public var outputRouteLabel: String
+
+    // USB DAC 源码直连状态 & 酷狗官方在线音效库目录
+    public var usbDirectState: UsbDirectAudioState
+    public var officialEffectCatalog: OfficialEffectCatalogState
 
     public init(
         currentSong: Song? = nil,
@@ -203,6 +264,9 @@ public struct PlayerStageState: Hashable, Sendable {
         lyricSyncExtras: PlayerLyricSyncExtras = PlayerLyricSyncExtras(),
         coverStyle: PlayerCoverStyle = .vinyl,
         backgroundStyle: PlayerStageBackgroundStyle = .fluidAurora,
+        landscapeCoverStyle: PlayerCoverStyle = .vinyl,
+        landscapeBackgroundStyle: PlayerStageBackgroundStyle = .fluidAurora,
+        landscapeImmersiveBackgroundStyle: PlayerStageBackgroundStyle? = nil,
         dynamicCoverAccentEnabled: Bool = true,
         audioEffectConfig: AudioEffectConfig = AudioEffectConfig(),
         ambientMixerState: AmbientMixerState = AmbientMixerState(),
@@ -213,7 +277,9 @@ public struct PlayerStageState: Hashable, Sendable {
         isMusicDownloadEnabled: Bool = false,
         isPhotoLibraryAddAllowed: Bool = true,
         downloadOptions: PlayerDownloadOptions = PlayerDownloadOptions(),
-        outputRouteLabel: String = "立体声扬声器"
+        outputRouteLabel: String = "立体声扬声器",
+        usbDirectState: UsbDirectAudioState = UsbDirectAudioState(),
+        officialEffectCatalog: OfficialEffectCatalogState = OfficialEffectCatalogState()
     ) {
         self.currentSong = currentSong
         self.queue = queue
@@ -244,6 +310,9 @@ public struct PlayerStageState: Hashable, Sendable {
         self.lyricSyncExtras = lyricSyncExtras
         self.coverStyle = coverStyle
         self.backgroundStyle = backgroundStyle
+        self.landscapeCoverStyle = (landscapeCoverStyle == .square) ? .square : .vinyl
+        self.landscapeBackgroundStyle = landscapeBackgroundStyle
+        self.landscapeImmersiveBackgroundStyle = landscapeImmersiveBackgroundStyle
         self.dynamicCoverAccentEnabled = dynamicCoverAccentEnabled
         self.audioEffectConfig = audioEffectConfig
         self.ambientMixerState = ambientMixerState
@@ -255,6 +324,8 @@ public struct PlayerStageState: Hashable, Sendable {
         self.isPhotoLibraryAddAllowed = isPhotoLibraryAddAllowed
         self.downloadOptions = downloadOptions
         self.outputRouteLabel = outputRouteLabel
+        self.usbDirectState = usbDirectState
+        self.officialEffectCatalog = officialEffectCatalog
     }
 
     /// 含手动偏移与蓝牙自动延迟补偿后的有效歌词偏移毫秒数。
@@ -372,9 +443,12 @@ public struct PlayerStageActions {
     public var onDisconnectCarSessionTemporarily: @MainActor () -> Void
     public var onOpenCarSettings: @MainActor () -> Void
 
-    // 4. 封面样式、背景样式与智能取色
+    // 4. 封面样式、背景样式与智能取色（支持横竖屏独立持久化）
     public var onSelectCoverStyle: @MainActor (PlayerCoverStyle) -> Void
     public var onSelectBackgroundStyle: @MainActor (PlayerStageBackgroundStyle) -> Void
+    public var onSelectLandscapeCoverStyle: @MainActor (PlayerCoverStyle) -> Void
+    public var onSelectLandscapeBackgroundStyle: @MainActor (PlayerStageBackgroundStyle) -> Void
+    public var onSelectLandscapeImmersiveBackgroundStyle: @MainActor (PlayerStageBackgroundStyle?) -> Void
     public var onSetDynamicCoverAccentEnabled: @MainActor (Bool) -> Void
 
     // 5. 歌词显示偏好与画中画 / AVRCP 歌词
@@ -382,8 +456,15 @@ public struct PlayerStageActions {
     public var onTogglePipFloatingLyric: @MainActor () -> Void
     public var onSetLockScreenAndAvrcpLyricEnabled: @MainActor (Bool) -> Void
 
-    // 6. 音效、参量均衡器、白噪音与番茄钟专注舱
+    // 6. 音效、参量均衡器、官方在线音效库、USB 直连、白噪音与番茄钟专注舱
     public var onUpdateAudioEffectConfig: @MainActor (AudioEffectConfig) -> Void
+    public var onLoadOfficialCommunityEffects: @MainActor (_ sort: Int, _ loadMore: Bool) -> Void
+    public var onLoadOfficialEarphoneCatalog: @MainActor (_ forceRefresh: Bool) -> Void
+    public var onSelectOfficialEarphoneBrand: @MainActor (OfficialEarphoneBrand) -> Void
+    public var onApplyOfficialSoundEffect: @MainActor (OfficialSoundEffectItem) -> Void
+    public var onToggleFavoriteOfficialEffect: @MainActor (OfficialSoundEffectItem) -> Void
+    public var onSetUsbDirectEnabled: @MainActor (Bool) -> Void
+    public var onRefreshUsbDirectDevices: @MainActor () -> Void
     public var onUpdateAmbientMixerState: @MainActor (AmbientMixerState) -> Void
     public var onApplyAmbientQuickScene: @MainActor (String) -> Void
     public var onSelectFocusPreset: @MainActor (FocusPreset) -> Void
@@ -441,11 +522,21 @@ public struct PlayerStageActions {
         onOpenCarSettings: @escaping @MainActor () -> Void = {},
         onSelectCoverStyle: @escaping @MainActor (PlayerCoverStyle) -> Void = { _ in },
         onSelectBackgroundStyle: @escaping @MainActor (PlayerStageBackgroundStyle) -> Void = { _ in },
+        onSelectLandscapeCoverStyle: @escaping @MainActor (PlayerCoverStyle) -> Void = { _ in },
+        onSelectLandscapeBackgroundStyle: @escaping @MainActor (PlayerStageBackgroundStyle) -> Void = { _ in },
+        onSelectLandscapeImmersiveBackgroundStyle: @escaping @MainActor (PlayerStageBackgroundStyle?) -> Void = { _ in },
         onSetDynamicCoverAccentEnabled: @escaping @MainActor (Bool) -> Void = { _ in },
         onUpdateLyricPreferences: @escaping @MainActor (LyricDisplayPreferences) -> Void = { _ in },
         onTogglePipFloatingLyric: @escaping @MainActor () -> Void = {},
         onSetLockScreenAndAvrcpLyricEnabled: @escaping @MainActor (Bool) -> Void = { _ in },
         onUpdateAudioEffectConfig: @escaping @MainActor (AudioEffectConfig) -> Void = { _ in },
+        onLoadOfficialCommunityEffects: @escaping @MainActor (Int, Bool) -> Void = { _, _ in },
+        onLoadOfficialEarphoneCatalog: @escaping @MainActor (Bool) -> Void = { _ in },
+        onSelectOfficialEarphoneBrand: @escaping @MainActor (OfficialEarphoneBrand) -> Void = { _ in },
+        onApplyOfficialSoundEffect: @escaping @MainActor (OfficialSoundEffectItem) -> Void = { _ in },
+        onToggleFavoriteOfficialEffect: @escaping @MainActor (OfficialSoundEffectItem) -> Void = { _ in },
+        onSetUsbDirectEnabled: @escaping @MainActor (Bool) -> Void = { _ in },
+        onRefreshUsbDirectDevices: @escaping @MainActor () -> Void = {},
         onUpdateAmbientMixerState: @escaping @MainActor (AmbientMixerState) -> Void = { _ in },
         onApplyAmbientQuickScene: @escaping @MainActor (String) -> Void = { _ in },
         onSelectFocusPreset: @escaping @MainActor (FocusPreset) -> Void = { _ in },
@@ -498,11 +589,21 @@ public struct PlayerStageActions {
         self.onOpenCarSettings = onOpenCarSettings
         self.onSelectCoverStyle = onSelectCoverStyle
         self.onSelectBackgroundStyle = onSelectBackgroundStyle
+        self.onSelectLandscapeCoverStyle = onSelectLandscapeCoverStyle
+        self.onSelectLandscapeBackgroundStyle = onSelectLandscapeBackgroundStyle
+        self.onSelectLandscapeImmersiveBackgroundStyle = onSelectLandscapeImmersiveBackgroundStyle
         self.onSetDynamicCoverAccentEnabled = onSetDynamicCoverAccentEnabled
         self.onUpdateLyricPreferences = onUpdateLyricPreferences
         self.onTogglePipFloatingLyric = onTogglePipFloatingLyric
         self.onSetLockScreenAndAvrcpLyricEnabled = onSetLockScreenAndAvrcpLyricEnabled
         self.onUpdateAudioEffectConfig = onUpdateAudioEffectConfig
+        self.onLoadOfficialCommunityEffects = onLoadOfficialCommunityEffects
+        self.onLoadOfficialEarphoneCatalog = onLoadOfficialEarphoneCatalog
+        self.onSelectOfficialEarphoneBrand = onSelectOfficialEarphoneBrand
+        self.onApplyOfficialSoundEffect = onApplyOfficialSoundEffect
+        self.onToggleFavoriteOfficialEffect = onToggleFavoriteOfficialEffect
+        self.onSetUsbDirectEnabled = onSetUsbDirectEnabled
+        self.onRefreshUsbDirectDevices = onRefreshUsbDirectDevices
         self.onUpdateAmbientMixerState = onUpdateAmbientMixerState
         self.onApplyAmbientQuickScene = onApplyAmbientQuickScene
         self.onSelectFocusPreset = onSelectFocusPreset

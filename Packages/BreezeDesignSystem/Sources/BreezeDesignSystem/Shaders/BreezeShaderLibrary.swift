@@ -135,7 +135,42 @@ public enum BreezeShaderLibrary: Sendable {
         )
     }
 
-    /// 4. `breezePrismBorder`: 4-layer prismatic chamfered rim for rounded-square album artwork.
+    /// 4. `breezeCometWaveguide`: Zero-`pow()` SDF condensed-light waveguide for the dotless comet progress bar.
+    public static func cometWaveguide(
+        viewSize: CGSize,
+        tipX: CGFloat,
+        centerY: CGFloat,
+        halfHeight: CGFloat,
+        dragIntensity: Double,
+        solitonX: CGFloat,
+        solitonAlpha: Double,
+        pulseIntensity: Double,
+        headSurge: Double,
+        tailColor: SRGBColor,
+        headColor: SRGBColor,
+        tipColor: SRGBColor
+    ) -> Shader {
+        moduleLibrary.breezeCometWaveguide(
+            .float2(Float(max(viewSize.width, 1)), Float(max(viewSize.height, 1))),
+            .float4(
+                Float(max(tipX, 0)),
+                Float(centerY),
+                Float(max(halfHeight, 0.75)),
+                Float(OKLabColorMath.clamp01(dragIntensity))
+            ),
+            .float4(
+                Float(solitonX),
+                Float(OKLabColorMath.clamp01(solitonAlpha)),
+                Float(OKLabColorMath.clamp01(pulseIntensity)),
+                Float(OKLabColorMath.clamp01(headSurge))
+            ),
+            .float4(Float(tailColor.red), Float(tailColor.green), Float(tailColor.blue), 1.0),
+            .float4(Float(headColor.red), Float(headColor.green), Float(headColor.blue), 1.0),
+            .float4(Float(tipColor.red), Float(tipColor.green), Float(tipColor.blue), 1.0)
+        )
+    }
+
+    /// 5. `breezePrismBorder`: 4-layer prismatic chamfered rim for rounded-square album artwork.
     public static func prismBorder(
         viewSize: CGSize,
         cornerRadius: CGFloat,
@@ -442,7 +477,7 @@ public struct BreezeAmbientBackgroundView<CoverArtwork: View>: View {
         lyricDimAlpha: Double = 0.56,
         focalNormCenter: CGPoint = CGPoint(x: 0.50, y: 0.39),
         rhythmEnergy: BreezeRhythmEnergySnapshot? = nil,
-        preferIOS18MeshGradient: Bool = true,
+        preferIOS18MeshGradient: Bool = false,
         maxFPS: Int? = nil,
         @ViewBuilder coverArtwork: @escaping () -> CoverArtwork
     ) {
@@ -748,7 +783,7 @@ public extension BreezeAmbientBackgroundView where CoverArtwork == EmptyView {
         lyricDimAlpha: Double = 0.56,
         focalNormCenter: CGPoint = CGPoint(x: 0.50, y: 0.39),
         rhythmEnergy: BreezeRhythmEnergySnapshot? = nil,
-        preferIOS18MeshGradient: Bool = true,
+        preferIOS18MeshGradient: Bool = false,
         maxFPS: Int? = nil
     ) {
         self.init(

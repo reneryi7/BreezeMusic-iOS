@@ -551,6 +551,7 @@ public struct SharedMusicImportSheetView: View {
 /// one-tap copy, and iOS system `UIActivityViewController` (AirDrop / WeChat / Messages).
 public struct BreezeShareSheetView: View {
     public let item: BreezeShareActivityItem
+    public let roles: CoverColorRoles?
     public let onCopyToast: (String) -> Void
     public let onDismiss: () -> Void
 
@@ -561,15 +562,22 @@ public struct BreezeShareSheetView: View {
 
     public init(
         item: BreezeShareActivityItem,
+        roles: CoverColorRoles? = nil,
         onCopyToast: @escaping (String) -> Void,
         onDismiss: @escaping () -> Void
     ) {
         self.item = item
+        self.roles = roles
         self.onCopyToast = onCopyToast
         self.onDismiss = onDismiss
     }
 
     public var body: some View {
+        let effectiveDark = roles?.isDark ?? isDark
+        let accent = roles?.controlAccent ?? palette.brandPrimary
+        let selectedContainerFill = roles?.primaryContainer.opacity(effectiveDark ? 0.52 : 0.72)
+            ?? palette.brandPrimary.opacity(effectiveDark ? 0.18 : 0.11)
+
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
@@ -598,7 +606,7 @@ public struct BreezeShareSheetView: View {
                     .padding(14)
                     .background(
                         RoundedRectangle(cornerRadius: 18, style: .continuous)
-                            .fill(isDark ? Color.white.opacity(0.06) : Color.black.opacity(0.04))
+                            .fill(effectiveDark ? Color.white.opacity(0.07) : Color.white.opacity(0.76))
                     )
 
                     if item.payload != nil {
@@ -616,7 +624,7 @@ public struct BreezeShareSheetView: View {
                                     HStack(alignment: .top, spacing: 12) {
                                         Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
                                             .font(.title3)
-                                            .foregroundStyle(isSelected ? palette.brandPrimary : palette.textSecondary)
+                                            .foregroundStyle(isSelected ? accent : palette.textSecondary)
                                         VStack(alignment: .leading, spacing: 3) {
                                             Text(edition.label)
                                                 .font(.subheadline.weight(.semibold))
@@ -633,8 +641,8 @@ public struct BreezeShareSheetView: View {
                                         RoundedRectangle(cornerRadius: 14, style: .continuous)
                                             .fill(
                                                 isSelected
-                                                    ? palette.brandPrimary.opacity(isDark ? 0.18 : 0.11)
-                                                    : (isDark ? Color.white.opacity(0.04) : Color.black.opacity(0.03))
+                                                    ? selectedContainerFill
+                                                    : (effectiveDark ? Color.white.opacity(0.05) : Color.white.opacity(0.65))
                                             )
                                     )
                                 }
@@ -657,7 +665,7 @@ public struct BreezeShareSheetView: View {
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 .background(
                                     RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                        .fill(isDark ? Color.white.opacity(0.05) : Color.black.opacity(0.035))
+                                        .fill(effectiveDark ? Color.white.opacity(0.06) : Color.white.opacity(0.65))
                                 )
                         }
                     }
@@ -677,6 +685,7 @@ public struct BreezeShareSheetView: View {
                                 .padding(.vertical, 12)
                         }
                         .buttonStyle(.bordered)
+                        .tint(accent)
 
                         Button {
                             BreezeHaptics.impact(.medium)
@@ -688,12 +697,18 @@ public struct BreezeShareSheetView: View {
                                 .padding(.vertical, 12)
                         }
                         .buttonStyle(.borderedProminent)
-                        .tint(palette.brandPrimary)
+                        .tint(accent)
                     }
                 }
                 .padding(20)
             }
-            .background(palette.background.ignoresSafeArea())
+            .background {
+                if let roles {
+                    roles.sheetBackgroundGradient.ignoresSafeArea()
+                } else {
+                    palette.background.ignoresSafeArea()
+                }
+            }
             .navigationTitle("分享音乐")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

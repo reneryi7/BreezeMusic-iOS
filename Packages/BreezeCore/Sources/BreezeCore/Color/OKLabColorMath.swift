@@ -83,6 +83,31 @@ public struct OKLabColor: Codable, Hashable, Sendable {
     public var hueRadians: Double {
         atan2(b, a)
     }
+
+    public var hueDegrees: Double {
+        let deg = atan2(b, a) * (180.0 / .pi)
+        return deg < 0 ? deg + 360.0 : deg
+    }
+}
+
+/// Perceptually uniform cylindrical OKLCH color coordinates (`L` in `[0, 1]`, `C >= 0`, `hDeg` in `[0, 360)`).
+public struct OKLCHColor: Codable, Hashable, Sendable {
+    public var l: Double
+    public var c: Double
+    public var hDeg: Double
+    public var alpha: Double
+
+    public init(l: Double, c: Double, hDeg: Double, alpha: Double = 1.0) {
+        self.l = OKLabColorMath.clamp01(l)
+        self.c = c.isFinite ? max(0.0, c) : 0.0
+        if hDeg.isFinite {
+            let wrapped = hDeg.truncatingRemainder(dividingBy: 360.0)
+            self.hDeg = wrapped < 0 ? wrapped + 360.0 : wrapped
+        } else {
+            self.hDeg = 0.0
+        }
+        self.alpha = OKLabColorMath.clamp01(alpha)
+    }
 }
 
 // MARK: - OKLabColorMath
@@ -198,6 +223,98 @@ public enum OKLabColorMath: Sendable {
 
     public static func oklabToSrgb(_ lab: OKLabColor) -> SRGBColor {
         linearToSrgb(oklabToLinearRgb(lab, clampGamut: true))
+    }
+
+    // MARK: - OKLCH Constant-Hue & Gamut Boundary Math
+
+    @inline(__always)
+    public static func smoothstep(_ edge0: Double, _ edge1: Double, _ x: Double) -> Double {
+        guard edge1 > edge0 else { return x >= edge1 ? 1.0 : 0.0 }
+        let t = clamp01((x - edge0) / (edge1 - edge0))
+        return t * t * (3.0 - 2.0 * t)
+    }
+
+    /// Converts an `SRGBColor` into cylindrical `OKLCHColor` (`L`, `C`, `H°`).
+    public static func srgbToOklch(_ color: SRGBColor) -> OKLCHColor {
+        let lab = srgbToOklab(color)
+        return OKLCHColor(l: lab.l, c: lab.chroma, hDeg: lab.hueDegrees, alpha: color.alpha)
+    }
+
+    /// Fast gamut membership test for raw `(L, a, b)` inside the sRGB linear cube `[0, 1]^3`.
+    @inline(__always)
+    public static func isOklabInSrgbGamut(l: Double, a: Double, b: Double) -> Bool {
+        let lPrime = l + 0.3963377774 * a + 0.2158037573 * b
+        let mPrime = l - 0.1055613458 * a - 0.0638541728 * b
+        let sPrime = l - 0.0894841775 * a - 1.2914855480 * b
+        if lPrime < 0.0 || mPrime < 0.0 || sPrime < 0.0 {
+            return false
+        }
+        let lCone = lPrime * lPrime * lPrime
+        let mCone = mPrime * mPrime * mPrime
+        let sCone = sPrime * sPrime * sPrime
+        let linR =  4.0767416621 * lCone - 3.3077115913 * mCone + 0.2309699292 * sCone
+        let linG = -1.2684380046 * lCone + 2.6097574011 * mCone - 0.3413193965 * sCone
+        let linB = -0.0041960863 * lCone - 0.7034186147 * mCone + 1.7076147010 * sCone
+        return linR >= -1e-4 && linR <= 1.0001
+            && linG >= -1e-4 && linG <= 1.0001
+            && linB >= -1e-4 && linB <= 1.0001
+    }
+
+    /// Binary-searches the maximum in-gamut sRGB chroma at lightness `l` along constant hue `(cosH, sinH)`.
+    public static func maxSrgbChromaAtOklabL(l: Double, cosH: Double, sinH: Double) -> Double {
+        guard l > 0.001 && l < 0.999 else { return 0.0 }
+        var lo = 0.0
+        var hi = 0.36
+        for _ in 0 ..< 11 {
+            let mid = (lo + hi) * 0.5
+            if isOklabInSrgbGamut(l: l, a: mid * cosH, b: mid * sinH) {
+                lo = mid
+            } else {
+                hi = mid
+            }
+        }
+        return lo
+    }
+
+    /// Fast WCAG 2.1 relative luminance directly from `(L, a, b)` without gamma encode/decode round-trip.
+    @inline(__always)
+    public static func oklabRelativeLuminanceFast(l: Double, a: Double, b: Double) -> Double {
+        let lPrime = l + 0.3963377774 * a + 0.2158037573 * b
+        let mPrime = l - 0.1055613458 * a - 0.0638541728 * b
+        let sPrime = l - 0.0894841775 * a - 1.2914855480 * b
+        let lCone = lPrime * lPrime * lPrime
+        let mCone = mPrime * mPrime * mPrime
+        let sCone = sPrime * sPrime * sPrime
+        let linR = clamp01( 4.0767416621 * lCone - 3.3077115913 * mCone + 0.2309699292 * sCone)
+        let linG = clamp01(-1.2684380046 * lCone + 2.6097574011 * mCone - 0.3413193965 * sCone)
+        let linB = clamp01(-0.0041960863 * lCone - 0.7034186147 * mCone + 1.7076147010 * sCone)
+        return clamp01(0.2126 * linR + 0.7152 * linG + 0.0722 * linB)
+    }
+
+    /// Converts OKLCH to `SRGBColor` while strictly locking perceived hue (`ΔH = 0°`) by pulling chroma inside sRGB gamut.
+    public static func oklchToSrgbGamutMapped(
+        l: Double,
+        c: Double,
+        hDeg: Double,
+        alpha: Double = 1.0,
+        gamutMargin: Double = 0.96
+    ) -> SRGBColor {
+        let safeL = clamp01(l)
+        let safeC = c.isFinite ? max(0.0, c) : 0.0
+        if safeC <= 1e-5 {
+            return oklabToSrgb(OKLabColor(l: safeL, a: 0.0, b: 0.0, alpha: alpha))
+        }
+        let rad = hDeg * (.pi / 180.0)
+        let cosH = cos(rad)
+        let sinH = sin(rad)
+        let maxC = maxSrgbChromaAtOklabL(l: safeL, cosH: cosH, sinH: sinH) * clamp01(gamutMargin)
+        let finalC = min(safeC, maxC)
+        return oklabToSrgb(OKLabColor(l: safeL, a: finalC * cosH, b: finalC * sinH, alpha: alpha))
+    }
+
+    /// Convenience converter from `OKLCHColor` to gamut-mapped `SRGBColor`.
+    public static func oklchToSrgb(_ lch: OKLCHColor) -> SRGBColor {
+        oklchToSrgbGamutMapped(l: lch.l, c: lch.c, hDeg: lch.hDeg, alpha: lch.alpha)
     }
 
     // MARK: - Perceptual OKLab Interpolation

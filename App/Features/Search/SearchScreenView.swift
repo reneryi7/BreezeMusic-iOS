@@ -989,6 +989,7 @@ public struct SearchScreenView: View {
     ) -> some View {
         let key = viewModel.songGroupKey(group.primary)
         let isExpanded = viewModel.expandedVersionSongKeys.contains(key)
+        let isLoadingRelated = viewModel.loadingVersionSongKeys.contains(key)
 
         return VStack(spacing: 0) {
             songRowContent(
@@ -1006,7 +1007,7 @@ public struct SearchScreenView: View {
                 Button {
                     BreezeHaptics.selection()
                     withAnimation(BreezeMotion.resolved(BreezeMotion.expressiveMicro, reducedMotion: reduceMotion)) {
-                        viewModel.toggleSongVersionsExpanded(key)
+                        viewModel.toggleSongVersionsExpanded(key, primarySong: group.primary)
                     }
                 } label: {
                     HStack(spacing: 6) {
@@ -1014,16 +1015,22 @@ public struct SearchScreenView: View {
                             .font(.system(size: 11, weight: .semibold))
                             .foregroundStyle(palette.brandPrimary)
 
-                        Text(isExpanded ? "收起其他 \(group.versions.count) 个版本" : "展开其他 \(group.versions.count) 个版本（Live / 伴奏 / 重制等）")
+                        Text(isExpanded ? "收起其他 \(group.versions.count) 个版本" : "展开其他 \(group.versions.count) 个版本（伴奏 / 重制 / 专辑版等）")
                             .font(.system(size: 12, weight: .medium))
                             .foregroundStyle(palette.textSecondary)
                             .lineLimit(1)
 
                         Spacer()
 
-                        Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(palette.textTertiary)
+                        if isLoadingRelated {
+                            ProgressView()
+                                .controlSize(.mini)
+                                .tint(palette.brandPrimary)
+                        } else {
+                            Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(palette.textTertiary)
+                        }
                     }
                     .padding(.horizontal, 14)
                     .padding(.vertical, 8)
@@ -1117,6 +1124,21 @@ public struct SearchScreenView: View {
                         .font(.system(size: 12))
                         .foregroundStyle(palette.textSecondary)
                         .lineLimit(1)
+                }
+
+                let lyricSnippet = song.matchedLyricSnippet.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !isSubVersion && !lyricSnippet.isEmpty {
+                    HStack(alignment: .top, spacing: 6) {
+                        RoundedRectangle(cornerRadius: 1.5, style: .continuous)
+                            .fill(palette.brandPrimary.opacity(0.75))
+                            .frame(width: 2.5)
+                        Text(highlightedText(lyricSnippet, query: viewModel.activeSearchKeyword, fontSize: 12))
+                            .font(.system(size: 12))
+                            .foregroundStyle(palette.textSecondary)
+                            .lineLimit(2)
+                            .multilineTextAlignment(.leading)
+                    }
+                    .padding(.top, 2)
                 }
             }
 
@@ -1481,7 +1503,7 @@ public struct SearchScreenView: View {
         return "其他版本"
     }
 
-    private func highlightedText(_ source: String, query: String) -> AttributedString {
+    private func highlightedText(_ source: String, query: String, fontSize: CGFloat = 15) -> AttributedString {
         var attributed = AttributedString(source)
         let cleanQuery = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleanQuery.isEmpty else { return attributed }
@@ -1497,7 +1519,7 @@ public struct SearchScreenView: View {
             while searchStart < attributed.endIndex,
                   let range = attributed[searchStart...].range(of: token, options: .caseInsensitive) {
                 attributed[range].foregroundColor = palette.brandPrimary
-                attributed[range].font = .system(size: 15, weight: .semibold)
+                attributed[range].font = .system(size: fontSize, weight: .semibold)
                 searchStart = range.upperBound
             }
         }

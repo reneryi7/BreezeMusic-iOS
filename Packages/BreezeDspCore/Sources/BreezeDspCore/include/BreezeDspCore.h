@@ -60,6 +60,7 @@ typedef struct BreezeDspParams {
 
     /* Preamp, balance, loudness, ReplayGain & ducking */
     float preampDb;             /* -12.0 .. +12.0 dB */
+    int32_t loudnessGainMb;     /* 0 .. 1500 mB (Android parity: 0..15 dB * 0.45 soft enhancer) */
     float channelBalance;       /* -1.0 (Left) .. +1.0 (Right) */
     bool antiClipEnabled;       /* Stereo-linked envelope peak limiter + smart headroom */
     bool eqLoudnessEnabled;     /* Equal-loudness Fletcher-Munson contour */
@@ -90,6 +91,10 @@ typedef struct BreezeDspParams {
     int32_t reverbWet;          /* 0 .. 100 */
     int32_t reverbPreDelayMs;   /* 0 .. 80 ms */
     int32_t reverbDamp;         /* 0 .. 100 */
+
+    /* 513-bin UPOLS Partitioned FFT Stereo Convolution (Official .irs / .wav) */
+    bool convolverEnabled;      /* Enables loaded impulse response convolution when IR is ready */
+    int32_t irsWetMix;          /* 0 .. 1000 permille (default 850 = 85% wet / 15% dry) */
 
     /* 64-bit Car cabin acoustic overlay */
     bool carCabinActive;
@@ -174,6 +179,38 @@ void breeze_dsp_process_noninterleaved_f32(
     float *rightChannel,
     uint32_t frameCount
 );
+
+/* ========================================================================= */
+/* 513-bin UPOLS Stereo Convolution, Anti-Pop Fade & Equal-Power Crossfade   */
+/* ========================================================================= */
+
+/// Returns the sample-rate adaptive max partition budget for the 513-bin UPOLS convolver.
+uint32_t breeze_dsp_convolver_max_partitions_for_rate(double sampleRate);
+
+/// Precomputes and lock-free publishes a stereo/mono impulse response (.irs/.wav) for convolution.
+/// Must be called outside the real-time audio thread. Passing NULL or tapCount == 0 clears the IR.
+bool breeze_dsp_set_impulse_response(
+    BreezeDspEngineHandle handle,
+    const float *leftTaps,
+    const float *rightTaps,
+    uint32_t tapCount,
+    double irSampleRateHz
+);
+
+/// Clears the active impulse response without blocking the audio thread.
+void breeze_dsp_clear_impulse_response(BreezeDspEngineHandle handle);
+
+/// Lock-free query indicating whether a valid impulse response is loaded.
+bool breeze_dsp_has_impulse_response(BreezeDspEngineHandle handle);
+
+/// Requests a sample-accurate raised-cosine anti-pop fade-in (clamped to 20..160 ms) on the audio thread.
+void breeze_dsp_request_anti_pop_fade_in(BreezeDspEngineHandle handle, int32_t durationMs);
+
+/// Arms a sample-accurate 64-bit equal-power crossfade envelope (fadeIn=true: sin, fadeIn=false: cos) on the audio thread.
+void breeze_dsp_arm_crossfade_gain(BreezeDspEngineHandle handle, bool fadeIn, int32_t durationMs);
+
+/// Immediately clears any active crossfade envelope back to unity gain on the audio thread.
+void breeze_dsp_clear_crossfade_gain(BreezeDspEngineHandle handle);
 
 /* ========================================================================= */
 /* 4-Channel Procedural Ambient Sound Synthesizer API                        */

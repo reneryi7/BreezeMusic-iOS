@@ -226,24 +226,28 @@ public struct CarInterconnectSettingsView: View {
         .onAppear {
             viewModel.refreshActiveRoute()
         }
-        .alert("手动输入车载歌词延迟 (ms)", isPresented: $showManualOffsetAlert) {
-            TextField("-5000 至 +5000", text: $manualOffsetInputText)
+        .alert(breezeText("手动输入车载歌词延迟 (ms)", "Car Lyric Offset (ms)", isEnglish: isEnglish), isPresented: $showManualOffsetAlert) {
+            TextField(breezeText("-5000 至 +5000", "-5000 to +5000", isEnglish: isEnglish), text: $manualOffsetInputText)
                 .keyboardType(.numbersAndPunctuation)
-            Button("取消", role: .cancel) {}
-            Button("确定") {
+            Button(breezeText("取消", "Cancel", isEnglish: isEnglish), role: .cancel) {}
+            Button(breezeText("确定", "OK", isEnglish: isEnglish)) {
                 if let parsed = Int64(manualOffsetInputText.trimmingCharacters(in: .whitespacesAndNewlines)) {
                     viewModel.setCarLyricOffsetMs(min(max(parsed, -5_000), 5_000))
                 }
             }
         } message: {
-            Text("车机屏幕歌词慢于歌声请填正数（如 +1200 提前推送）；车机声音慢于歌词请填负数（如 -1200 延后推送）。范围：-5000 至 +5000 ms。")
+            Text(breezeText(
+                "车机屏幕歌词慢于歌声请填正数（如 +1200 提前推送）；车机声音慢于歌词请填负数（如 -1200 延后推送）。范围：-5000 至 +5000 ms。",
+                "Use positive values if car display lyrics lag behind audio, or negative values if audio lags behind lyrics (-5000 to +5000 ms).",
+                isEnglish: isEnglish
+            ))
         }
     }
 
     // MARK: - Section 1: Overview & Master Controls
 
     private var overviewAndMasterControlCard: some View {
-        settingsCard(title: "驾驶模式与互联总控", symbol: "car.fill", accent: palette.cyanAccent) {
+        settingsCard(title: breezeText("驾驶模式与互联总控", "Driving Mode & Interconnect", isEnglish: isEnglish), symbol: "car.fill", accent: palette.cyanAccent) {
             VStack(alignment: .leading, spacing: 12) {
                 // Live connection summary banner
                 VStack(alignment: .leading, spacing: 8) {

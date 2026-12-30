@@ -6,6 +6,20 @@ import Foundation
 import Observation
 import SwiftUI
 
+// MARK: - Playlist Duplicate Group Model
+
+public struct PlaylistDuplicateGroup: Identifiable, Hashable, Sendable {
+    public let id: String
+    public let kept: Song
+    public let duplicates: [Song]
+
+    public init(id: String, kept: Song, duplicates: [Song]) {
+        self.id = id
+        self.kept = kept
+        self.duplicates = duplicates
+    }
+}
+
 // MARK: - PlaylistDetailViewModel
 
 @Observable
@@ -21,6 +35,10 @@ public final class PlaylistDetailViewModel {
     public private(set) var isLoading: Bool = false
     public private(set) var isSavingOrder: Bool = false
     public private(set) var isUpdatingCover: Bool = false
+    public private(set) var isFavoritedCloudPlaylist: Bool = false
+    public private(set) var isTogglingFavoritePlaylist: Bool = false
+    public private(set) var isCleaningDuplicates: Bool = false
+    public private(set) var commentCount: Int = 0
     public private(set) var errorMessage: String?
     public private(set) var toastMessage: String?
     public private(set) var availableTargetPlaylists: [Playlist] = []
@@ -45,6 +63,7 @@ public final class PlaylistDetailViewModel {
         self.kugouClient = kugouClient
         self.localPlaylistStore = localPlaylistStore ?? .shared
         self.downloadService = downloadService
+        self.isFavoritedCloudPlaylist = playlist.isFavorite
     }
 
     public var isEditablePlaylist: Bool {
@@ -53,6 +72,36 @@ public final class PlaylistDetailViewModel {
 
     public var canEditMetadataAndCover: Bool {
         playlist.isPureLocalPlaylist || (playlist.isCreatedByMe && !playlist.isLiked)
+    }
+
+    public var isSpecialLikedPlaylist: Bool {
+        playlist.isLiked || playlist.id == "like"
+    }
+
+    public var isSpecialHistoryPlaylist: Bool {
+        playlist.id == "history"
+    }
+
+    public var isSpecialEditorialPlaylist: Bool {
+        isSpecialLikedPlaylist || isSpecialHistoryPlaylist
+    }
+
+    public var commentResourceId: String {
+        if !playlist.specialId.isEmpty { return playlist.specialId }
+        if !playlist.globalCollectionId.isEmpty { return playlist.globalCollectionId }
+        return playlist.id
+    }
+
+    public var peekCoverURLs: [String] {
+        BreezeDetailStageMath.collectDistinctPeekCoverURLs(
+            candidateURLs: mergedSongs.map(\.coverUrl),
+            primaryCoverURL: effectiveCoverUrl,
+            maxCount: 2
+        )
+    }
+
+    public var totalDurationLabel: String {
+        BreezeDetailStageMath.formatTotalDurationLabel(durationsMs: mergedSongs.map(\.durationMs))
     }
 
     public var effectiveCoverUrl: String {
@@ -158,6 +207,7 @@ public final class PlaylistDetailViewModel {
             rebuildMergedSongs()
             playlist.trackCount = max(result.reportedTotal, mergedSongs.count)
             await refreshTargetPlaylists()
+            await refreshCommentCount()
         } catch {
             if cloudSongs.isEmpty {
                 errorMessage = error.localizedDescription
@@ -167,12 +217,117 @@ public final class PlaylistDetailViewModel {
         isLoading = false
     }
 
+    public func refreshCommentCount() async {
+        guard !playlist.isPureLocalPlaylist, !isSpecialEditorialPlaylist else {
+            commentCount = 0
+            return
+        }
+        let rid = commentResourceId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !rid.isEmpty else { return }
+        if let res = try? await kugouClient.comments.fetchResourceComments(
+            targetType: .playlist,
+            resourceId: rid,
+            sort: .hot,
+            page: 1,
+            pageSize: 1,
+            prefetchFloorPreviews: false
+        ) {
+            commentCount = max(0, res.total)
+        }
+    }
+
     public func refreshTargetPlaylists() async {
         var list = localPlaylistStore.pureLocalPlaylists
         if let cloud = try? await kugouClient.playlistsAndAssets.fetchUserPlaylists() {
             list = cloud + list
+            if !playlist.isPureLocalPlaylist && !playlist.isCreatedByMe && !playlist.isLiked {
+                let matched = cloud.first(where: { $0.isFavorite && Self.isSameCloudPlaylist($0, playlist) })
+                isFavoritedCloudPlaylist = (matched != nil)
+                if let matched, matched.listId > 0, playlist.listId <= 0 {
+                    playlist.listId = matched.listId
+                }
+            }
         }
         availableTargetPlaylists = list
+    }
+
+    public func toggleFavoriteCloudPlaylist() async {
+        guard !playlist.isPureLocalPlaylist, !playlist.isCreatedByMe, !playlist.isLiked else { return }
+        guard !isTogglingFavoritePlaylist else { return }
+        guard isLoggedIn else {
+            toastMessage = "请先登录酷狗账号后再收藏歌单"
+            return
+        }
+        isTogglingFavoritePlaylist = true
+        defer { isTogglingFavoritePlaylist = false }
+
+        let targetFav = !isFavoritedCloudPlaylist
+        do {
+            let ok: Bool
+            if targetFav {
+                ok = try await kugouClient.playlistsAndAssets.collectPlaylist(playlist)
+            } else {
+                ok = try await kugouClient.playlistsAndAssets.deleteOrUncollectPlaylist(playlist)
+            }
+            if ok {
+                isFavoritedCloudPlaylist = targetFav
+                playlist.isFavorite = targetFav
+                if targetFav {
+                    BreezeHaptics.favoritePop()
+                } else {
+                    BreezeHaptics.lightImpact()
+                }
+                toastMessage = targetFav ? "已收藏歌单至你的酷狗云端" : "已取消收藏该歌单"
+                await refreshTargetPlaylists()
+            } else {
+                toastMessage = targetFav ? "收藏歌单失败，请稍后重试" : "取消收藏失败，请稍后重试"
+            }
+        } catch {
+            toastMessage = error.localizedDescription
+        }
+    }
+
+    /// Scans the playlist for duplicate tracks (by exact audio hash or normalized title + artist).
+    public func scanDuplicateTracks() -> [PlaylistDuplicateGroup] {
+        var bucketOrder: [String] = []
+        var buckets: [String: [Song]] = [:]
+        for song in mergedSongs {
+            let exactKey = KugouPlaylistAndAssetsRepository.playlistTrackDedupKey(song: song)
+            let normTitle = song.title.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let normArtist = song.artist.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let groupKey: String
+            if !normTitle.isEmpty {
+                groupKey = "ta|\(normTitle)|\(normArtist)"
+            } else {
+                groupKey = exactKey
+            }
+            if buckets[groupKey] == nil {
+                bucketOrder.append(groupKey)
+                buckets[groupKey] = [song]
+            } else {
+                buckets[groupKey]?.append(song)
+            }
+        }
+        return bucketOrder.compactMap { key in
+            guard let items = buckets[key], items.count >= 2 else { return nil }
+            return PlaylistDuplicateGroup(id: key, kept: items[0], duplicates: Array(items.dropFirst()))
+        }
+    }
+
+    public func removeDuplicateTracks(_ redundantSongs: [Song]) async {
+        guard !redundantSongs.isEmpty, isEditablePlaylist, !isCleaningDuplicates else { return }
+        isCleaningDuplicates = true
+        defer { isCleaningDuplicates = false }
+        await removeSongs(redundantSongs)
+    }
+
+    private static func isSameCloudPlaylist(_ a: Playlist, _ b: Playlist) -> Bool {
+        if a.listId > 0 && b.listId > 0 && a.listId == b.listId { return true }
+        let aGids = Set([a.globalCollectionId, a.listCreateGid, a.id].map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty })
+        let bGids = Set([b.globalCollectionId, b.listCreateGid, b.id].map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty })
+        if !aGids.isDisjoint(with: bGids) { return true }
+        if !a.listCreateListid.isEmpty && a.listCreateListid == b.listCreateListid { return true }
+        return false
     }
 
     public func rebuildMergedSongs() {
@@ -258,12 +413,29 @@ public final class PlaylistDetailViewModel {
         }
         if !cloudTargets.isEmpty {
             let lid = playlist.resolveEffectiveListId()
-            let fileIds = cloudTargets.map(\.fileId).filter { $0 > 0 }
-            if lid > 0 && !fileIds.isEmpty {
-                let ok = (try? await kugouClient.playlistsAndAssets.removeSongsFromPlaylist(listId: lid, fileIds: fileIds)) ?? false
+            if lid > 0 {
+                let ok = (try? await kugouClient.playlistsAndAssets.removeSongsFromPlaylistBatch(listId: lid, songs: cloudTargets)) ?? false
                 if ok {
-                    let removedSet = Set(fileIds)
-                    cloudSongs.removeAll { removedSet.contains($0.fileId) }
+                    let removedFileIds = Set(cloudTargets.map(\.fileId).filter { $0 > 0 })
+                    var remainingKeysToRemove: [String: Int] = [:]
+                    for target in cloudTargets where target.fileId <= 0 {
+                        let k = KugouPlaylistAndAssetsRepository.playlistTrackDedupKey(song: target)
+                        remainingKeysToRemove[k, default: 0] += 1
+                    }
+                    var kept: [Song] = []
+                    kept.reserveCapacity(cloudSongs.count)
+                    for song in cloudSongs {
+                        if song.fileId > 0 && removedFileIds.contains(song.fileId) {
+                            continue
+                        }
+                        let k = KugouPlaylistAndAssetsRepository.playlistTrackDedupKey(song: song)
+                        if let left = remainingKeysToRemove[k], left > 0 {
+                            remainingKeysToRemove[k] = left - 1
+                            continue
+                        }
+                        kept.append(song)
+                    }
+                    cloudSongs = kept
                 }
             } else {
                 cloudSongs.removeAll { s in cloudTargets.contains { BreezeLibraryFormatters.isSameSong(s, $0) } }
@@ -298,6 +470,13 @@ public final class PlaylistDetailViewModel {
     public func moveReorderItems(from source: IndexSet, to destination: Int) {
         workingReorderSongs.move(fromOffsets: source, toOffset: destination)
         BreezeHaptics.selection()
+    }
+
+    public func pinReorderItemToTop(at index: Int) {
+        guard index > 0, index < workingReorderSongs.count else { return }
+        let target = workingReorderSongs.remove(at: index)
+        workingReorderSongs.insert(target, at: 0)
+        BreezeHaptics.mediumImpact()
     }
 
     public func commitReorderChanges() async {
@@ -453,6 +632,7 @@ public final class PlaylistDetailViewModel {
 /// 6 档排序、页内搜索、批量多选悬浮毛玻璃操作坞、拖拽重排云端同步与 1:1 封面裁剪上传。
 public struct PlaylistDetailView: View {
     @Environment(\.breezeThemePalette) private var palette
+    @Environment(\.breezeIsEnglishUI) private var isEnglish
     @Environment(\.breezeAdaptiveLayout) private var adaptiveLayout
     @Environment(\.breezeBottomContentInset) private var bottomContentInset
     @Environment(\.dismiss) private var dismiss
@@ -470,16 +650,54 @@ public struct PlaylistDetailView: View {
     public let onSharePlaylist: ((Playlist) -> Void)?
 
     @State private var isDescriptionExpanded = false
+    @State private var showIntroPopup = false
+    @State private var showInlineSearchBar = false
+    @State private var scrollOffsetPt: CGFloat = 0
+    @State private var coverPalette = BreezeDetailCoverPaletteModel()
     @State private var actionSheetSong: Song?
     @State private var addToPlaylistSongs: [Song]?
     @State private var showCreatePlaylistSheet = false
     @State private var showEditPlaylistSheet = false
     @State private var showCoverCropSheet = false
     @State private var showBatchRemoveConfirm = false
+    @State private var showDuplicateCleanSheet = false
     @State private var isScrolledPastThreshold = false
 
     private static let topAnchorId = "playlist_detail_top_anchor"
     private static let scrollSpaceName = "playlist_detail_scroll_space"
+    private static let dragSelectSpaceName = "playlist_detail_drag_select_space"
+
+    private var stageDominantSRGB: SRGBColor {
+        if viewModel.isSpecialLikedPlaylist {
+            return SRGBColor(rgbHex: 0xFF5D73)
+        }
+        if viewModel.isSpecialHistoryPlaylist {
+            return SRGBColor(rgbHex: 0x10B981)
+        }
+        return coverPalette.dominantSRGB
+    }
+
+    private var stageSecondarySRGB: SRGBColor {
+        if viewModel.isSpecialLikedPlaylist {
+            return SRGBColor(rgbHex: 0xE11D48)
+        }
+        if viewModel.isSpecialHistoryPlaylist {
+            return SRGBColor(rgbHex: 0x0EA5E9)
+        }
+        return coverPalette.secondarySRGB
+    }
+
+    private var stageAccentColor: Color {
+        BreezeDetailStageMath.resolveReadableAccent(stageDominantSRGB, isDark: palette.isDark).swiftUIColor
+    }
+
+    private var showCollapsedPlayPill: Bool {
+        !adaptiveLayout.useTwoPaneDetailLayout
+            && !viewModel.isReordering
+            && !viewModel.isSelectionMode
+            && scrollOffsetPt > 220
+            && !viewModel.displayedSongs.isEmpty
+    }
 
     private var hasFloatingMiniPlayer: Bool {
         currentPlayingSong != nil
@@ -513,27 +731,57 @@ public struct PlaylistDetailView: View {
 
     public var body: some View {
         BreezeStageBackground {
-            ZStack(alignment: .bottom) {
-                VStack(spacing: 0) {
-                    playlistBorderlessTopBar
-                    if adaptiveLayout.useTwoPaneDetailLayout {
-                        twoPaneContent
-                    } else {
-                        singlePaneContent
+            ZStack(alignment: .top) {
+                BreezeDetailAmbientHeaderWash(
+                    dominant: stageDominantSRGB.swiftUIColor,
+                    secondary: stageSecondarySRGB.swiftUIColor,
+                    tertiary: coverPalette.tertiary,
+                    isDark: palette.isDark,
+                    maxHeight: 420
+                )
+
+                ZStack(alignment: .bottom) {
+                    VStack(spacing: 0) {
+                        playlistBorderlessTopBar
+                        if adaptiveLayout.useTwoPaneDetailLayout {
+                            twoPaneContent
+                        } else {
+                            singlePaneContent
+                        }
+                    }
+
+                    if viewModel.isSelectionMode && !viewModel.isReordering {
+                        batchSelectionFloatingDock
+                            .padding(.horizontal, 16)
+                            .padding(.bottom, hasFloatingMiniPlayer ? 82 : 14)
+                            .transition(.move(edge: .bottom).combined(with: .opacity))
                     }
                 }
 
-                if viewModel.isSelectionMode && !viewModel.isReordering {
-                    batchSelectionFloatingDock
-                        .padding(.horizontal, 16)
-                        .padding(.bottom, hasFloatingMiniPlayer ? 82 : 14)
-                        .transition(.move(edge: .bottom).combined(with: .opacity))
-                }
+                BreezeDetailIntroAnchoredOverlay(
+                    isPresented: $showIntroPopup,
+                    title: viewModel.playlist.title,
+                    subtitle: [
+                        viewModel.playlist.creatorName.isEmpty ? nil : viewModel.playlist.creatorName,
+                        breezeText("\(viewModel.mergedSongs.count) 首", "\(viewModel.mergedSongs.count) tracks", isEnglish: isEnglish),
+                        viewModel.totalDurationLabel.isEmpty ? nil : viewModel.totalDurationLabel
+                    ].compactMap { $0 }.joined(separator: " · "),
+                    introText: viewModel.playlist.description,
+                    accentColor: stageAccentColor
+                )
             }
         }
         .toolbar(.hidden, for: .navigationBar)
         .task(id: viewModel.playlist.id) {
             await viewModel.loadPlaylist()
+        }
+        .task(id: viewModel.effectiveCoverUrl) {
+            await coverPalette.loadIfNeeded(
+                coverURL: viewModel.effectiveCoverUrl,
+                fallbackDominant: palette.brandPrimarySRGB,
+                fallbackSecondary: palette.cyanAccentSRGB,
+                fallbackTertiary: palette.violetAccentSRGB
+            )
         }
         .sheet(item: $actionSheetSong) { song in
             SongActionSheet(
@@ -616,12 +864,28 @@ public struct PlaylistDetailView: View {
                 Task { await viewModel.applyCroppedCustomCover(jpegData: jpegData) }
             }
         }
-        .confirmationDialog("确认从歌单移出所选 \(viewModel.selectedSongs.count) 首歌曲？", isPresented: $showBatchRemoveConfirm, titleVisibility: .visible) {
-            Button("确认移出", role: .destructive) {
+        .sheet(isPresented: $showDuplicateCleanSheet) {
+            PlaylistDuplicateCleanSheet(
+                groups: viewModel.scanDuplicateTracks(),
+                isCleaning: viewModel.isCleaningDuplicates,
+                onCleanDuplicates: { targets in
+                    Task {
+                        await viewModel.removeDuplicateTracks(targets)
+                        showDuplicateCleanSheet = false
+                    }
+                }
+            )
+        }
+        .confirmationDialog(
+            breezeText("确认从歌单移出所选 \(viewModel.selectedSongs.count) 首歌曲？", "Remove \(viewModel.selectedSongs.count) selected tracks from this playlist?", isEnglish: isEnglish),
+            isPresented: $showBatchRemoveConfirm,
+            titleVisibility: .visible
+        ) {
+            Button(breezeText("确认移出", "Remove", isEnglish: isEnglish), role: .destructive) {
                 let targets = viewModel.selectedSongs
                 Task { await viewModel.removeSongs(targets) }
             }
-            Button("取消", role: .cancel) {}
+            Button(breezeText("取消", "Cancel", isEnglish: isEnglish), role: .cancel) {}
         }
         .overlay(alignment: .top) {
             if let msg = viewModel.toastMessage {
@@ -663,7 +927,8 @@ public struct PlaylistDetailView: View {
     }
 
     private var singlePaneContent: some View {
-        VStack(spacing: 0) {
+        let orderedKeys = viewModel.displayedSongs.map { BreezeLibraryFormatters.selectionKey(for: $0) }
+        return VStack(spacing: 0) {
             if viewModel.isReordering {
                 reorderListView
             } else {
@@ -671,13 +936,38 @@ public struct PlaylistDetailView: View {
                     ZStack(alignment: .bottomTrailing) {
                         ScrollView {
                             LazyVStack(spacing: 12) {
-                                BreezeScrollTopAnchorReporter(coordinateSpaceName: Self.scrollSpaceName)
-                                    .id(Self.topAnchorId)
+                                GeometryReader { geo in
+                                    let offset = max(0, -geo.frame(in: .named(Self.scrollSpaceName)).minY)
+                                    Color.clear
+                                        .onChange(of: offset) { _, next in
+                                            scrollOffsetPt = next
+                                            let thresholdCrossed = next > 140
+                                            if thresholdCrossed != isScrolledPastThreshold {
+                                                isScrolledPastThreshold = thresholdCrossed
+                                            }
+                                        }
+                                }
+                                .frame(height: 1)
+                                .id(Self.topAnchorId)
 
                                 playlistHeroCard(isCompact: true)
 
                                 if !viewModel.mergedSongs.isEmpty || !viewModel.searchQuery.isEmpty {
-                                    inPageSearchBar
+                                    BreezeSmoothCollapsible(
+                                        isExpanded: showInlineSearchBar || !viewModel.searchQuery.isEmpty,
+                                        slideDistance: 8
+                                    ) {
+                                        inPageSearchBar
+                                            .padding(.bottom, 2)
+                                    }
+                                }
+
+                                if viewModel.isSelectionMode && !viewModel.displayedSongs.isEmpty {
+                                    BreezeDragRangeSelectHintBanner(
+                                        accentColor: stageAccentColor,
+                                        selectedCount: viewModel.selectedKeys.count,
+                                        totalCount: viewModel.displayedSongs.count
+                                    )
                                 }
 
                                 trackListHeaderStrip
@@ -685,23 +975,29 @@ public struct PlaylistDetailView: View {
                                 trackRowsBody
                             }
                             .padding(.horizontal, adaptiveLayout.horizontalContentPadding)
-                            .padding(.top, 6)
+                            .padding(.top, 4)
                             .padding(.bottom, viewModel.isSelectionMode ? (bottomContentInset + 84) : (bottomContentInset + 16))
                         }
+                        .coordinateSpace(name: Self.scrollSpaceName)
+                        .breezeDragRangeSelectHost(
+                            isSelectionMode: viewModel.isSelectionMode,
+                            orderedKeys: orderedKeys,
+                            selectedKeys: viewModel.selectedKeys,
+                            coordinateSpaceName: Self.dragSelectSpaceName,
+                            scrollProxy: proxy,
+                            onSelectionChanged: { next in
+                                viewModel.selectedKeys = next
+                            }
+                        )
                         .breezeSoftBottomScrollEdge()
                         .scrollDismissesKeyboard(.interactively)
-                        .breezeTrackScrollThreshold(
-                            isScrolled: $isScrolledPastThreshold,
-                            threshold: 180,
-                            coordinateSpaceName: Self.scrollSpaceName
-                        )
                         .refreshable {
                             await viewModel.loadPlaylist()
                         }
 
                         BreezeFloatingScrollToTopButton(
                             isVisible: isScrolledPastThreshold && viewModel.displayedSongs.count > 6,
-                            accentColor: palette.brandPrimary
+                            accentColor: stageAccentColor
                         ) {
                             BreezeHaptics.selection()
                             withAnimation(BreezeMotion.categoryContent) {
@@ -718,6 +1014,7 @@ public struct PlaylistDetailView: View {
 
     @ViewBuilder
     private var trackListContainer: some View {
+        let orderedKeys = viewModel.displayedSongs.map { BreezeLibraryFormatters.selectionKey(for: $0) }
         if viewModel.isReordering {
             reorderListView
         } else {
@@ -727,11 +1024,28 @@ public struct PlaylistDetailView: View {
                         LazyVStack(spacing: 8) {
                             BreezeScrollTopAnchorReporter(coordinateSpaceName: Self.scrollSpaceName)
                                 .id(Self.topAnchorId)
+                            if viewModel.isSelectionMode && !viewModel.displayedSongs.isEmpty {
+                                BreezeDragRangeSelectHintBanner(
+                                    accentColor: stageAccentColor,
+                                    selectedCount: viewModel.selectedKeys.count,
+                                    totalCount: viewModel.displayedSongs.count
+                                )
+                            }
                             trackListHeaderStrip
                             trackRowsBody
                         }
                         .padding(.bottom, viewModel.isSelectionMode ? (bottomContentInset + 84) : (bottomContentInset + 16))
                     }
+                    .breezeDragRangeSelectHost(
+                        isSelectionMode: viewModel.isSelectionMode,
+                        orderedKeys: orderedKeys,
+                        selectedKeys: viewModel.selectedKeys,
+                        coordinateSpaceName: Self.dragSelectSpaceName,
+                        scrollProxy: proxy,
+                        onSelectionChanged: { next in
+                            viewModel.selectedKeys = next
+                        }
+                    )
                     .breezeSoftBottomScrollEdge()
                     .scrollDismissesKeyboard(.interactively)
                     .breezeTrackScrollThreshold(
@@ -745,7 +1059,7 @@ public struct PlaylistDetailView: View {
 
                     BreezeFloatingScrollToTopButton(
                         isVisible: isScrolledPastThreshold && viewModel.displayedSongs.count > 6,
-                        accentColor: palette.brandPrimary
+                        accentColor: stageAccentColor
                     ) {
                         BreezeHaptics.selection()
                         withAnimation(BreezeMotion.categoryContent) {
@@ -759,86 +1073,249 @@ public struct PlaylistDetailView: View {
         }
     }
 
-    // MARK: - Hero Information Header (1:1 Android Open Borderless Compact Hero + iPad Split Card)
+    // MARK: - Hero Information Header (Phase 4 Full-Bleed Stage + Liked Vertical Gallery + Recent Horizontal Echo)
 
     @ViewBuilder
     private func playlistHeroCard(isCompact: Bool) -> some View {
-        if isCompact {
-            VStack(alignment: .leading, spacing: 12) {
-                HStack(alignment: .center, spacing: 16) {
-                    coverView(size: 104, cornerRadius: 20)
-
-                    VStack(alignment: .leading, spacing: 7) {
-                        Text(viewModel.playlist.title)
-                            .font(.system(size: 20, weight: .heavy, design: .rounded))
-                            .foregroundStyle(palette.textPrimary)
-                            .multilineTextAlignment(.leading)
-                            .lineLimit(2)
-
-                        playlistCreatorAndBadgeRow(centered: false)
-
-                        playlistPrimaryActionsRow(centered: false)
-                            .padding(.top, 3)
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                }
-
-                let cleanDesc = viewModel.playlist.description.trimmingCharacters(in: .whitespacesAndNewlines)
-                if !cleanDesc.isEmpty {
-                    Text(cleanDesc)
-                        .font(.system(size: 12.5, weight: .regular))
-                        .foregroundStyle(palette.textSecondary)
-                        .multilineTextAlignment(.leading)
-                        .lineLimit(isDescriptionExpanded ? 8 : 2)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .contentShape(Rectangle())
-                        .onTapGesture {
-                            withAnimation(.easeInOut(duration: 0.2)) {
-                                isDescriptionExpanded.toggle()
-                            }
-                        }
-                }
-
-                Rectangle()
-                    .fill(palette.divider.opacity(0.55))
-                    .frame(height: 0.5)
-                    .padding(.top, 2)
-            }
-            .padding(.top, 2)
+        if viewModel.isSpecialEditorialPlaylist {
+            specialEditorialPlaylistHero(isCompact: isCompact)
+        } else if isCompact {
+            ordinaryCompactStageHero
         } else {
             VStack(alignment: .center, spacing: 14) {
-                coverView(size: 180, cornerRadius: 22)
-
-                VStack(alignment: .center, spacing: 6) {
-                    Text(viewModel.playlist.title)
-                        .font(.system(size: 20, weight: .heavy, design: .rounded))
-                        .foregroundStyle(palette.textPrimary)
-                        .multilineTextAlignment(.center)
-                        .lineLimit(2)
-
-                    playlistCreatorAndBadgeRow(centered: true)
-
-                    let cleanDesc = viewModel.playlist.description.trimmingCharacters(in: .whitespacesAndNewlines)
-                    if !cleanDesc.isEmpty {
-                        Text(cleanDesc)
-                            .font(.system(size: 12.5))
-                            .foregroundStyle(palette.textSecondary)
-                            .multilineTextAlignment(.center)
-                            .lineLimit(isDescriptionExpanded ? 10 : 3)
-                            .onTapGesture {
-                                withAnimation(.easeInOut(duration: 0.2)) {
-                                    isDescriptionExpanded.toggle()
-                                }
-                            }
-                    }
-                }
-
-                playlistPrimaryActionsRow(centered: true)
-                    .padding(.top, 2)
+                coverView(size: 180, cornerRadius: 24)
+                ordinaryHeroTitleAndMeta
+                ordinaryHeroActionsRow
+                    .padding(.top, 4)
             }
             .padding(18)
             .frame(maxWidth: .infinity)
             .background(palette.cardSurface, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+        }
+    }
+
+    /// Special Editorial Stages for "我喜欢" (vertical gallery stack) and "最近播放" (horizontal echo stack).
+    private func specialEditorialPlaylistHero(isCompact: Bool) -> some View {
+        let isLiked = viewModel.isSpecialLikedPlaylist
+        let accentSRGB = stageDominantSRGB
+        let secondarySRGB = stageSecondarySRGB
+        let accent = accentSRGB.swiftUIColor
+        let secondary = secondarySRGB.swiftUIColor
+
+        return VStack(spacing: 18) {
+            BreezeSpecialEditorialStageArtwork(
+                kind: isLiked ? .likedVerticalGallery : .recentHorizontalEcho,
+                primaryCoverURL: viewModel.effectiveCoverUrl,
+                peekCoverURLs: viewModel.peekCoverURLs,
+                hasCustomCover: viewModel.hasCustomCoverApplied,
+                accentColor: accent,
+                secondaryAccentColor: secondary,
+                dominantGlowColor: coverPalette.dominant,
+                coverSize: isCompact ? 176 : 168,
+                scrollOffsetPt: scrollOffsetPt,
+                onTapPrimary: {
+                    guard viewModel.canEditMetadataAndCover else { return }
+                    showCoverCropSheet = true
+                }
+            ) { url, size, corner in
+                BreezeLibraryArtworkView(
+                    urlString: url,
+                    size: size,
+                    cornerRadius: corner,
+                    fallbackSymbol: isLiked ? "heart.fill" : "clock.fill",
+                    targetPixelSize: 400
+                )
+            }
+            .padding(.top, 4)
+
+            HStack(spacing: 12) {
+                BreezeDetailWidePrimaryPlayButton(
+                    label: "播放全部",
+                    accentSRGB: accentSRGB,
+                    secondaryAccentSRGB: secondarySRGB,
+                    isEnabled: !viewModel.displayedSongs.isEmpty,
+                    height: 48
+                ) {
+                    let list = viewModel.displayedSongs
+                    guard !list.isEmpty else { return }
+                    onPlaySongs(list, 0)
+                }
+
+                BreezeDetailShuffleIconButton(
+                    tint: accent,
+                    size: 48,
+                    isEnabled: !viewModel.displayedSongs.isEmpty
+                ) {
+                    let list = viewModel.displayedSongs
+                    guard !list.isEmpty else { return }
+                    let shuffled = list.shuffled()
+                    onPlaySongs(shuffled, 0)
+                }
+            }
+            .frame(maxWidth: 316)
+
+            if isCompact {
+                Rectangle()
+                    .fill(palette.divider.opacity(0.45))
+                    .frame(height: 0.5)
+                    .padding(.top, 2)
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .padding(isCompact ? 0 : 18)
+        .background {
+            if !isCompact {
+                RoundedRectangle(cornerRadius: 26, style: .continuous)
+                    .fill(palette.cardSurface)
+            }
+        }
+    }
+
+    /// Full-bleed centered stage hero for ordinary user/curated playlists with 64pt play orb & flanking pills.
+    private var ordinaryCompactStageHero: some View {
+        VStack(spacing: 14) {
+            ZStack {
+                Circle()
+                    .fill(
+                        RadialGradient(
+                            colors: [
+                                coverPalette.dominant.opacity(palette.isDark ? 0.34 : 0.22),
+                                coverPalette.secondary.opacity(palette.isDark ? 0.14 : 0.08),
+                                .clear
+                            ],
+                            center: .center,
+                            startRadius: 10,
+                            endRadius: 120
+                        )
+                    )
+                    .frame(width: 224, height: 224)
+                    .allowsHitTesting(false)
+
+                coverView(size: 174, cornerRadius: 24)
+                    .scaleEffect(max(0.92, 1.0 - min(max(scrollOffsetPt, 0), 320) / 320.0 * 0.06))
+            }
+            .padding(.top, 4)
+
+            ordinaryHeroTitleAndMeta
+
+            ordinaryHeroActionsRow
+                .padding(.top, 4)
+
+            Rectangle()
+                .fill(palette.divider.opacity(0.45))
+                .frame(height: 0.5)
+                .padding(.top, 4)
+        }
+        .frame(maxWidth: .infinity)
+    }
+
+    private var ordinaryHeroTitleAndMeta: some View {
+        VStack(spacing: 7) {
+            Text(viewModel.playlist.title)
+                .font(.system(size: 21, weight: .heavy, design: .rounded))
+                .foregroundStyle(palette.textPrimary)
+                .multilineTextAlignment(.center)
+                .lineLimit(2)
+                .padding(.horizontal, 12)
+
+            playlistCreatorAndBadgeRow(centered: true)
+
+            let metaBits = [
+                viewModel.mergedSongs.isEmpty ? nil : "\(viewModel.mergedSongs.count) 首",
+                viewModel.totalDurationLabel.isEmpty ? nil : viewModel.totalDurationLabel
+            ].compactMap { $0 }
+            if !metaBits.isEmpty {
+                Text(metaBits.joined(separator: " · "))
+                    .font(.system(size: 11.5, weight: .semibold, design: .rounded).monospacedDigit())
+                    .foregroundStyle(palette.textTertiary)
+            }
+
+            let cleanDesc = viewModel.playlist.description.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !cleanDesc.isEmpty {
+                BreezeDetailIntroTeaserRow(
+                    introText: cleanDesc,
+                    accentColor: stageAccentColor
+                ) {
+                    withAnimation(.spring(duration: 0.28, bounce: 0.12)) {
+                        showIntroPopup = true
+                    }
+                }
+            }
+        }
+    }
+
+    private var ordinaryHeroActionsRow: some View {
+        HStack(spacing: 16) {
+            // Left flank: Edit (created) or Cloud Collect/Uncollect (external)
+            if viewModel.canEditMetadataAndCover {
+                BreezeDetailSoftFlankPillButton(
+                    icon: "pencil",
+                    label: "编辑",
+                    tint: stageAccentColor,
+                    isActive: false
+                ) {
+                    showEditPlaylistSheet = true
+                }
+            } else if !viewModel.playlist.isPureLocalPlaylist && !viewModel.playlist.isLiked {
+                BreezeDetailSoftFlankPillButton(
+                    icon: viewModel.isFavoritedCloudPlaylist ? "heart.fill" : "heart",
+                    label: viewModel.isFavoritedCloudPlaylist ? "已收藏" : "收藏",
+                    tint: viewModel.isFavoritedCloudPlaylist ? palette.coralAccent : stageAccentColor,
+                    isActive: viewModel.isFavoritedCloudPlaylist,
+                    isEnabled: !viewModel.isTogglingFavoritePlaylist
+                ) {
+                    Task { await viewModel.toggleFavoriteCloudPlaylist() }
+                }
+            } else {
+                BreezeDetailSoftFlankPillButton(
+                    icon: "shuffle",
+                    label: "随机",
+                    tint: stageAccentColor,
+                    isEnabled: !viewModel.displayedSongs.isEmpty
+                ) {
+                    let list = viewModel.displayedSongs.shuffled()
+                    guard !list.isEmpty else { return }
+                    onPlaySongs(list, 0)
+                }
+            }
+
+            // Center 64pt Luminous Play Orb
+            BreezeDetailCenterPlayOrbButton(
+                dominantSRGB: stageDominantSRGB,
+                secondarySRGB: stageSecondarySRGB,
+                isEnabled: !viewModel.displayedSongs.isEmpty,
+                size: 64
+            ) {
+                let list = viewModel.displayedSongs
+                guard !list.isEmpty else { return }
+                onPlaySongs(list, 0)
+            }
+
+            // Right flank: Comments with compact badge (or Cover for pure local)
+            if !viewModel.playlist.isPureLocalPlaylist {
+                BreezeDetailSoftFlankPillButton(
+                    icon: "bubble.left.and.bubble.right.fill",
+                    label: "评论",
+                    badgeCount: viewModel.commentCount,
+                    tint: stageAccentColor
+                ) {
+                    onOpenComments(ResourceCommentTarget(
+                        type: .playlist,
+                        resourceId: viewModel.commentResourceId,
+                        title: viewModel.playlist.title,
+                        subtitle: viewModel.playlist.creatorName,
+                        coverUrl: viewModel.effectiveCoverUrl
+                    ))
+                }
+            } else {
+                BreezeDetailSoftFlankPillButton(
+                    icon: "photo.badge.plus",
+                    label: "封面",
+                    tint: stageAccentColor
+                ) {
+                    showCoverCropSheet = true
+                }
+            }
         }
     }
 
@@ -934,26 +1411,31 @@ public struct PlaylistDetailView: View {
                     )
                 }
                 .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.94))
-            } else if !viewModel.playlist.isLiked && !viewModel.displayedSongs.isEmpty {
+            } else if !viewModel.playlist.isLiked && !viewModel.playlist.isPureLocalPlaylist {
                 Button {
-                    BreezeHaptics.selection()
-                    addToPlaylistSongs = viewModel.displayedSongs
+                    Task { await viewModel.toggleFavoriteCloudPlaylist() }
                 } label: {
                     HStack(spacing: 4) {
-                        Image(systemName: "folder.badge.plus")
-                            .font(.system(size: 12, weight: .semibold))
-                        Text("收藏")
+                        if viewModel.isTogglingFavoritePlaylist {
+                            ProgressView().controlSize(.mini)
+                        } else {
+                            Image(systemName: viewModel.isFavoritedCloudPlaylist ? "heart.fill" : "heart")
+                                .font(.system(size: 12, weight: .semibold))
+                        }
+                        Text(viewModel.isFavoritedCloudPlaylist ? "已收藏" : "收藏")
                             .font(.system(size: 13, weight: .bold, design: .rounded))
                     }
-                    .foregroundStyle(palette.brandPrimary)
+                    .foregroundStyle(viewModel.isFavoritedCloudPlaylist ? palette.coralAccent : palette.brandPrimary)
                     .padding(.horizontal, 12)
                     .padding(.vertical, 7)
                     .background(
-                        palette.brandPrimary.opacity(palette.isDark ? 0.16 : 0.11),
+                        (viewModel.isFavoritedCloudPlaylist ? palette.coralAccent : palette.brandPrimary)
+                            .opacity(palette.isDark ? 0.16 : 0.11),
                         in: Capsule()
                     )
                 }
                 .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.94))
+                .disabled(viewModel.isTogglingFavoritePlaylist)
             }
         }
         .frame(maxWidth: .infinity, alignment: centered ? .center : .leading)
@@ -1000,6 +1482,29 @@ public struct PlaylistDetailView: View {
                 .foregroundStyle(palette.textSecondary)
 
             Spacer()
+
+            if !viewModel.mergedSongs.isEmpty && !adaptiveLayout.useTwoPaneDetailLayout {
+                Button {
+                    BreezeHaptics.selection()
+                    withAnimation(.spring(duration: 0.34, bounce: 0.0)) {
+                        showInlineSearchBar.toggle()
+                        if !showInlineSearchBar { viewModel.searchQuery = "" }
+                    }
+                } label: {
+                    Image(systemName: (showInlineSearchBar || !viewModel.searchQuery.isEmpty) ? "xmark" : "magnifyingglass")
+                        .font(.system(size: 12, weight: .bold))
+                        .foregroundStyle((showInlineSearchBar || !viewModel.searchQuery.isEmpty) ? stageAccentColor : palette.textPrimary)
+                        .frame(width: 31, height: 31)
+                        .background(
+                            (showInlineSearchBar || !viewModel.searchQuery.isEmpty)
+                                ? stageAccentColor.opacity(palette.isDark ? 0.18 : 0.12)
+                                : palette.cardSurface,
+                            in: Circle()
+                        )
+                }
+                .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.90))
+                .accessibilityLabel(showInlineSearchBar ? "收起歌单内搜索" : "展开歌单内搜索")
+            }
 
             Menu {
                 ForEach(PlaylistSortMode.allCases, id: \.self) { mode in
@@ -1098,6 +1603,12 @@ public struct PlaylistDetailView: View {
                     },
                     onMoreTap: { actionSheetSong = song }
                 )
+                .breezeDragRangeSelectRow(
+                    key: selKey,
+                    index: idx,
+                    coordinateSpaceName: Self.dragSelectSpaceName,
+                    enabled: viewModel.isSelectionMode
+                )
                 .contextMenu {
                     if !viewModel.isSelectionMode {
                         Button("立即播放", systemImage: "play.fill") {
@@ -1139,8 +1650,13 @@ public struct PlaylistDetailView: View {
     private var reorderListView: some View {
         List {
             Section {
-                ForEach(viewModel.workingReorderSongs) { song in
-                    HStack(spacing: 12) {
+                ForEach(Array(viewModel.workingReorderSongs.enumerated()), id: \.element.id) { idx, song in
+                    HStack(spacing: 11) {
+                        Text("\(idx + 1)")
+                            .font(.system(size: 12.5, weight: .bold, design: .rounded).monospacedDigit())
+                            .foregroundStyle(idx < 3 ? stageAccentColor : palette.textTertiary)
+                            .frame(width: 24, alignment: .center)
+
                         BreezeLibraryArtworkView(
                             urlString: song.coverUrl,
                             size: 44,
@@ -1162,7 +1678,26 @@ public struct PlaylistDetailView: View {
                                 .foregroundStyle(palette.textSecondary)
                                 .lineLimit(1)
                         }
-                        Spacer()
+                        Spacer(minLength: 6)
+
+                        if idx > 0 {
+                            Button {
+                                withAnimation(.spring(duration: 0.34, bounce: 0.10)) {
+                                    viewModel.pinReorderItemToTop(at: idx)
+                                }
+                            } label: {
+                                Image(systemName: "arrow.up.to.line")
+                                    .font(.system(size: 13.5, weight: .bold))
+                                    .foregroundStyle(stageAccentColor)
+                                    .frame(width: 32, height: 32)
+                                    .background(
+                                        stageAccentColor.opacity(palette.isDark ? 0.18 : 0.12),
+                                        in: Circle()
+                                    )
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("置顶「\(song.title)」")
+                        }
                     }
                     .listRowBackground(palette.cardSurface)
                 }
@@ -1170,7 +1705,7 @@ public struct PlaylistDetailView: View {
                     viewModel.moveReorderItems(from: source, to: destination)
                 }
             } header: {
-                Text("拖动右侧手柄即可调整顺序，点击右上角「保存」同步至云端")
+                Text("长按整行或拖动右侧手柄调整顺序，点击行尾箭头可一键置顶；完成后点击右上角「保存」同步至云端")
                     .breezeFont(.labelSmall)
                     .foregroundStyle(palette.textSecondary)
             }
@@ -1237,182 +1772,281 @@ public struct PlaylistDetailView: View {
         .disabled(!enabled)
     }
 
-    // MARK: - Borderless Top Bar (1:1 Android Open Header)
+    // MARK: - Seamless Stage Top Bar with Width-Decoupled Marquee & Collapsed Play Pill
 
     private var playlistBorderlessTopBar: some View {
-        HStack(spacing: 10) {
-            if viewModel.isReordering {
-                Button {
-                    BreezeHaptics.lightImpact()
-                    viewModel.cancelReorderMode()
-                } label: {
-                    Text("取消")
-                        .font(.system(size: 14.5, weight: .semibold, design: .rounded))
-                        .foregroundStyle(palette.textSecondary)
-                }
-                .buttonStyle(.plain)
-                .disabled(viewModel.isSavingOrder)
-            } else {
-                Button {
-                    BreezeHaptics.lightImpact()
-                    dismiss()
-                } label: {
-                    Image(systemName: "chevron.left")
-                        .font(.system(size: 19, weight: .semibold))
-                        .foregroundStyle(palette.textPrimary)
-                        .frame(width: 44, height: 44, alignment: .leading)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.88))
-                .accessibilityLabel("返回")
-                .accessibilityIdentifier("breeze.playlist.back")
-            }
+        let showsTopTitle = viewModel.isReordering
+            || viewModel.isSelectionMode
+            || viewModel.isSpecialEditorialPlaylist
+            || adaptiveLayout.useTwoPaneDetailLayout
+            || isScrolledPastThreshold
 
-            let showsTopTitle = viewModel.isReordering
-                || viewModel.isSelectionMode
-                || adaptiveLayout.useTwoPaneDetailLayout
-                || isScrolledPastThreshold
+        let resolvedTitle = viewModel.isReordering
+            ? "调整歌曲顺序"
+            : (viewModel.isSelectionMode ? "已选 \(viewModel.selectedKeys.count) 首" : viewModel.playlist.title)
 
-            Text(viewModel.isReordering ? "调整歌曲顺序" : (viewModel.isSelectionMode ? "已选 \(viewModel.selectedKeys.count) 首" : viewModel.playlist.title))
-                .font(.system(size: 18.5, weight: .heavy, design: .rounded))
-                .foregroundStyle(palette.textPrimary)
-                .lineLimit(1)
-                .opacity(showsTopTitle ? 1.0 : 0.0)
-                .offset(y: showsTopTitle ? 0 : 4)
-                .animation(.easeOut(duration: 0.20), value: showsTopTitle)
-
-            Spacer(minLength: 6)
-
-            if viewModel.isReordering {
-                if viewModel.isSavingOrder {
-                    ProgressView().controlSize(.small)
-                } else {
-                    Button {
-                        BreezeHaptics.mediumImpact()
-                        Task { await viewModel.commitReorderChanges() }
-                    } label: {
-                        Text("保存")
-                            .font(.system(size: 14, weight: .bold, design: .rounded))
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 14)
-                            .padding(.vertical, 6)
-                            .background(palette.brandPrimary, in: Capsule())
-                    }
-                    .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.93))
-                }
-            } else {
-                Button {
-                    BreezeHaptics.selection()
-                    withAnimation(BreezeMotion.spatialSheetEnter) {
-                        if viewModel.isSelectionMode {
-                            viewModel.exitSelectionMode()
-                        } else {
-                            viewModel.isSelectionMode = true
-                        }
-                    }
-                } label: {
-                    if viewModel.isSelectionMode {
-                        Text("完成")
-                            .font(.system(size: 13.5, weight: .bold, design: .rounded))
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 13)
-                            .padding(.vertical, 6)
-                            .background(palette.brandPrimary, in: Capsule())
-                    } else {
-                        Image(systemName: "checklist")
-                            .font(.system(size: 17, weight: .semibold))
-                            .foregroundStyle(palette.textPrimary)
-                            .frame(width: 36, height: 36)
-                            .contentShape(Rectangle())
-                    }
-                }
-                .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.90))
-                .accessibilityLabel(viewModel.isSelectionMode ? "完成多选" : "批量多选")
-
-                if !viewModel.playlist.isPureLocalPlaylist && !viewModel.isSelectionMode {
+        return BreezeSeamlessTopBar(
+            isScrolled: isScrolledPastThreshold && !adaptiveLayout.useTwoPaneDetailLayout,
+            matchStageBackdrop: true,
+            showScrolledDivider: true
+        ) {
+            HStack(spacing: 8) {
+                if viewModel.isReordering {
                     Button {
                         BreezeHaptics.lightImpact()
-                        let rid = viewModel.playlist.specialId.isEmpty
-                            ? (viewModel.playlist.globalCollectionId.isEmpty ? viewModel.playlist.id : viewModel.playlist.globalCollectionId)
-                            : viewModel.playlist.specialId
-                        onOpenComments(ResourceCommentTarget(
-                            type: .playlist,
-                            resourceId: rid,
-                            title: viewModel.playlist.title,
-                            subtitle: viewModel.playlist.creatorName,
-                            coverUrl: viewModel.effectiveCoverUrl
-                        ))
+                        viewModel.cancelReorderMode()
                     } label: {
-                        Image(systemName: "bubble.left.and.bubble.right")
-                            .font(.system(size: 16.5, weight: .semibold))
+                        Text("取消")
+                            .font(.system(size: 14.5, weight: .semibold, design: .rounded))
+                            .foregroundStyle(palette.textSecondary)
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(viewModel.isSavingOrder)
+                } else {
+                    Button {
+                        BreezeHaptics.lightImpact()
+                        dismiss()
+                    } label: {
+                        Image(systemName: "chevron.left")
+                            .font(.system(size: 19, weight: .semibold))
                             .foregroundStyle(palette.textPrimary)
-                            .frame(width: 36, height: 36)
+                            .frame(width: 40, height: 42, alignment: .leading)
                             .contentShape(Rectangle())
                     }
-                    .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.90))
-                    .accessibilityLabel("歌单评论")
+                    .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.88))
+                    .accessibilityLabel("返回")
+                    .accessibilityIdentifier("breeze.playlist.back")
                 }
 
-                Menu {
-                    if !viewModel.playlist.isPureLocalPlaylist, let onSharePlaylist {
-                        Button("分享歌单", systemImage: "square.and.arrow.up") {
-                            onSharePlaylist(viewModel.playlist)
+                BreezeDetailScrollRevealedMarqueeTitle(
+                    title: resolvedTitle,
+                    isVisible: showsTopTitle,
+                    color: palette.textPrimary,
+                    fontSize: 18
+                )
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+                BreezeDetailTopBarCollapsedPlayPill(
+                    isVisible: showCollapsedPlayPill,
+                    accentSRGB: stageDominantSRGB
+                ) {
+                    let list = viewModel.displayedSongs
+                    guard !list.isEmpty else { return }
+                    onPlaySongs(list, 0)
+                }
+
+                if viewModel.isReordering {
+                    if viewModel.isSavingOrder {
+                        ProgressView().controlSize(.small)
+                    } else {
+                        Button {
+                            BreezeHaptics.mediumImpact()
+                            Task { await viewModel.commitReorderChanges() }
+                        } label: {
+                            Text("保存")
+                                .font(.system(size: 14, weight: .bold, design: .rounded))
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 14)
+                                .padding(.vertical, 6)
+                                .background(palette.brandPrimary, in: Capsule())
                         }
+                        .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.93))
                     }
-                    if viewModel.canEditMetadataAndCover {
-                        Button("编辑歌单名称与简介", systemImage: "pencil") {
-                            showEditPlaylistSheet = true
-                        }
-                        Button("自定义 1:1 歌单封面", systemImage: "photo.badge.plus") {
-                            showCoverCropSheet = true
-                        }
-                        if viewModel.hasCustomCoverApplied {
-                            Button("一键恢复默认封面", systemImage: "arrow.uturn.backward") {
-                                Task { await viewModel.restoreDefaultCover() }
+                } else {
+                    Button {
+                        BreezeHaptics.selection()
+                        withAnimation(BreezeMotion.spatialSheetEnter) {
+                            if viewModel.isSelectionMode {
+                                viewModel.exitSelectionMode()
+                            } else {
+                                viewModel.isSelectionMode = true
                             }
                         }
-                    }
-                    if viewModel.isEditablePlaylist && viewModel.mergedSongs.count >= 2 && !viewModel.isSelectionMode {
-                        Button("拖拽调整歌曲顺序", systemImage: "line.3.horizontal") {
-                            viewModel.enterReorderMode()
+                    } label: {
+                        if viewModel.isSelectionMode {
+                            Text("完成")
+                                .font(.system(size: 13.5, weight: .bold, design: .rounded))
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 13)
+                                .padding(.vertical, 6)
+                                .background(palette.brandPrimary, in: Capsule())
+                        } else {
+                            Image(systemName: "checklist")
+                                .font(.system(size: 17, weight: .semibold))
+                                .foregroundStyle(palette.textPrimary)
+                                .frame(width: 34, height: 34)
+                                .contentShape(Rectangle())
                         }
                     }
-                    if isMusicDownloadEnabled && !viewModel.displayedSongs.isEmpty {
-                        Button("批量下载全部在线曲目", systemImage: "arrow.down.circle") {
-                            Task { await viewModel.enqueueDownload(songs: viewModel.displayedSongs) }
+                    .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.90))
+                    .accessibilityLabel(viewModel.isSelectionMode ? "完成多选" : "批量多选")
+
+                    Menu {
+                        if !viewModel.playlist.isPureLocalPlaylist && !viewModel.isSpecialEditorialPlaylist {
+                            Button("歌单评论", systemImage: "bubble.left.and.bubble.right") {
+                                onOpenComments(ResourceCommentTarget(
+                                    type: .playlist,
+                                    resourceId: viewModel.commentResourceId,
+                                    title: viewModel.playlist.title,
+                                    subtitle: viewModel.playlist.creatorName,
+                                    coverUrl: viewModel.effectiveCoverUrl
+                                ))
+                            }
+                        }
+                        if !viewModel.playlist.isPureLocalPlaylist, let onSharePlaylist {
+                            Button("分享歌单", systemImage: "square.and.arrow.up") {
+                                onSharePlaylist(viewModel.playlist)
+                            }
+                        }
+                        if viewModel.canEditMetadataAndCover {
+                            Button("编辑歌单名称与简介", systemImage: "pencil") {
+                                showEditPlaylistSheet = true
+                            }
+                            Button("自定义 1:1 歌单封面", systemImage: "photo.badge.plus") {
+                                showCoverCropSheet = true
+                            }
+                            if viewModel.hasCustomCoverApplied {
+                                Button("一键恢复默认封面", systemImage: "arrow.uturn.backward") {
+                                    Task { await viewModel.restoreDefaultCover() }
+                                }
+                            }
+                        }
+                        if viewModel.isEditablePlaylist && viewModel.mergedSongs.count >= 2 && !viewModel.isSelectionMode {
+                            Button("拖拽调整歌曲顺序 / 置顶", systemImage: "line.3.horizontal") {
+                                viewModel.enterReorderMode()
+                            }
+                            Button("扫描重复歌曲", systemImage: "doc.on.doc") {
+                                BreezeHaptics.selection()
+                                showDuplicateCleanSheet = true
+                            }
+                        }
+                        if isMusicDownloadEnabled && !viewModel.displayedSongs.isEmpty {
+                            Button("批量下载全部在线曲目", systemImage: "arrow.down.circle") {
+                                Task { await viewModel.enqueueDownload(songs: viewModel.displayedSongs) }
+                            }
+                        }
+                        Button("刷新歌单", systemImage: "arrow.clockwise") {
+                            Task { await viewModel.loadPlaylist() }
+                        }
+                    } label: {
+                        Image(systemName: "ellipsis")
+                            .font(.system(size: 17, weight: .semibold))
+                            .foregroundStyle(palette.textPrimary)
+                            .frame(width: 34, height: 34)
+                            .contentShape(Rectangle())
+                    }
+                    .accessibilityLabel("歌单更多操作")
+                }
+            }
+            .padding(.horizontal, adaptiveLayout.horizontalContentPadding)
+            .padding(.top, 8)
+            .padding(.bottom, 6)
+            .animation(.spring(duration: 0.28, bounce: 0.10), value: showCollapsedPlayPill)
+        }
+    }
+}
+
+// MARK: - Duplicate Tracks Scanner & Cleaner Sheet
+
+private struct PlaylistDuplicateCleanSheet: View {
+    @Environment(\.breezeThemePalette) private var palette
+    @Environment(\.dismiss) private var dismiss
+
+    let groups: [PlaylistDuplicateGroup]
+    let isCleaning: Bool
+    let onCleanDuplicates: ([Song]) -> Void
+
+    @State private var selectedGroupIds: Set<String> = []
+
+    private var selectedRedundantSongs: [Song] {
+        groups
+            .filter { selectedGroupIds.contains($0.id) }
+            .flatMap(\.duplicates)
+    }
+
+    var body: some View {
+        NavigationStack {
+            Group {
+                if groups.isEmpty {
+                    VStack(spacing: 12) {
+                        Image(systemName: "checkmark.seal.fill")
+                            .font(.system(size: 40))
+                            .foregroundStyle(palette.mintAccent)
+                        Text("歌单十分清爽，未发现重复曲目")
+                            .breezeFont(.titleMedium)
+                            .foregroundStyle(palette.textPrimary)
+                        Text("已按音频指纹与规范化曲名 / 歌手完成扫描")
+                            .breezeFont(.bodySmall)
+                            .foregroundStyle(palette.textSecondary)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else {
+                    List {
+                        Section {
+                            ForEach(groups) { group in
+                                let isSelected = selectedGroupIds.contains(group.id)
+                                Button {
+                                    BreezeHaptics.selection()
+                                    if isSelected {
+                                        selectedGroupIds.remove(group.id)
+                                    } else {
+                                        selectedGroupIds.insert(group.id)
+                                    }
+                                } label: {
+                                    HStack(spacing: 12) {
+                                        Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                                            .font(.system(size: 20))
+                                            .foregroundStyle(isSelected ? palette.brandPrimary : palette.textTertiary)
+                                        BreezeLibraryArtworkView(
+                                            urlString: group.kept.coverUrl,
+                                            size: 42,
+                                            cornerRadius: 9,
+                                            targetPixelSize: 120
+                                        )
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            Text(group.kept.title)
+                                                .breezeFont(.titleSmall)
+                                                .foregroundStyle(palette.textPrimary)
+                                                .lineLimit(1)
+                                            Text("\(group.kept.artist) · 保留 1 首，可清理 \(group.duplicates.count) 首重复")
+                                                .breezeFont(.labelSmall)
+                                                .foregroundStyle(palette.textSecondary)
+                                                .lineLimit(1)
+                                        }
+                                        Spacer()
+                                    }
+                                }
+                                .listRowBackground(palette.cardSurface)
+                            }
+                        } header: {
+                            Text("共发现 \(groups.count) 组重复曲目，每组默认保留第一条，移出多余条目")
+                                .breezeFont(.labelSmall)
+                                .foregroundStyle(palette.textSecondary)
                         }
                     }
-                    Button("刷新歌单", systemImage: "arrow.clockwise") {
-                        Task { await viewModel.loadPlaylist() }
+                    .scrollContentBackground(.hidden)
+                }
+            }
+            .background(palette.sheetSurface.ignoresSafeArea())
+            .navigationTitle("扫描重复歌曲")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("关闭") { dismiss() }
+                }
+                if !groups.isEmpty {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button(isCleaning ? "清理中…" : "一键清理 (\(selectedRedundantSongs.count))") {
+                            onCleanDuplicates(selectedRedundantSongs)
+                        }
+                        .disabled(selectedRedundantSongs.isEmpty || isCleaning)
                     }
-                } label: {
-                    Image(systemName: "ellipsis")
-                        .font(.system(size: 17, weight: .semibold))
-                        .foregroundStyle(palette.textPrimary)
-                        .frame(width: 36, height: 36)
-                        .contentShape(Rectangle())
                 }
-                .accessibilityLabel("歌单更多操作")
+            }
+            .onAppear {
+                selectedGroupIds = Set(groups.map(\.id))
             }
         }
-        .padding(.horizontal, adaptiveLayout.horizontalContentPadding)
-        .padding(.top, 8)
-        .padding(.bottom, 6)
-        .background {
-            if isScrolledPastThreshold && !adaptiveLayout.useTwoPaneDetailLayout {
-                ZStack(alignment: .bottom) {
-                    Rectangle()
-                        .fill(.ultraThinMaterial)
-                    Rectangle()
-                        .fill(palette.surface.opacity(palette.isDark ? 0.56 : 0.68))
-                    Rectangle()
-                        .fill(palette.divider.opacity(0.45))
-                        .frame(height: 0.5)
-                }
-                .ignoresSafeArea(edges: .top)
-                .transition(.opacity)
-            }
-        }
-        .animation(.easeOut(duration: 0.22), value: isScrolledPastThreshold)
+        .presentationDetents([.medium, .large])
     }
 }

@@ -244,6 +244,7 @@ public struct LocalAudioTrack: Codable, Hashable, Identifiable, Sendable {
     public var embeddedLyric: String
     public var sidecarLyricUri: String
     public var manualLyricUri: String
+    public var replayGainDb: Double?
 
     public init(
         id: String,
@@ -268,7 +269,8 @@ public struct LocalAudioTrack: Codable, Hashable, Identifiable, Sendable {
         coverFilePath: String = "",
         embeddedLyric: String = "",
         sidecarLyricUri: String = "",
-        manualLyricUri: String = ""
+        manualLyricUri: String = "",
+        replayGainDb: Double? = nil
     ) {
         self.id = id
         self.uri = uri
@@ -293,6 +295,7 @@ public struct LocalAudioTrack: Codable, Hashable, Identifiable, Sendable {
         self.embeddedLyric = embeddedLyric
         self.sidecarLyricUri = sidecarLyricUri
         self.manualLyricUri = manualLyricUri
+        self.replayGainDb = replayGainDb
     }
 
     public var isHiRes: Bool { qualityTier == .hiRes }
@@ -375,6 +378,7 @@ public struct LocalAudioTrack: Codable, Hashable, Identifiable, Sendable {
             actualPlayQuality: nativeQuality,
             bitrateKbps: bitrateKbps,
             fileSizeByte: fileSizeBytes,
+            replayGainDb: replayGainDb,
             publishDate: year,
             addTimeSec: lastModifiedMs / 1000,
             localUri: uri,
@@ -389,7 +393,10 @@ public struct LocalAudioTrack: Codable, Hashable, Identifiable, Sendable {
     }
 
     public func sanitized() -> LocalAudioTrack {
-        LocalAudioTrack(
+        let cleanReplayGain: Double? = replayGainDb.flatMap { val in
+            val.isFinite ? min(max(val, -24.0), 18.0) : nil
+        }
+        return LocalAudioTrack(
             id: id,
             uri: uri,
             fileName: fileName,
@@ -412,7 +419,8 @@ public struct LocalAudioTrack: Codable, Hashable, Identifiable, Sendable {
             coverFilePath: coverFilePath,
             embeddedLyric: embeddedLyric,
             sidecarLyricUri: sidecarLyricUri,
-            manualLyricUri: manualLyricUri
+            manualLyricUri: manualLyricUri,
+            replayGainDb: cleanReplayGain
         )
     }
 }

@@ -100,6 +100,15 @@ public enum PlayerBackgroundStyle: String, Codable, Hashable, CaseIterable, Iden
         }
     }
 
+    public var englishLabel: String {
+        switch self {
+        case .coverBlur: return "Cover Blur"
+        case .fluidAurora: return "Fluid Aurora"
+        case .rhythmHalo: return "Rhythm Halo"
+        case .nightStardust: return "Starlight"
+        }
+    }
+
     public var subtitle: String {
         switch self {
         case .coverBlur: return "柔和色彩弥散"
@@ -570,6 +579,9 @@ public final class BreezeThemeManager {
         public static let dynamicCoverColor = "breeze_dynamic_cover_color"
         public static let coverStyle = "breeze_player_cover_style"
         public static let playerBackgroundStyle = "breeze_player_background_style"
+        public static let landscapeCoverStyle = "breeze_player_landscape_cover_style"
+        public static let landscapeBackgroundStyle = "breeze_player_landscape_background_style"
+        public static let landscapeImmersiveBackgroundStyle = "breeze_player_landscape_immersive_bg_style"
         public static let keepScreenAwake = "breeze_keep_screen_awake"
     }
 
@@ -613,6 +625,39 @@ public final class BreezeThemeManager {
         didSet {
             guard oldValue != playerBackgroundStyle else { return }
             defaults.set(playerBackgroundStyle.rawValue, forKey: StorageKey.playerBackgroundStyle)
+        }
+    }
+
+    /// Independent persisted cover style for landscape / iPad dual-pane player stage (`.vinyl` or `.square`).
+    public var landscapeCoverStyle: CoverStyle {
+        didSet {
+            let sanitized: CoverStyle = (landscapeCoverStyle == .square) ? .square : .vinyl
+            if landscapeCoverStyle != sanitized {
+                landscapeCoverStyle = sanitized
+                return
+            }
+            guard oldValue != landscapeCoverStyle else { return }
+            defaults.set(landscapeCoverStyle.rawValue, forKey: StorageKey.landscapeCoverStyle)
+        }
+    }
+
+    /// Independent persisted ambient background style for landscape / iPad dual-pane player stage.
+    public var landscapeBackgroundStyle: PlayerBackgroundStyle {
+        didSet {
+            guard oldValue != landscapeBackgroundStyle else { return }
+            defaults.set(landscapeBackgroundStyle.rawValue, forKey: StorageKey.landscapeBackgroundStyle)
+        }
+    }
+
+    /// Optional landscape background override when portrait is `.immersive` (`nil` = Cover Mist Veil).
+    public var landscapeImmersiveBackgroundStyle: PlayerBackgroundStyle? {
+        didSet {
+            guard oldValue != landscapeImmersiveBackgroundStyle else { return }
+            if let landscapeImmersiveBackgroundStyle {
+                defaults.set(landscapeImmersiveBackgroundStyle.rawValue, forKey: StorageKey.landscapeImmersiveBackgroundStyle)
+            } else {
+                defaults.removeObject(forKey: StorageKey.landscapeImmersiveBackgroundStyle)
+            }
         }
     }
 
@@ -666,6 +711,27 @@ public final class BreezeThemeManager {
             self.playerBackgroundStyle = .fluidAurora
         }
 
+        if let rawLandCover = store.string(forKey: StorageKey.landscapeCoverStyle),
+           let parsedLandCover = CoverStyle(rawValue: rawLandCover),
+           parsedLandCover == .vinyl || parsedLandCover == .square {
+            self.landscapeCoverStyle = parsedLandCover
+        } else {
+            self.landscapeCoverStyle = (self.coverStyle == .square) ? .square : .vinyl
+        }
+
+        if let rawLandBg = store.string(forKey: StorageKey.landscapeBackgroundStyle) {
+            self.landscapeBackgroundStyle = PlayerBackgroundStyle.fromPersisted(rawLandBg)
+        } else {
+            self.landscapeBackgroundStyle = self.playerBackgroundStyle
+        }
+
+        if let rawLandImmBg = store.string(forKey: StorageKey.landscapeImmersiveBackgroundStyle),
+           !rawLandImmBg.isEmpty {
+            self.landscapeImmersiveBackgroundStyle = PlayerBackgroundStyle.fromPersisted(rawLandImmBg)
+        } else {
+            self.landscapeImmersiveBackgroundStyle = nil
+        }
+
         self.keepScreenAwake = store.bool(forKey: StorageKey.keepScreenAwake)
     }
 
@@ -696,7 +762,7 @@ public final class BreezeThemeManager {
 
 // MARK: - Global Stage Background Canvas
 
-/// Full-bleed atmospheric stage canvas for top-level pages (Deep Abyssal Blue / Watercolor Paper Wash).
+/// Full-bleed atmospheric stage canvas for top-level pages (Deep Abyssal Blue / Enriched Watercolor Wash).
 public struct BreezeStageBackground<Content: View>: View {
     @Environment(\.breezeThemePalette) private var palette
     private let content: () -> Content
@@ -707,73 +773,147 @@ public struct BreezeStageBackground<Content: View>: View {
 
     public var body: some View {
         ZStack {
-            Canvas { context, size in
-                let rect = CGRect(origin: .zero, size: size)
-                context.fill(Path(rect), with: .color(palette.background))
-
-                let w = max(size.width, 1)
-                let h = max(size.height, 1)
-
-                if palette.isDark {
-                    let topCenter = CGPoint(x: w * 0.22, y: h * 0.10)
-                    context.fill(
-                        Path(rect),
-                        with: .radialGradient(
-                            Gradient(colors: [palette.stageGlowPrimary.opacity(0.50), .clear]),
-                            center: topCenter,
-                            startRadius: 0,
-                            endRadius: max(w * 0.90, 1)
-                        )
-                    )
-                    let bottomCenter = CGPoint(x: w * 0.82, y: h * 0.78)
-                    context.fill(
-                        Path(rect),
-                        with: .radialGradient(
-                            Gradient(colors: [palette.stageGlowSecondary.opacity(0.42), .clear]),
-                            center: bottomCenter,
-                            startRadius: 0,
-                            endRadius: max(w * 1.05, 1)
-                        )
-                    )
-                } else {
-                    context.fill(
-                        Path(rect),
-                        with: .radialGradient(
-                            Gradient(colors: [palette.stageGlowPrimary.opacity(0.18), .clear]),
-                            center: CGPoint(x: w * 0.18, y: h * 0.10),
-                            startRadius: 0,
-                            endRadius: max(w * 0.88, 1)
-                        )
-                    )
-                    context.fill(
-                        Path(rect),
-                        with: .radialGradient(
-                            Gradient(colors: [palette.stageGlowSecondary.opacity(0.14), .clear]),
-                            center: CGPoint(x: w * 0.88, y: h * 0.36),
-                            startRadius: 0,
-                            endRadius: max(w * 0.76, 1)
-                        )
-                    )
-                    context.fill(
-                        Path(rect),
-                        with: .radialGradient(
-                            Gradient(stops: [
-                                .init(color: palette.stageGlowTertiary.opacity(0.12), location: 0.0),
-                                .init(color: palette.watercolorPeach.opacity(0.08), location: 0.5),
-                                .init(color: .clear, location: 1.0)
-                            ]),
-                            center: CGPoint(x: w * 0.32, y: h * 0.76),
-                            startRadius: 0,
-                            endRadius: max(w * 0.96, 1)
-                        )
-                    )
-                }
-            }
-            .ignoresSafeArea()
-            .allowsHitTesting(false)
+            BreezeStageBackdropCanvas(palette: palette)
+                .ignoresSafeArea()
+                .allowsHitTesting(false)
 
             content()
         }
+    }
+}
+
+/// Shared atmospheric backdrop renderer used by both `BreezeStageBackground` and `BreezeSeamlessTopBar`
+/// so scrolled top navigation slices match the underlying stage pixel-for-pixel with zero darkening band.
+public struct BreezeStageBackdropCanvas: View {
+    public let palette: BreezeColorPalette
+
+    public init(palette: BreezeColorPalette) {
+        self.palette = palette
+    }
+
+    public var body: some View {
+        Canvas { context, size in
+            let rect = CGRect(origin: .zero, size: size)
+            context.fill(Path(rect), with: .color(palette.background))
+
+            let w = max(size.width, 1)
+            let h = max(size.height, 1)
+
+            if palette.isDark {
+                let topCenter = CGPoint(x: w * 0.22, y: h * 0.10)
+                context.fill(
+                    Path(rect),
+                    with: .radialGradient(
+                        Gradient(colors: [palette.stageGlowPrimary.opacity(0.50), .clear]),
+                        center: topCenter,
+                        startRadius: 0,
+                        endRadius: max(w * 0.90, 1)
+                    )
+                )
+                let bottomCenter = CGPoint(x: w * 0.82, y: h * 0.78)
+                context.fill(
+                    Path(rect),
+                    with: .radialGradient(
+                        Gradient(colors: [palette.stageGlowSecondary.opacity(0.42), .clear]),
+                        center: bottomCenter,
+                        startRadius: 0,
+                        endRadius: max(w * 1.05, 1)
+                    )
+                )
+            } else {
+                // Enriched ~1.6x watercolor atmosphere matching Android v1.7.0+ while preserving crisp white cards
+                context.fill(
+                    Path(rect),
+                    with: .radialGradient(
+                        Gradient(colors: [palette.stageGlowPrimary.opacity(0.28), .clear]),
+                        center: CGPoint(x: w * 0.18, y: h * 0.10),
+                        startRadius: 0,
+                        endRadius: max(w * 0.90, 1)
+                    )
+                )
+                context.fill(
+                    Path(rect),
+                    with: .radialGradient(
+                        Gradient(colors: [palette.stageGlowSecondary.opacity(0.22), .clear]),
+                        center: CGPoint(x: w * 0.88, y: h * 0.36),
+                        startRadius: 0,
+                        endRadius: max(w * 0.80, 1)
+                    )
+                )
+                context.fill(
+                    Path(rect),
+                    with: .radialGradient(
+                        Gradient(stops: [
+                            .init(color: palette.stageGlowTertiary.opacity(0.24), location: 0.0),
+                            .init(color: palette.watercolorPeach.opacity(0.16), location: 0.5),
+                            .init(color: .clear, location: 1.0)
+                        ]),
+                        center: CGPoint(x: w * 0.32, y: h * 0.78),
+                        startRadius: 0,
+                        endRadius: max(w * 1.04, 1)
+                    )
+                )
+            }
+        }
+    }
+}
+
+/// Seamless scroll-aware top navigation container (1:1 Android `ConceptScrollAwareTopBarContainer`):
+/// - Renders a same-source top slice of `BreezeStageBackdropCanvas` clipped to the top bar when scrolled,
+///   completely eliminating tinted/darkened header bars on both Deep Abyssal Blue and Light Watercolor themes;
+/// - Adds a delicate `0.6pt` hairline divider once scrolled off top.
+public struct BreezeSeamlessTopBar<Content: View>: View {
+    @Environment(\.breezeThemePalette) private var palette
+    public let isScrolled: Bool
+    public let matchStageBackdrop: Bool
+    public let showScrolledDivider: Bool
+    public let stageReferenceHeight: CGFloat
+    private let content: () -> Content
+
+    public init(
+        isScrolled: Bool,
+        matchStageBackdrop: Bool = true,
+        showScrolledDivider: Bool = true,
+        stageReferenceHeight: CGFloat = 844,
+        @ViewBuilder content: @escaping () -> Content
+    ) {
+        self.isScrolled = isScrolled
+        self.matchStageBackdrop = matchStageBackdrop
+        self.showScrolledDivider = showScrolledDivider
+        self.stageReferenceHeight = max(stageReferenceHeight, 480)
+        self.content = content
+    }
+
+    public var body: some View {
+        let dividerColor = palette.isDark
+            ? Color.white.opacity(0.08)
+            : palette.brandPrimary.opacity(0.10)
+
+        content()
+            .frame(maxWidth: .infinity)
+            .background(alignment: .top) {
+                if matchStageBackdrop {
+                    GeometryReader { geo in
+                        BreezeStageBackdropCanvas(palette: palette)
+                            .frame(width: max(geo.size.width, 1), height: stageReferenceHeight)
+                    }
+                    .ignoresSafeArea(edges: .top)
+                    .clipped()
+                    .opacity(isScrolled ? 1.0 : 0.0)
+                    .animation(.easeOut(duration: 0.18), value: isScrolled)
+                    .allowsHitTesting(false)
+                }
+            }
+            .overlay(alignment: .bottom) {
+                if showScrolledDivider {
+                    Rectangle()
+                        .fill(dividerColor)
+                        .frame(height: 0.6)
+                        .opacity(isScrolled ? 1.0 : 0.0)
+                        .animation(.easeOut(duration: 0.18), value: isScrolled)
+                        .allowsHitTesting(false)
+                }
+            }
     }
 }
 

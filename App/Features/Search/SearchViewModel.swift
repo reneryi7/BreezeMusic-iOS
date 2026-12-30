@@ -55,6 +55,9 @@ public final class SearchViewModel {
     public private(set) var complexSongGroups: [SongVersionGroup] = []
     public private(set) var songTabGroups: [SongVersionGroup] = []
     public private(set) var expandedVersionSongKeys: Set<String> = []
+    public private(set) var loadingVersionSongKeys: Set<String> = []
+    @ObservationIgnored private var fetchedRelatedVersionKeys: Set<String> = []
+    @ObservationIgnored nonisolated(unsafe) private var relatedVersionTasks: [String: Task<Void, Never>] = [:]
 
     public private(set) var isLoading: Bool = false
     public private(set) var isLoadingMore: Bool = false
@@ -130,6 +133,9 @@ public final class SearchViewModel {
         hotTask?.cancel()
         shareResolveTask?.cancel()
         prefetchSongTask?.cancel()
+        for task in relatedVersionTasks.values {
+            task.cancel()
+        }
     }
 
     // MARK: - Computed Helpers
@@ -149,14 +155,67 @@ public final class SearchViewModel {
         return (cleanHash.isEmpty ? song.id.trimmingCharacters(in: .whitespacesAndNewlines) : cleanHash).lowercased()
     }
 
-    public func toggleSongVersionsExpanded(_ key: String) {
+    public func toggleSongVersionsExpanded(_ key: String, primarySong: Song? = nil) {
         let clean = key.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !clean.isEmpty else { return }
         if expandedVersionSongKeys.contains(clean) {
             expandedVersionSongKeys.remove(clean)
-        } else {
-            expandedVersionSongKeys.insert(clean)
+            return
         }
+        expandedVersionSongKeys.insert(clean)
+
+        guard !fetchedRelatedVersionKeys.contains(clean), !loadingVersionSongKeys.contains(clean) else {
+            return
+        }
+        let targetGroup = songTabGroups.first(where: { songGroupKey($0.primary) == clean })
+            ?? complexSongGroups.first(where: { songGroupKey($0.primary) == clean })
+        guard let anchorSong = primarySong ?? targetGroup?.primary else { return }
+        let existingVersions = targetGroup?.versions ?? []
+        let hasRelatedId = anchorSong.albumAudioId > 0
+            || anchorSong.audioId > 0
+            || (Int64(anchorSong.mixSongId) ?? 0) > 0
+        guard hasRelatedId else {
+            fetchedRelatedVersionKeys.insert(clean)
+            return
+        }
+
+        loadingVersionSongKeys.insert(clean)
+        let repo = searchRepo
+        let requestKeyword = activeSearchKeyword
+        relatedVersionTasks[clean]?.cancel()
+        relatedVersionTasks[clean] = Task { [weak self] in
+            let merged = await repo.fetchSameSingerSongVersionsForSearch(
+                song: anchorSong,
+                existingVersions: existingVersions,
+                pageSize: 25
+            )
+            guard !Task.isCancelled, let self else { return }
+            self.loadingVersionSongKeys.remove(clean)
+            self.relatedVersionTasks.removeValue(forKey: clean)
+            guard self.activeSearchKeyword == requestKeyword else { return }
+            self.fetchedRelatedVersionKeys.insert(clean)
+            if !merged.isEmpty {
+                self.mergeExpandedVersions(merged, forGroupKey: clean)
+            }
+        }
+    }
+
+    private func mergeExpandedVersions(_ versions: [Song], forGroupKey key: String) {
+        let updateGroups: (inout [SongVersionGroup]) -> Void = { groups in
+            guard let idx = groups.firstIndex(where: { self.songGroupKey($0.primary) == key }) else { return }
+            let primaryKey = self.songGroupKey(groups[idx].primary)
+            var seen = Set<String>([primaryKey])
+            var combined: [Song] = []
+            for item in groups[idx].versions + versions {
+                let itemKey = self.songGroupKey(item)
+                if !itemKey.isEmpty && seen.insert(itemKey).inserted {
+                    combined.append(item)
+                }
+            }
+            groups[idx].versions = combined
+        }
+        updateGroups(&complexSongGroups)
+        updateGroups(&songTabGroups)
     }
 
     // MARK: - Lazy Initialization & Hot Keywords
@@ -319,6 +378,10 @@ public final class SearchViewModel {
             tabCurrentPages.removeAll()
             tabHasMore.removeAll()
             expandedVersionSongKeys.removeAll()
+            loadingVersionSongKeys.removeAll()
+            fetchedRelatedVersionKeys.removeAll()
+            for task in relatedVersionTasks.values { task.cancel() }
+            relatedVersionTasks.removeAll()
             hasMore = false
             complexResult = ComplexSearchResult()
             songResults = []
@@ -413,6 +476,10 @@ public final class SearchViewModel {
         tabCurrentPages.removeAll()
         tabHasMore.removeAll()
         expandedVersionSongKeys.removeAll()
+        loadingVersionSongKeys.removeAll()
+        fetchedRelatedVersionKeys.removeAll()
+        for task in relatedVersionTasks.values { task.cancel() }
+        relatedVersionTasks.removeAll()
         complexResult = ComplexSearchResult()
         songResults = []
         lyricSongResults = []

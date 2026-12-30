@@ -528,6 +528,11 @@ public actor SongTagMetadataCache {
         ensureLoaded()
     }
 
+    public func cachedEntryCount() -> Int {
+        ensureLoaded()
+        return lruCache.count
+    }
+
     public func trimMemoryCaches() {
         guard persistTask == nil else { return }
         lruCache.removeAll()

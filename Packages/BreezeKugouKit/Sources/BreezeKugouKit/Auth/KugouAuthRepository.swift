@@ -12,13 +12,14 @@ public enum KugouQrPollStatus: Equatable, Hashable, Sendable {
 
 // MARK: - KugouAuthRepository
 
-/// Authentication repository for Kugou Concept Edition (`appid=3116`):
-/// - SMS OTP send & login (including multi-account disambiguation & `VerificationCoordinator` risk-control challenges);
-/// - Official Kugou QR code creation & polling (`loginPlat = 4` / `QR_WEB`);
-/// - QQ OAuth QR login (`DirectQqQrAuthGateway` -> `/v6/login_by_openplat`);
-/// - Non-kicking token refresh (`/v5/login_by_token` preserving original `loginPlat`).
+/// Authentication repository for Kugou Concept Edition (`appid=3116`), aligned 1:1 with Android `AuthRepository.kt`:
+/// - SMS OTP send & login (with `t1`/`t2`/`paramsKey`, `secu_params` decryption, multi-account selection, `/v7/login_by_verifycode` + `/v7/login_by_ipv4` fallback, and risk-control captcha);
+/// - Official Kugou QR code creation (`appid=1001` -> `1014` fallback, `dfid="-"`) & polling (`appid=3116`, `loginPlat=4`);
+/// - QQ OAuth QR login (`/v6/login_by_openplat` with `third_appid`, `partnerid=1`, `force_login=0`, `t1/t2/t3`, `secu_params` decryption);
+/// - Non-kicking token refresh (`/v5/login_by_token` using AES `p3`, `t1/t2/t3`, `secu_params` decryption, preserving original `loginPlat`).
 public actor KugouAuthRepository {
-    private static let kugouQrAppID = "1001"
+    private static let kugouQrPrimaryAppID = "1001"
+    private static let kugouQrFallbackAppID = "1014"
     private static let qqOpenPlatAppID = "100201655"
     private static let riskControlCodes: Set<Int> = [20030, 34175, 131001]
 
@@ -41,14 +42,13 @@ public actor KugouAuthRepository {
 
     // MARK: - SMS Verification Code Send
 
-    /// Sends an SMS login verification code to `mobile`. Automatically triggers `VerificationCoordinator`
-    /// if Kugou responds with a risk-control captcha challenge.
     public func sendSmsCode(mobile: String) async throws {
         let cleanMobile = mobile.trimmingCharacters(in: .whitespacesAndNewlines)
         guard cleanMobile.count >= 11 else {
             throw KugouApiError(message: "请输入有效的 11 位手机号码")
         }
-        let dev = await sessionManager.ensureOfficialDfidRegistered(using: transport)
+        var dev = await sessionManager.ensureOfficialDfidRegistered(using: transport)
+        dev.dfid = "-"
         var answer: VerificationAnswer? = nil
 
         for attempt in 0 ..< 2 {
@@ -67,7 +67,7 @@ public actor KugouAuthRepository {
                 path: "/v7/send_mobile_code",
                 session: nil,
                 body: .object(bodyMap),
-                host: KugouTransport.loginUserHost,
+                host: KugouTransport.defaultGatewayHost,
                 method: "POST",
                 headers: ["x-router": "login.user.kugou.com"],
                 sign: true,
@@ -90,10 +90,8 @@ public actor KugouAuthRepository {
         }
     }
 
-    // MARK: - SMS Code Login (With Multi-Account Selection)
+    // MARK: - SMS Code Login (With Multi-Account Selection & Dual HTTPS Fallback)
 
-    /// Logs in via mobile phone + SMS code. If multiple Kugou accounts are bound to the same phone number
-    /// and `selectedUserId` is `nil`, returns `.chooseAccount(accounts:)` so the UI can let the user pick.
     public func loginByMobile(
         mobile: String,
         code: String,
@@ -108,15 +106,12 @@ public actor KugouAuthRepository {
         let dev = await sessionManager.ensureOfficialDfidRegistered(using: transport)
         let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
 
-        var p2Map: [String: KugouJSON] = [
-            "clienttime_ms": .int(nowMs),
-            "code": .string(cleanCode),
-            "mobile": .string(cleanMobile)
-        ]
-        if let selectedUserId, !selectedUserId.isEmpty {
-            p2Map["userid"] = .string(selectedUserId)
-        }
-        let encryptedParams = try KugouSigner.encrypt(KugouJSON.object(p2Map).toJSONString())
+        let encryptedParams = try KugouSigner.encrypt(
+            KugouJSON.object([
+                "mobile": .string(cleanMobile),
+                "code": .string(cleanCode)
+            ]).toJSONString()
+        )
         let pkObj: KugouJSON = .object([
             "clienttime_ms": .int(nowMs),
             "key": .string(encryptedParams.key)
@@ -126,48 +121,76 @@ public actor KugouAuthRepository {
         var bodyMap: [String: KugouJSON] = [
             "plat": .int(1),
             "support_multi": .int(1),
+            "t1": .string(try Self.encryptT1(previous: nil, nowMs: nowMs)),
+            "t2": .string(try Self.encryptT2(device: dev, nowMs: nowMs)),
             "clienttime_ms": .int(nowMs),
-            "t1": .int(0),
-            "t2": .int(0),
-            "t3": .string("MCwwLDAsMCwwLDAsMCwwLDA="),
-            "dev": .string(dev.dev),
-            "gitversion": .string("5f0b7c4"),
-            "params": .string(encryptedParams.ciphertext),
+            "mobile": .string(maskMobileForVerifyCode(cleanMobile)),
+            "key": .string(KugouSigner.paramsKey(clientTime: nowMs)),
             "pk": .string(pk),
-            "mobile": .string(maskMobile(cleanMobile))
+            "params": .string(encryptedParams.ciphertext),
+            "dfid": .string(dev.dfid.isEmpty ? "-" : dev.dfid),
+            "dev": .string(dev.dev),
+            "gitversion": .string("5f0b7c4")
         ]
-        if let selectedUserId, !selectedUserId.isEmpty, let uidNum = Int64(selectedUserId) {
-            bodyMap["userid"] = .int(uidNum)
+        if let selectedUserId, !selectedUserId.isEmpty {
+            if let uidNum = Int64(selectedUserId) {
+                bodyMap["userid"] = .int(uidNum)
+            } else {
+                bodyMap["userid"] = .string(selectedUserId)
+            }
         }
 
-        let resp = try await transport.callAdvanced(
-            path: "/v7/login_by_verifycode",
-            session: nil,
-            body: .object(bodyMap),
-            host: KugouTransport.loginUserHost,
-            method: "POST",
-            headers: ["x-router": "login.user.kugou.com"],
-            sign: true,
-            includeDefaultParams: true,
-            device: dev
-        )
+        let loginHeaders: [String: String] = [
+            "support-calm": "1",
+            "x-router": "login.user.kugou.com",
+            "User-Agent": "Android16-1070-11440-130-0-LOGIN-wifi"
+        ]
 
-        // Check for multi-account list returned under data.info_list
-        if let infoList = resp.data.arr("info_list"), infoList.count > 1, selectedUserId == nil {
-            let candidates: [LoginCandidate] = infoList.compactMap { item in
-                guard let uid = item.text("userid"), !uid.isEmpty, uid != "0" else { return nil }
-                let nick = item.text("nickname") ?? item.text("username") ?? "酷狗用户_\(uid)"
-                let pic = KugouSongParser.imageUrl(item.text("pic") ?? item.text("avatar"))
-                return LoginCandidate(userId: uid, nickname: nick, avatarUrl: pic)
-            }
-            if !candidates.isEmpty {
-                return .chooseAccount(accounts: candidates)
-            }
+        let resp: KugouApiResponse
+        do {
+            resp = try await transport.callAdvanced(
+                path: "/v7/login_by_verifycode",
+                session: nil,
+                body: .object(bodyMap),
+                host: "https://loginserviceretry.kugou.com",
+                method: "POST",
+                headers: loginHeaders,
+                sign: true,
+                includeDefaultParams: true,
+                device: dev
+            )
+        } catch {
+            if error is CancellationError { throw error }
+            resp = try await transport.callAdvanced(
+                path: "/v7/login_by_ipv4",
+                session: nil,
+                body: .object(bodyMap),
+                host: KugouTransport.defaultGatewayHost,
+                method: "POST",
+                headers: loginHeaders,
+                sign: true,
+                includeDefaultParams: true,
+                device: dev
+            )
+        }
+
+        let candidates = Self.extractMultiAccountCandidates(from: resp.data)
+        if !resp.success && !candidates.isEmpty && resp.code == 34175 && selectedUserId == nil {
+            return .chooseAccount(accounts: candidates)
+        }
+        if resp.success
+            && (resp.data.text("token") ?? "").isEmpty
+            && (resp.data.text("secu_params") ?? "").isEmpty
+            && !candidates.isEmpty
+            && selectedUserId == nil {
+            return .chooseAccount(accounts: candidates)
         }
 
         try resp.requireSuccess(fallback: "短信验证码登录失败")
-        let (session, profile) = try parseLoginSessionAndProfile(
-            from: resp.data,
+        let (session, profile) = try await decodeLogin(
+            data: resp.data,
+            decryptKey: encryptedParams.key,
+            previous: nil,
             channel: .mobile,
             plat: LoginChannel.mobile.defaultPlat
         )
@@ -175,70 +198,89 @@ public actor KugouAuthRepository {
         return .success(session: session, profile: profile)
     }
 
-    // MARK: - Official Kugou QR Code Login
+    // MARK: - Official Kugou QR Code Login (1001 -> 1014 Fallback & 3116 Polling)
 
     public func createKugouQrCode() async throws -> KugouQrCode {
-        let dev = await sessionManager.ensureOfficialDfidRegistered(using: transport)
+        var qrDev = await sessionManager.deviceIdentity()
+        qrDev.dfid = "-"
         let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
 
-        let resp = try await transport.callAdvanced(
-            path: "/v2/qrcode",
-            session: nil,
-            query: [
-                "appid": Self.kugouQrAppID,
-                "type": "1",
-                "plat": "4",
-                "qrcode_txt": "https://h5.kugou.com/apps/loginQRCode/html/index.html?appid=\(Self.kugouQrAppID)&",
-                "srcappid": "2919",
-                "clientver": "20000",
-                "clienttime": String(nowMs),
-                "mid": dev.mid,
-                "uuid": dev.guid,
-                "dfid": dev.dfid.isEmpty ? "-" : dev.dfid
-            ],
-            host: "https://login-user.kugou.com",
-            method: "GET",
-            sign: true,
-            webSign: true,
-            includeDefaultParams: false,
-            device: dev,
-            idempotent: true
-        )
-        try resp.requireSuccess(fallback: "获取酷狗登录二维码失败")
+        func requestQr(appID: String) async throws -> KugouApiResponse {
+            try await transport.callAdvanced(
+                path: "/v2/qrcode",
+                session: nil,
+                query: [
+                    "appid": appID,
+                    "type": "1",
+                    "plat": "4",
+                    "qrcode_txt": "https://h5.kugou.com/apps/loginQRCode/html/index.html?appid=\(KugouSigner.appID)&",
+                    "srcappid": "2919"
+                ],
+                host: "https://login-user.kugou.com",
+                method: "GET",
+                sign: true,
+                webSign: true,
+                includeDefaultParams: true,
+                device: qrDev,
+                idempotent: true
+            )
+        }
+
+        let primaryResp = try? await requestQr(appID: Self.kugouQrPrimaryAppID)
+        let resp: KugouApiResponse
+        if let primaryResp, primaryResp.success {
+            resp = primaryResp
+        } else {
+            let fallbackResp = try? await requestQr(appID: Self.kugouQrFallbackAppID)
+            if let fallbackResp, fallbackResp.success {
+                resp = fallbackResp
+            } else if let primaryResp {
+                resp = try primaryResp.requireSuccess(fallback: "获取酷狗登录二维码失败")
+            } else if let fallbackResp {
+                resp = try fallbackResp.requireSuccess(fallback: "获取酷狗登录二维码失败")
+            } else {
+                throw KugouApiError(message: "获取酷狗登录二维码失败")
+            }
+        }
 
         guard let key = resp.data.text("qrcode"), !key.isEmpty else {
             throw KugouApiError(message: "酷狗二维码响应缺少 key")
         }
-        let imageUrl = resp.data.text("qrcode_img")
-            ?? "https://login-user.kugou.com/v2/qrcode_img?qrcode=\(key)"
-        let expiresAtMs = nowMs + 180_000
-        return KugouQrCode(key: key, imageUrl: imageUrl, expiresAtMs: expiresAtMs)
+        let ttlSec = min(max(resp.data.number("expire") ?? resp.data.number("expires_in") ?? 120, 1), 600)
+        let rawImg = resp.data.text("qrcode_img")?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let imageUrl: String
+        if rawImg.isEmpty {
+            imageUrl = "https://login-user.kugou.com/v2/qrcode_img?qrcode=\(key)"
+        } else if rawImg.lowercased().hasPrefix("http://")
+                    || rawImg.lowercased().hasPrefix("https://")
+                    || rawImg.lowercased().hasPrefix("data:image/") {
+            imageUrl = rawImg
+        } else {
+            imageUrl = "data:image/png;base64,\(rawImg)"
+        }
+        return KugouQrCode(key: key, imageUrl: imageUrl, expiresAtMs: nowMs + Int64(ttlSec) * 1000)
     }
 
     public func pollKugouQrCode(key: String) async throws -> KugouQrPollStatus {
-        let dev = await sessionManager.deviceIdentity()
-        let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
+        var qrDev = await sessionManager.deviceIdentity()
+        qrDev.dfid = "-"
 
         let resp = try await transport.callAdvanced(
             path: "/v2/get_userinfo_qrcode",
             session: nil,
             query: [
                 "plat": "4",
-                "appid": Self.kugouQrAppID,
+                "appid": String(KugouSigner.appID),
                 "srcappid": "2919",
                 "qrcode": key,
-                "clientver": "20000",
-                "clienttime": String(nowMs),
-                "mid": dev.mid,
-                "uuid": dev.guid,
-                "dfid": dev.dfid.isEmpty ? "-" : dev.dfid
+                "dev": qrDev.dev
             ],
             host: "https://login-user.kugou.com",
             method: "GET",
             sign: true,
             webSign: true,
-            includeDefaultParams: false,
-            device: dev,
+            includeDefaultParams: true,
+            device: qrDev,
             idempotent: true
         )
 
@@ -253,8 +295,10 @@ public actor KugouAuthRepository {
             let pic = KugouSongParser.imageUrl(resp.data.text("pic"))
             return .scanned(nickname: nick, avatarUrl: pic)
         case 4:
-            let (session, profile) = try parseLoginSessionAndProfile(
-                from: resp.data,
+            let (session, profile) = try await decodeLogin(
+                data: resp.data,
+                decryptKey: nil,
+                previous: nil,
                 channel: .qrWeb,
                 plat: LoginChannel.qrWeb.defaultPlat
             )
@@ -266,7 +310,7 @@ public actor KugouAuthRepository {
         }
     }
 
-    // MARK: - QQ QR Code Login
+    // MARK: - QQ QR Code Login (Anti-Kick force_login=0 & secu_params Decryption)
 
     public func createQqQrSession() async throws -> QqQrSession {
         try await qqGateway.createQrSession()
@@ -276,15 +320,15 @@ public actor KugouAuthRepository {
         try await qqGateway.pollQrStatus(session: session)
     }
 
-    /// Exchanges an authorized `QqOAuthCredential` (`openId`, `accessToken`) for a Kugou Concept Edition session.
     public func loginByQqOAuth(credential: QqOAuthCredential) async throws -> (session: KugouSession, profile: AccountProfile) {
+        guard !credential.openId.isEmpty, !credential.accessToken.isEmpty else {
+            throw KugouApiError(message: "缺少 QQ 授权凭证，请重新扫码")
+        }
         let dev = await sessionManager.ensureOfficialDfidRegistered(using: transport)
         let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
 
         let innerObj: KugouJSON = .object([
-            "access_token": .string(credential.accessToken),
-            "openid": .string(credential.openId),
-            "clienttime_ms": .int(nowMs)
+            "access_token": .string(credential.accessToken)
         ])
         let encrypted = try KugouSigner.encrypt(innerObj.toJSONString())
         let pk = try KugouSigner.rsaEncryptRaw(
@@ -293,11 +337,16 @@ public actor KugouAuthRepository {
         ).uppercased()
 
         let body: KugouJSON = .object([
-            "plat": .int(1),
-            "clienttime_ms": .int(nowMs),
             "dev": .string(dev.dev),
-            "open_appid": .string(Self.qqOpenPlatAppID),
-            "open_type": .string("qq"),
+            // Strictly keep force_login = 0 to prevent kicking out other official Kugou clients
+            "force_login": .int(0),
+            "partnerid": .int(1),
+            "clienttime_ms": .int(nowMs),
+            "t1": .string(try Self.encryptT1(previous: nil, nowMs: nowMs)),
+            "t2": .string(try Self.encryptT2(device: dev, nowMs: nowMs)),
+            "t3": .string("MCwwLDAsMCwwLDAsMCwwLDA="),
+            "third_appid": .string(Self.qqOpenPlatAppID),
+            "openid": .string(credential.openId),
             "params": .string(encrypted.ciphertext),
             "pk": .string(pk)
         ])
@@ -306,7 +355,7 @@ public actor KugouAuthRepository {
             path: "/v6/login_by_openplat",
             session: nil,
             body: body,
-            host: KugouTransport.loginUserHost,
+            host: KugouTransport.defaultGatewayHost,
             method: "POST",
             headers: ["x-router": "login.user.kugou.com"],
             sign: true,
@@ -314,8 +363,10 @@ public actor KugouAuthRepository {
             device: dev
         )
         try resp.requireSuccess(fallback: "QQ 授权登录酷狗失败")
-        let result = try parseLoginSessionAndProfile(
-            from: resp.data,
+        let result = try await decodeLogin(
+            data: resp.data,
+            decryptKey: encrypted.key,
+            previous: nil,
             channel: .qq,
             plat: LoginChannel.qq.defaultPlat
         )
@@ -323,10 +374,8 @@ public actor KugouAuthRepository {
         return result
     }
 
-    // MARK: - Token Refresh (Preserving Original loginPlat to Prevent Multi-Device Kickout)
+    // MARK: - Token Refresh (AES p3 + secu_params + Preserved loginPlat)
 
-    /// Refreshes an existing `KugouSession` via `/v5/login_by_token`, strictly preserving `loginPlat`
-    /// (e.g. `plat=4` for QR sessions) so other official devices are never kicked out.
     public func refreshToken(
         for session: KugouSession,
         device: DeviceIdentity? = nil
@@ -340,38 +389,40 @@ public actor KugouAuthRepository {
 
         let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
         let preservedPlat = session.resolvedLoginPlat()
-        let p3Obj: KugouJSON = .object([
+        let encrypted = try KugouSigner.encrypt("{}")
+        let p3Json = KugouJSON.object([
             "clienttime": .int(nowMs / 1000),
             "token": .string(session.token)
-        ])
-        let p3 = try KugouSigner.rsaEncryptRaw(p3Obj.toJSONString(), useStandardKey: false).uppercased()
-
-        let paramsObj: KugouJSON = .object([
-            "clienttime_ms": .int(nowMs),
-            "t1": .string(session.t1 ?? ""),
-            "token": .string(session.token)
-        ])
-        let encrypted = try KugouSigner.encrypt(paramsObj.toJSONString())
+        ]).toJSONString()
+        let p3 = try KugouSigner.aesHex(
+            p3Json,
+            key: "c24f74ca2820225badc01946dba4fdf7",
+            iv: "adc01946dba4fdf7"
+        )
         let pk = try KugouSigner.rsaEncryptRaw(
             KugouJSON.object(["clienttime_ms": .int(nowMs), "key": .string(encrypted.key)]).toJSONString(),
             useStandardKey: false
-        ).uppercased()
+        )
 
         let body: KugouJSON = .object([
-            "plat": .int(Int64(preservedPlat)),
-            "userid": .int(Int64(session.userId) ?? 0),
-            "clienttime_ms": .int(nowMs),
-            "dev": .string(dev.dev),
+            "dfid": .string(dev.dfid.isEmpty ? "-" : dev.dfid),
             "p3": .string(p3),
+            "plat": .int(Int64(preservedPlat)),
+            "t1": .string(try Self.encryptT1(previous: session.t1, nowMs: nowMs)),
+            "t2": .string(try Self.encryptT2(device: dev, nowMs: nowMs)),
+            "t3": .string("MCwwLDAsMCwwLDAsMCwwLDA="),
+            "pk": .string(pk),
             "params": .string(encrypted.ciphertext),
-            "pk": .string(pk)
+            "userid": .string(session.userId),
+            "clienttime_ms": .int(nowMs),
+            "dev": .string(dev.dev)
         ])
 
         let resp = try await transport.callAdvanced(
             path: "/v5/login_by_token",
             session: session,
             body: body,
-            host: KugouTransport.loginUserHost,
+            host: KugouTransport.defaultGatewayHost,
             method: "POST",
             headers: ["x-router": "login.user.kugou.com"],
             sign: true,
@@ -380,46 +431,116 @@ public actor KugouAuthRepository {
         )
         try resp.requireSuccess(fallback: "刷新登录凭证失败")
 
-        let newToken = resp.data.text("token") ?? session.token
-        guard !newToken.isEmpty else {
-            throw KugouApiError(code: 20010, message: "登录凭证刷新未返回有效 Token")
-        }
-        return KugouSession(
-            userId: resp.data.text("userid") ?? session.userId,
-            token: newToken,
-            t1: resp.data.text("t1") ?? session.t1,
-            vipToken: resp.data.text("vip_token") ?? session.vipToken,
-            loginChannel: session.loginChannel,
-            loginPlat: preservedPlat
+        let (decodedSession, _) = try await decodeLogin(
+            data: resp.data,
+            decryptKey: encrypted.key,
+            previous: session,
+            channel: session.resolvedLoginChannel(),
+            plat: preservedPlat
         )
+        guard decodedSession.userId == session.userId else {
+            throw KugouApiError(code: 20010, message: "刷新返回的账号不匹配，请重新登录")
+        }
+        return decodedSession
     }
 
-    // MARK: - Private Helpers
+    // MARK: - Private Crypto & Decoding Helpers
 
-    private func parseLoginSessionAndProfile(
-        from data: KugouJSON,
-        channel: LoginChannel,
-        plat: Int
-    ) throws -> (session: KugouSession, profile: AccountProfile) {
-        let uid = data.text("userid") ?? data.text("kugou_id") ?? ""
-        let token = data.text("token") ?? ""
-        guard !uid.isEmpty, uid != "0", !token.isEmpty else {
-            throw KugouApiError(message: "登录响应缺少账号标识或令牌")
+    private func decodeLogin(
+        data: KugouJSON,
+        decryptKey: String?,
+        previous: KugouSession?,
+        channel: LoginChannel?,
+        plat: Int?
+    ) async throws -> (session: KugouSession, profile: AccountProfile) {
+        var merged = data.objectValue ?? [:]
+        if let decryptKey, !decryptKey.isEmpty,
+           let cipherHex = data.text("secu_params"), !cipherHex.isEmpty {
+            let plain = try KugouSigner.decrypt(cipherHex: cipherHex, temporaryKey: decryptKey)
+            if let parsed = KugouJSON.parse(string: plain) {
+                if case .object(let map) = parsed {
+                    for (k, v) in map {
+                        merged[k] = v
+                    }
+                } else if case .string(let s) = parsed, !s.isEmpty {
+                    merged["token"] = .string(s)
+                }
+            } else if !plain.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                merged["token"] = .string(plain.trimmingCharacters(in: .whitespacesAndNewlines))
+            }
         }
+
+        let mergedJson = KugouJSON.object(merged)
+        func cleanValue(_ key: String) -> String? {
+            guard let raw = mergedJson.text(key), !raw.isEmpty,
+                  raw.lowercased() != "undefined", raw.lowercased() != "null" else {
+                return nil
+            }
+            return raw
+        }
+
+        let uid = cleanValue("userid") ?? cleanValue("kugou_id") ?? previous?.userId ?? ""
+        let token = cleanValue("token") ?? ""
+        guard let uidNum = Int64(uid), uidNum > 0, !token.isEmpty else {
+            throw KugouApiError(code: 20010, message: "登录响应缺少账号标识或令牌")
+        }
+        if let newDfid = cleanValue("dfid"), newDfid != "-" {
+            _ = await sessionManager.saveRegisteredDfid(newDfid)
+        }
+
+        let resolvedChannel = channel?.rawValue ?? previous?.loginChannel
+        let resolvedPlat = plat ?? previous?.loginPlat ?? channel?.defaultPlat
         let session = KugouSession(
             userId: uid,
             token: token,
-            t1: data.text("t1"),
-            vipToken: data.text("vip_token"),
-            loginChannel: channel.rawValue,
-            loginPlat: plat
+            t1: cleanValue("t1") ?? previous?.t1,
+            vipToken: cleanValue("vip_token") ?? cleanValue("viptoken") ?? previous?.vipToken,
+            loginChannel: resolvedChannel,
+            loginPlat: resolvedPlat
         )
         let profile = AccountProfile(
             userId: uid,
-            nickname: data.text("nickname") ?? data.text("username") ?? "酷狗用户_\(uid)",
-            avatarUrl: KugouSongParser.imageUrl(data.text("pic") ?? data.text("avatar"))
+            nickname: cleanValue("nickname") ?? cleanValue("username") ?? "酷狗用户",
+            avatarUrl: KugouSongParser.imageUrl(cleanValue("pic") ?? cleanValue("avatar"))
         )
         return (session, profile)
+    }
+
+    private static func extractMultiAccountCandidates(from data: KugouJSON) -> [LoginCandidate] {
+        let keys = ["info_list", "user_list", "userList", "lists", "list"]
+        for key in keys {
+            let objs = data.objects(key)
+            if !objs.isEmpty {
+                let mapped: [LoginCandidate] = objs.compactMap { item in
+                    guard let uid = item.text("userid") ?? item.text("userId"), !uid.isEmpty, uid != "0" else {
+                        return nil
+                    }
+                    let nick = item.text("nickname") ?? item.text("username") ?? "账号 \(uid)"
+                    let pic = KugouSongParser.imageUrl(item.text("pic") ?? item.text("avatar"))
+                    return LoginCandidate(userId: uid, nickname: nick, avatarUrl: pic)
+                }
+                if !mapped.isEmpty {
+                    return mapped
+                }
+            }
+        }
+        return []
+    }
+
+    private static func encryptT1(previous: String?, nowMs: Int64) throws -> String {
+        try KugouSigner.aesHex(
+            "\(previous ?? "")|\(nowMs)",
+            key: "5e4ef500e9597fe004bd09a46d8add98",
+            iv: "04bd09a46d8add98"
+        )
+    }
+
+    private static func encryptT2(device: DeviceIdentity, nowMs: Int64) throws -> String {
+        try KugouSigner.aesHex(
+            "\(device.guid)|0f607264fc6318a92b9e13c65db7cd3c|\(device.mac)|\(device.dev)|\(nowMs)",
+            key: "fd14b35e3f81af3817a20ae7adae7020",
+            iv: "17a20ae7adae7020"
+        )
     }
 
     private func extractRiskTxAppId(from resp: KugouApiResponse) -> String? {
@@ -432,8 +553,8 @@ public actor KugouAuthRepository {
         return nil
     }
 
-    private func maskMobile(_ mobile: String) -> String {
-        guard mobile.count >= 7 else { return mobile }
-        return "\(mobile.prefix(3))****\(mobile.suffix(4))"
+    private func maskMobileForVerifyCode(_ mobile: String) -> String {
+        guard mobile.count >= 4 else { return mobile }
+        return "\(mobile.prefix(2))*****\(mobile.suffix(1))"
     }
 }

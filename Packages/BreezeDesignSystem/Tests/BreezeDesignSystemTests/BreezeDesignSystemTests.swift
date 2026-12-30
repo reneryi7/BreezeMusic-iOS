@@ -86,11 +86,11 @@ final class BreezeDesignSystemTests: XCTestCase {
         XCTAssertEqual(BreezeDesignSystemModule.minimumIOSVersion, "17.0")
     }
 
-    // MARK: - CoverPaletteExtractor Tests (48x48 Downsampling + 24-bin HSV + LRU Cache)
+    // MARK: - CoverPaletteExtractor Tests (64x64 OKLab 3D K-Means++ + Monochrome Channel + LRU Cache)
 
     func testCoverPaletteExtractorSolidChromaticImage() {
         let extractor = CoverPaletteExtractor(maxEntries: 8)
-        // 128x128 solid vivid blue (exercises 48x48 CGContext downsampling)
+        // 128x128 solid vivid blue (exercises 64x64 CGContext downsampling)
         let blueImage = makeSolidCGImage(width: 128, height: 128, r: 30, g: 136, b: 229)
 
         guard let extracted = extractor.extract(from: blueImage, cacheKey: "https://imge.kugou.com/stdmusic/{size}/blue.jpg") else {
@@ -98,17 +98,17 @@ final class BreezeDesignSystemTests: XCTestCase {
             return
         }
 
-        // Dominant hue should land in the blue sector (~195..225 deg)
+        // Dominant hue should land in the blue sector (~195..235 deg)
         let domHSV = extracted.dominantAccentSRGB.toHSV()
         XCTAssertGreaterThanOrEqual(domHSV.hue, 185.0)
-        XCTAssertLessThanOrEqual(domHSV.hue, 230.0)
-        XCTAssertGreaterThanOrEqual(domHSV.saturation, 0.55)
+        XCTAssertLessThanOrEqual(domHSV.hue, 235.0)
+        XCTAssertGreaterThanOrEqual(domHSV.saturation, 0.45)
 
-        // Dark mesh values must stay clamped in [0.15, 0.28]
+        // Dark mesh OKLab lightness must remain velvet dark (L in [0.18, 0.36])
         for mesh in [extracted.meshPrimarySRGB, extracted.meshSecondarySRGB, extracted.meshTertiarySRGB] {
-            let v = mesh.toHSV().value
-            XCTAssertGreaterThanOrEqual(v, 0.14)
-            XCTAssertLessThanOrEqual(v, 0.30)
+            let lab = OKLabColorMath.srgbToOklab(mesh)
+            XCTAssertGreaterThanOrEqual(lab.l, 0.18)
+            XCTAssertLessThanOrEqual(lab.l, 0.36)
         }
 
         // Verify 0ms synchronous cache hit via both raw template URL and normalized 150px URL
@@ -118,24 +118,186 @@ final class BreezeDesignSystemTests: XCTestCase {
         XCTAssertEqual(hitNormalized, extracted)
     }
 
-    func testCoverPaletteExtractorAchromaticImagesFallbackToBrandAccents() {
-        let whiteImage = makeSolidCGImage(width: 64, height: 64, r: 255, g: 255, b: 255)
-        let blackImage = makeSolidCGImage(width: 64, height: 64, r: 0, g: 0, b: 0)
+    func testCoverPaletteExtractorMonochromeStaysFaithfullyNeutralWithoutBrandBlueFallback() {
+        let whiteImage = makeSolidCGImage(width: 64, height: 64, r: 245, g: 245, b: 245)
+        let grayImage = makeSolidCGImage(width: 64, height: 64, r: 128, g: 128, b: 128)
+        let blackImage = makeSolidCGImage(width: 64, height: 64, r: 12, g: 12, b: 12)
 
-        guard let whitePal = CoverPaletteExtractor.extractFromCGImage(whiteImage),
-              let blackPal = CoverPaletteExtractor.extractFromCGImage(blackImage) else {
-            XCTFail("Expected valid palette for solid white and solid black images")
+        for (label, img) in [("White", whiteImage), ("MidGray", grayImage), ("Black", blackImage)] {
+            guard let pal = CoverPaletteExtractor.extractFromCGImage(img) else {
+                XCTFail("Expected valid neutral palette for \(label)")
+                return
+            }
+            // Faithful monochrome channel must keep OKLab chroma ultra-low (never force brand blue)
+            XCTAssertLessThanOrEqual(OKLabColorMath.srgbToOklch(pal.dominantAccentSRGB).c, 0.015, "\(label) dominant drifted chromatic")
+            XCTAssertLessThanOrEqual(OKLabColorMath.srgbToOklch(pal.secondaryAccentSRGB).c, 0.015, "\(label) secondary drifted chromatic")
+            XCTAssertLessThanOrEqual(OKLabColorMath.srgbToOklch(pal.meshPrimarySRGB).c, 0.015, "\(label) mesh drifted chromatic")
+            XCTAssertNotEqual(pal.dominantAccentSRGB, BreezeColorPalette.darkAbyss.brandPrimarySRGB)
+        }
+    }
+
+    func testCoverPaletteExtractorAntiOliveYellowCalibrationAndVerticalAlignment() {
+        // 1. Vivid yellow cover -> dark mesh shifts slightly toward warm amber gold (never olive green H > 108°)
+        let yellowImage = makeSolidCGImage(width: 64, height: 64, r: 245, g: 215, b: 35)
+        guard let yellowPal = CoverPaletteExtractor.extractFromCGImage(yellowImage) else {
+            XCTFail("Expected yellow palette")
             return
         }
+        let yellowMeshLch = OKLabColorMath.srgbToOklch(yellowPal.meshPrimarySRGB)
+        XCTAssertLessThan(yellowMeshLch.hDeg, 102.0, "Yellow dark mesh must shift away from olive green toward warm amber")
 
-        // Achromatic covers have zero histogram weight -> fallback to Concept brand accents
-        XCTAssertEqual(whitePal.dominantAccentSRGB, BreezeColorPalette.darkAbyss.brandPrimarySRGB)
-        XCTAssertEqual(whitePal.secondaryAccentSRGB, BreezeColorPalette.darkAbyss.cyanAccentSRGB)
-        XCTAssertEqual(whitePal.tertiaryAccentSRGB, BreezeColorPalette.darkAbyss.violetAccentSRGB)
+        // 2. Vertical composition alignment: crimson on TOP half, vivid teal on BOTTOM half (larger area so bottom is p0)
+        let w = 64, h = 64
+        var bytes = [UInt8](repeating: 255, count: w * h * 4)
+        for y in 0 ..< h {
+            for x in 0 ..< w {
+                let base = (y * w + x) * 4
+                if y < 24 {
+                    // Upper crimson band
+                    bytes[base] = 225; bytes[base + 1] = 45; bytes[base + 2] = 70
+                } else {
+                    // Lower dominant royal blue band
+                    bytes[base] = 35; bytes[base + 1] = 115; bytes[base + 2] = 235
+                }
+            }
+        }
+        let splitImg = createCGImage(fromRGBA8: bytes, width: w, height: h)
+        guard let splitPal = CoverPaletteExtractor.extractFromCGImage(splitImg) else {
+            XCTFail("Expected split-band palette")
+            return
+        }
+        let upperMeshHue = OKLabColorMath.srgbToOklch(splitPal.meshPrimarySRGB).hDeg
+        let lowerMeshHue = OKLabColorMath.srgbToOklch(splitPal.meshSecondarySRGB).hDeg
+        XCTAssertGreaterThan(circularHueDistance(upperMeshHue, lowerMeshHue), 40.0)
+    }
 
-        XCTAssertEqual(blackPal.dominantAccentSRGB, BreezeColorPalette.darkAbyss.brandPrimarySRGB)
-        XCTAssertEqual(blackPal.secondaryAccentSRGB, BreezeColorPalette.darkAbyss.cyanAccentSRGB)
-        XCTAssertEqual(blackPal.tertiaryAccentSRGB, BreezeColorPalette.darkAbyss.violetAccentSRGB)
+    func testCoverPaletteExtractorImmersiveEdgeRejectsTextOutliers() {
+        // Dark navy top band with a tiny bright white album-title strip should still resolve dark navy edge!
+        let w = 64, h = 64
+        var bytes = [UInt8](repeating: 255, count: w * h * 4)
+        for y in 0 ..< h {
+            for x in 0 ..< w {
+                let base = (y * w + x) * 4
+                let isTextStrip = (y >= 4 && y <= 6 && x >= 18 && x <= 44)
+                if isTextStrip {
+                    bytes[base] = 250; bytes[base + 1] = 250; bytes[base + 2] = 250
+                } else {
+                    bytes[base] = 18; bytes[base + 1] = 28; bytes[base + 2] = 54
+                }
+            }
+        }
+        let img = createCGImage(fromRGBA8: bytes, width: w, height: h)
+        guard let pal = CoverPaletteExtractor.extractFromCGImage(img) else {
+            XCTFail("Expected edge mode palette")
+            return
+        }
+        XCTAssertLessThan(OKLabColorMath.relativeLuminance(of: pal.immersiveTopSRGB), 0.12)
+    }
+
+    func testCoverTonalPaletteOklchConstantHueAndC1LowChromaContinuity() {
+        // Verify constant OKLCH hue across mid-tones (40..80) for a chromatic seed
+        let seed = SRGBColor(rgbHex: 0x2B8CFF)
+        let seedHue = OKLabColorMath.srgbToOklch(seed).hDeg
+        let tonal = CoverTonalPalette(seed: seed)
+        for tone in [30, 40, 50, 60, 70, 80] {
+            let toneLch = OKLabColorMath.srgbToOklch(tonal.toneSRGB(tone))
+            XCTAssertLessThanOrEqual(
+                circularHueDistance(seedHue, toneLch.hDeg),
+                3.5,
+                "OKLCH hue drifted at tone \(tone)"
+            )
+        }
+
+        // Verify C1 low-chroma continuity across C = 0.012 -> 0.018 (zero saturation cliff!)
+        let lowA = OKLabColorMath.oklchToSrgbGamutMapped(l: 0.62, c: 0.012, hDeg: 250.0)
+        let lowB = OKLabColorMath.oklchToSrgbGamutMapped(l: 0.62, c: 0.018, hDeg: 250.0)
+        let cA = OKLabColorMath.srgbToOklch(CoverTonalPalette(seed: lowA).toneSRGB(60)).c
+        let cB = OKLabColorMath.srgbToOklch(CoverTonalPalette(seed: lowB).toneSRGB(60)).c
+        XCTAssertLessThan(abs(cB - cA), 0.015, "Low-chroma ramp must be continuous with no saturation cliff")
+    }
+
+    // MARK: - Phase 3 Comet Waveguide, 45° Square Cover Dock & Unified Lyric Sweep Math Tests
+
+    func testCometProgressBarMathHeightGateAndClamping() {
+        XCTAssertEqual(BreezeCometProgressMath.trackHeight(isCompact: false, dragIntensity: 0.0), 4.4, accuracy: 1e-4)
+        XCTAssertEqual(BreezeCometProgressMath.trackHeight(isCompact: false, dragIntensity: 1.0), 6.8, accuracy: 1e-4)
+        XCTAssertEqual(BreezeCometProgressMath.trackHeight(isCompact: true, dragIntensity: 0.0), 3.0, accuracy: 1e-4)
+        XCTAssertEqual(BreezeCometProgressMath.trackHeight(isCompact: true, dragIntensity: 1.0), 4.8, accuracy: 1e-4)
+
+        // Strict 0-FPS gate when paused or inactive
+        XCTAssertFalse(BreezeCometProgressMath.shouldAnimateCometFrame(
+            isPlaying: false, isDragging: false, isSceneActive: true,
+            reducedMotion: false, hasActiveRipple: false, hasActiveTrack: true
+        ))
+        XCTAssertFalse(BreezeCometProgressMath.shouldAnimateCometFrame(
+            isPlaying: true, isDragging: false, isSceneActive: false,
+            reducedMotion: false, hasActiveRipple: false, hasActiveTrack: true
+        ))
+        XCTAssertTrue(BreezeCometProgressMath.shouldAnimateCometFrame(
+            isPlaying: true, isDragging: false, isSceneActive: true,
+            reducedMotion: false, hasActiveRipple: false, hasActiveTrack: true
+        ))
+
+        // 6 micro-crystal particles (4 pinpoints + 2 four-point mini-stars), dimmed during drag
+        let idleParticles = BreezeCometProgressMath.evaluateMicroCrystalParticles(
+            elapsedSec: 1.25, tipX: 180, centerY: 16, halfHeight: 2.2, dragIntensity: 0.0, isPlaying: true
+        )
+        let dragParticles = BreezeCometProgressMath.evaluateMicroCrystalParticles(
+            elapsedSec: 1.25, tipX: 180, centerY: 16, halfHeight: 3.4, dragIntensity: 1.0, isPlaying: true
+        )
+        XCTAssertEqual(idleParticles.count, 6)
+        XCTAssertEqual(idleParticles.filter(\.isFourPointStar).count, 2)
+        let idleAlphaSum = idleParticles.reduce(0.0) { $0 + $1.alpha }
+        let dragAlphaSum = dragParticles.reduce(0.0) { $0 + $1.alpha }
+        XCTAssertLessThan(dragAlphaSum, idleAlphaSum * 0.45)
+
+        // Floating pill X clamp keeps pill strictly inside [pillW/2, trackW - pillW/2]
+        XCTAssertEqual(BreezeCometProgressMath.clampedFloatingPillCenterX(tipX: 8, pillWidth: 98, trackWidth: 300), 49, accuracy: 1e-4)
+        XCTAssertEqual(BreezeCometProgressMath.clampedFloatingPillCenterX(tipX: 295, pillWidth: 98, trackWidth: 300), 251, accuracy: 1e-4)
+    }
+
+    func testSquareCoverSymmetryDockLandsExactlyOn45Mod90WithoutReversal() {
+        let currentPhase = 1.12 // ~64°
+        let target = SquareCoverSymmetryMath.computeSymmetryStopTargetRad(currentPhaseRad: currentPhase)
+        XCTAssertGreaterThan(target, currentPhase, "Dock must glide forward, never reverse")
+        let modPeriod = (target - SquareCoverSymmetryMath.initialRestPhaseRad)
+            .truncatingRemainder(dividingBy: SquareCoverSymmetryMath.symmetryPeriodRad)
+        XCTAssertEqual(modPeriod, 0.0, accuracy: 1e-5, "Stop target must be exact k*(pi/2) + pi/4")
+
+        let dur = SquareCoverSymmetryMath.computeDecelDurationSec(deltaRad: target - currentPhase)
+        XCTAssertGreaterThanOrEqual(dur, 0.68)
+        let (endPhase, endVel) = SquareCoverSymmetryMath.evaluateDecelerationStep(
+            startPhaseRad: currentPhase,
+            targetPhaseRad: target,
+            durationSec: dur,
+            elapsedSec: dur
+        )
+        XCTAssertEqual(endPhase, target, accuracy: 1e-5)
+        XCTAssertEqual(endVel, 0.0, accuracy: 1e-5)
+    }
+
+    func testUnifiedLyricSweepCjkPunctuationStickinessAndZeroResidualGlow() {
+        XCTAssertTrue(BreezeLyricSweepMath.shouldKeepTogether(prevText: "风", nextText: "，"))
+        XCTAssertTrue(BreezeLyricSweepMath.shouldKeepTogether(prevText: "「", nextText: "微"))
+        XCTAssertTrue(BreezeLyricSweepMath.shouldKeepTogether(prevText: "re", nextText: "mem"))
+        XCTAssertFalse(BreezeLyricSweepMath.shouldKeepTogether(prevText: "微", nextText: "风"))
+
+        // Mid-word glow rises cleanly; once sung (posMs >= endTimeMs), glow hits EXACTLY 0.0
+        let midKinetic = BreezeLyricSweepMath.evaluateWordKinetic(
+            text: "微风", startTimeMs: 1000, endTimeMs: 1600, positionMs: 1300, fontSize: 24
+        )
+        XCTAssertGreaterThan(midKinetic.glowAlpha, 0.10)
+        XCTAssertLessThan(midKinetic.liftOffsetY, 0)
+
+        let sungKinetic = BreezeLyricSweepMath.evaluateWordKinetic(
+            text: "微风", startTimeMs: 1000, endTimeMs: 1600, positionMs: 1600, fontSize: 24
+        )
+        XCTAssertEqual(sungKinetic.glowAlpha, 0.0, accuracy: 1e-6, "Already-sung word must have ZERO residual glow")
+
+        let settledKinetic = BreezeLyricSweepMath.evaluateWordKinetic(
+            text: "微风", startTimeMs: 1000, endTimeMs: 1600, positionMs: 1900, fontSize: 24
+        )
+        XCTAssertEqual(settledKinetic, .neutral)
     }
 
     func testCoverPaletteExtractorMultiColorTriRegionAndLRUEviction() {
@@ -580,6 +742,9 @@ final class BreezeDesignSystemTests: XCTestCase {
         manager1.dynamicCoverColorEnabled = false
         manager1.coverStyle = .immersive
         manager1.playerBackgroundStyle = .rhythmHalo
+        manager1.landscapeCoverStyle = .square
+        manager1.landscapeBackgroundStyle = .nightStardust
+        manager1.landscapeImmersiveBackgroundStyle = .fluidAurora
         manager1.keepScreenAwake = true
 
         XCTAssertEqual(widgetReloadCount, 2)
@@ -590,7 +755,14 @@ final class BreezeDesignSystemTests: XCTestCase {
         XCTAssertFalse(manager2.dynamicCoverColorEnabled)
         XCTAssertEqual(manager2.coverStyle, .immersive)
         XCTAssertEqual(manager2.playerBackgroundStyle, .rhythmHalo)
+        XCTAssertEqual(manager2.landscapeCoverStyle, .square)
+        XCTAssertEqual(manager2.landscapeBackgroundStyle, .nightStardust)
+        XCTAssertEqual(manager2.landscapeImmersiveBackgroundStyle, .fluidAurora)
         XCTAssertTrue(manager2.keepScreenAwake)
+
+        // Landscape cover style must clamp .immersive back to .vinyl (decoupled from portrait)
+        manager2.landscapeCoverStyle = .immersive
+        XCTAssertEqual(manager2.landscapeCoverStyle, .vinyl)
 
         // Verify nonisolated shared widget readers
         XCTAssertEqual(BreezeThemeManager.readSharedThemeMode(userDefaults: defaults), .lightWatercolor)

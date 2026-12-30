@@ -261,58 +261,110 @@ public enum KugouRadioCatalog: Sendable {
         }
     }
 
-    // MARK: - 4-Layer Radio Track Purity Guard
+    // MARK: - 4-Layer Radio Track Purity Guard (Aligned 1:1 with Android passesFmStationPurityGuard)
 
-    public static func passesPurityGuard(song: Song, rule: FmPurityRule) -> Bool {
-        // Layer 1: Copyright & low-quality snippet filter
+    public static func passesPurityGuard(song: Song, rule: FmPurityRule, strict: Bool = true) -> Bool {
+        // Layer 1: Copyright, empty title, snippet & short ringtone (<35s) filter
         guard song.hasCopyright else { return false }
-        let lowerTitle = "\(song.title) \(song.versionTag)".lowercased()
-        let snippetMarkers = ["片段", "试听版", "手机铃声", "来电铃声", "闹钟铃声", "消音", "karaoke"]
-        if snippetMarkers.contains(where: { lowerTitle.contains($0) }) { return false }
-        if !rule.requireInstrumentalOrAmbient && KugouSongParser.isAccompanimentSong(song) { return false }
+        let trimmedTitle = song.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedTitle.isEmpty && trimmedTitle != "未知歌曲" else { return false }
 
-        // Layer 2: Content-type guard (DJ/Remix/Cover/Blocked keywords)
-        if !rule.allowDjOrRemix && (lowerTitle.contains("dj") || lowerTitle.contains("慢摇") || lowerTitle.contains("串烧") || lowerTitle.contains("蹦迪") || lowerTitle.contains("喊麦")) {
+        let titleLower = trimmedTitle.lowercased()
+        let trackText = "\(song.title) \(song.artist) \(song.versionTag)".trimmingCharacters(in: .whitespacesAndNewlines)
+        let trackLower = trackText.lowercased()
+        let snippetMarkers = ["片段", "试听版", "铃声", "手机铃声", "来电铃声", "闹钟铃声", "伴奏", "消音", "karaoke"]
+        if snippetMarkers.contains(where: { titleLower.contains($0) }) { return false }
+        if !rule.requireInstrumentalOrAmbient && KugouSongParser.isAccompanimentSong(song) { return false }
+        if song.durationMs >= 1 && song.durationMs < 35_000 && !rule.requireInstrumentalOrAmbient {
             return false
         }
-        if !rule.allowCoverVersions && KugouSongParser.isCoverOrRemixSong(song) && !rule.allowDjOrRemix {
+
+        // Layer 2: Content-type guard (DJ/Remix/Speed-shift/Cover/Blocked keywords)
+        let noisyMarkers = ["dj", "remix", "慢摇", "串烧", "蹦迪", "夜店", "喊麦", "社会摇", "土嗨", "0.8x", "0.9x", "1.2x", "加速版", "慢速版", "降调版", "升调版", "烟嗓", "铃声版", "高潮片段", "3d环绕"]
+        let isNoisyDjOrSpeed = noisyMarkers.contains(where: { titleLower.contains($0) })
+        if !rule.allowDjOrRemix && isNoisyDjOrSpeed {
+            return false
+        }
+        if !rule.allowCoverVersions && strict && KugouSongParser.isCoverOrRemixSong(song) && !rule.allowDjOrRemix {
             return false
         }
         for kw in rule.blockedTitleKeywords where !kw.isEmpty {
-            if lowerTitle.contains(kw.lowercased()) { return false }
+            if trackLower.contains(kw.lowercased()) { return false }
         }
 
         // Layer 3: Language guard (authoritative Song.language + conservative script inference)
-        let inferredLang = inferLanguageCode(for: song)
-        if !inferredLang.isEmpty {
-            if rule.blockedLangCodes.contains(inferredLang) { return false }
-            if !rule.allowedLangCodes.isEmpty && !rule.allowedLangCodes.contains(inferredLang) {
+        let explicitLang = explicitLanguageCode(from: song.language)
+        let inferredLang = explicitLang.isEmpty ? inferLanguageCode(for: song) : explicitLang
+        if !rule.blockedLangCodes.isEmpty {
+            if !explicitLang.isEmpty && rule.blockedLangCodes.contains(explicitLang) { return false }
+            if strict && !inferredLang.isEmpty && rule.blockedLangCodes.contains(inferredLang) { return false }
+        }
+        if !rule.allowedLangCodes.isEmpty {
+            if !explicitLang.isEmpty && !rule.allowedLangCodes.contains(explicitLang) { return false }
+            let hasCjkTitle = song.title.unicodeScalars.contains { (0x4E00 ... 0x9FFF).contains($0.value) }
+            let hasLatinTitle = song.title.unicodeScalars.contains { (0x41 ... 0x5A).contains($0.value) || (0x61 ... 0x7A).contains($0.value) }
+            let hasKana = trackText.unicodeScalars.contains { (0x3040 ... 0x30FF).contains($0.value) }
+            let hasHangul = trackText.unicodeScalars.contains { (0xAC00 ... 0xD7AF).contains($0.value) }
+            if rule.allowedLangCodes.contains("ENGLISH") && !rule.allowedLangCodes.contains("MANDARIN") && !rule.allowedLangCodes.contains("CANTONESE") {
+                if hasCjkTitle && !hasLatinTitle { return false }
+                let hasCjkArtist = song.artist.unicodeScalars.contains { (0x4E00 ... 0x9FFF).contains($0.value) }
+                let hasLatinArtist = song.artist.unicodeScalars.contains { (0x41 ... 0x5A).contains($0.value) || (0x61 ... 0x7A).contains($0.value) }
+                if hasCjkArtist && !hasLatinArtist && explicitLang != "ENGLISH" { return false }
+            }
+            if rule.allowedLangCodes.contains("JAPANESE") && !rule.allowedLangCodes.contains("MANDARIN") && explicitLang.isEmpty && strict {
+                if !hasKana && !hasLatinTitle && hasCjkTitle { return false }
+            }
+            if rule.allowedLangCodes.contains("KOREAN") && !rule.allowedLangCodes.contains("MANDARIN") && explicitLang.isEmpty && strict {
+                if !hasHangul && !hasLatinTitle && hasCjkTitle { return false }
+            }
+        }
+
+        // Layer 4: Instrumental / ACG / Gentle-mood thematic guards
+        if rule.requireInstrumentalOrAmbient {
+            if isNoisyDjOrSpeed { return false }
+            let fullText = "\(song.title) \(song.artist) \(song.album) \(song.language)".lowercased()
+            let instHints = ["纯音乐", "轻音乐", "钢琴", "大提琴", "小提琴", "古筝", "古琴", "笛子", "二胡", "萨克斯", "吉他", "八音盒", "竖琴", "交响", "协奏", "器乐", "冥想", "助眠", "睡眠", "雨声", "白噪音", "疗愈", "禅", "lofi", "lo-fi", "piano", "violin", "cello", "guitar", "symphony", "instrumental", "ambient", "bandari", "班得瑞", "久石让", "坂本龙一", "石进", "林海", "巫娜"]
+            if strict && !explicitLang.isEmpty && explicitLang != "INSTRUMENTAL" && !instHints.contains(where: { fullText.contains($0) }) {
+                return false
+            }
+            if explicitLang.isEmpty && inferredLang != "INSTRUMENTAL" && !instHints.contains(where: { fullText.contains($0) }) {
                 return false
             }
         }
 
-        // Layer 4: Instrumental / ACG thematic guard
-        if rule.requireInstrumentalOrAmbient {
-            let fullText = "\(song.title) \(song.artist) \(song.album) \(song.language)".lowercased()
-            let instHints = ["纯音乐", "轻音乐", "钢琴", "大提琴", "小提琴", "古筝", "笛子", "二胡", "吉他", "交响", "协奏", "器乐", "冥想", "助眠", "lofi", "piano", "violin", "cello", "guitar", "symphony", "instrumental", "ambient"]
-            if inferredLang != "INSTRUMENTAL" && !instHints.contains(where: { fullText.contains($0) }) {
+        if rule.requireAcgOrJapaneseFlavor && strict {
+            let hasKana = trackText.unicodeScalars.contains { (0x3040 ... 0x30FF).contains($0.value) }
+            let isJapaneseOrInst = explicitLang == "JAPANESE" || explicitLang == "INSTRUMENTAL" || hasKana
+            let acgText = "\(trackLower) \(song.album.lowercased())"
+            let acgHints = ["动漫", "动画", "番剧", "ost", "原声", "游戏", "初音", "ミク", "ボカロ", "vocaloid", "东方", "touhou", "genshin", "原神", "崩坏", "明日方舟", "鬼灭", "进击", "火影", "海贼", "柯南", "宫崎骏", "新海诚", "yoasobi", "aimer", "lisa", "radwimps", "sawano", "泽野", "久石让", "米津玄师", "hoyo-mix", "花泽香菜", "reol", "ado", "eve", "claris", "kalafina", "egoist", "supercell", "fripside", "spyair", "yorushika", "zutomayo", "mili"]
+            let hasAcgSignal = acgHints.contains(where: { acgText.contains($0) })
+            if !isJapaneseOrInst && !hasAcgSignal && (explicitLang == "MANDARIN" || inferredLang == "MANDARIN") {
                 return false
             }
+        }
+
+        if rule.preferGentleMood && isNoisyDjOrSpeed {
+            return false
         }
 
         return true
     }
 
+    public static func explicitLanguageCode(from rawLanguage: String) -> String {
+        let rawLang = rawLanguage.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !rawLang.isEmpty else { return "" }
+        if rawLang.contains("纯音乐") || rawLang.contains("轻音乐") || rawLang.contains("器乐") || rawLang.contains("instrumental") { return "INSTRUMENTAL" }
+        if rawLang.contains("粤") || rawLang.contains("canton") { return "CANTONESE" }
+        if rawLang.contains("国") || rawLang.contains("华语") || rawLang.contains("普通话") || rawLang.contains("中文") || rawLang.contains("闽南") { return "MANDARIN" }
+        if rawLang.contains("日") || rawLang.contains("japan") { return "JAPANESE" }
+        if rawLang.contains("韩") || rawLang.contains("korea") { return "KOREAN" }
+        if rawLang.contains("英") || rawLang.contains("欧美") || rawLang.contains("english") { return "ENGLISH" }
+        return ""
+    }
+
     public static func inferLanguageCode(for song: Song) -> String {
-        let rawLang = song.language.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        if !rawLang.isEmpty {
-            if rawLang.contains("纯音乐") || rawLang.contains("轻音乐") || rawLang.contains("器乐") || rawLang.contains("instrumental") { return "INSTRUMENTAL" }
-            if rawLang.contains("粤") || rawLang.contains("canton") { return "CANTONESE" }
-            if rawLang.contains("国") || rawLang.contains("华语") || rawLang.contains("普通话") || rawLang.contains("中文") || rawLang.contains("闽南") { return "MANDARIN" }
-            if rawLang.contains("日") || rawLang.contains("japan") { return "JAPANESE" }
-            if rawLang.contains("韩") || rawLang.contains("korea") { return "KOREAN" }
-            if rawLang.contains("英") || rawLang.contains("欧美") || rawLang.contains("english") { return "ENGLISH" }
-        }
+        let explicit = explicitLanguageCode(from: song.language)
+        if !explicit.isEmpty { return explicit }
         let text = "\(song.title) \(song.artist) \(song.album)"
         if text.contains("粤语") || text.contains("粤版") { return "CANTONESE" }
         for scalar in text.unicodeScalars {
@@ -348,9 +400,17 @@ public enum KugouRadioCatalog: Sendable {
 /// 2. 8-category × 70-station curated Radio catalog with 4-layer purity guard and cross-restart persistent rotation dedup.
 public actor KugouDiscoverCurationAndRadioRepository {
     private static let standardAppID = 1005
-    private static let standardClientVer = 12369
+    private static let standardClientVer = 20489
+    private static let specialRecRouter = "specialrec.service.kugou.com"
     private static let radioHistoryFile = "fm_station_played_history_v1.json"
     private static let maxHistoryPerStation = 160
+
+    private static let genericSceneModuleTitles: Set<String> = [
+        "歌单推荐", "广场舞曲", "推荐歌单", "精选歌单", "热门歌单", "全部", "其他"
+    ]
+    private static let shortSceneQualifiers: Set<String> = [
+        "中文", "英文", "日韩", "华语", "英语", "粤语", "日语", "韩语", "纯乐", "纯音乐", "国风", "其他"
+    ]
 
     private let transport: KugouTransport
     private let sessionManager: KugouSessionManager
@@ -360,6 +420,11 @@ public actor KugouDiscoverCurationAndRadioRepository {
     private var radioHistoryLoaded = false
     private var fmRotationCursor: [String: Int] = [:]
     private var sceneSubTagCache: [String: SceneSubTagCatalog] = [:]
+    private var songRankingSummaryCache: [Int64: SongRankingSummary] = [:]
+
+    private var privilegeEnricher: (@Sendable ([Song]) async -> [Song])?
+    private var searchSongsHandler: (@Sendable (String, Int, Int) async -> [Song])?
+    private var playlistSongsHandler: (@Sendable (String) async -> [Song])?
 
     public init(
         transport: KugouTransport,
@@ -371,41 +436,90 @@ public actor KugouDiscoverCurationAndRadioRepository {
         self.historyStore = historyStore
     }
 
-    // MARK: - Playlist Tags & Sort Normalization (1=推荐 / 3=热门 / 5=最新)
+    public func setCatalogHandlers(
+        enrichPrivilege: (@Sendable ([Song]) async -> [Song])?,
+        searchSongs: (@Sendable (String, Int, Int) async -> [Song])?,
+        playlistSongs: (@Sendable (String) async -> [Song])?
+    ) {
+        self.privilegeEnricher = enrichPrivilege
+        self.searchSongsHandler = searchSongs
+        self.playlistSongsHandler = playlistSongs
+    }
+
+    // MARK: - Playlist Tags & Sort Normalization (1=最热 / 3=推荐 / 5=最新)
 
     public static func normalizeCurationSort(_ sort: Int) -> Int {
         switch sort {
         case 1, 3, 5: return sort
-        case 2: return 5
+        case 6: return 3
+        case 7: return 5
         default: return 1
         }
     }
 
+    private static func mapSpecialSortToCdnSort(_ normalizedSort: Int) -> Int {
+        switch normalizedSort {
+        case 5: return 2
+        case 3: return 3
+        default: return 1
+        }
+    }
+
+    /// Aligned 1:1 with Android `playlistTagsImpl` (`POST /pubsongs/v1/get_tags_by_type`, prepending `0=推荐` & `11292=Hi-Res`).
     public func fetchPlaylistTags() async throws -> [PlaylistTagItem] {
-        let resp = try await transport.callAdvanced(
-            path: "/pubsongs/v1/get_all_tag",
+        let resp = try await transport.call(
+            path: "/pubsongs/v1/get_tags_by_type",
             session: await sessionManager.context()?.session,
-            host: KugouTransport.defaultGatewayHost,
-            method: "GET",
-            sign: true,
-            includeDefaultParams: true,
+            body: .object([
+                "tag_type": .string("collection"),
+                "tag_id": .int(0),
+                "source": .int(3)
+            ]),
+            method: "POST",
             idempotent: true
         )
-        var tags: [PlaylistTagItem] = [PlaylistTagItem(id: 0, name: "全部", category: "精选")]
-        var seen = Set<Int>([0])
-        for catObj in resp.data.objects("tagids") + resp.data.objects("info") {
-            let catName = catObj.text("tag_name") ?? catObj.text("name") ?? "风格"
-            let children = catObj.objects("son") + catObj.objects("children")
-            for child in children {
-                guard let id = child.number("tag_id") ?? child.number("id"), id > 0, seen.insert(id).inserted,
-                      let name = child.text("tag_name") ?? child.text("name") else { continue }
-                tags.append(PlaylistTagItem(id: id, name: name, category: catName))
+        try resp.requireSuccess(fallback: "获取歌单标签失败")
+
+        let root = resp.body.obj("data") ?? resp.body
+        let groups: [KugouJSON] = {
+            let candidates = [
+                resp.body.objects("data"),
+                root.objects("data"),
+                root.objects("info"),
+                root.objects("list"),
+                root.objects("tags")
+            ]
+            return candidates.first(where: { !$0.isEmpty }) ?? []
+        }()
+
+        var tags: [PlaylistTagItem] = [
+            PlaylistTagItem(id: 0, name: "推荐", category: "精选"),
+            PlaylistTagItem(id: 11292, name: "Hi-Res", category: "精选")
+        ]
+        var seen = Set<Int>([0, 11292])
+
+        func addTag(_ obj: KugouJSON, category: String) {
+            guard let id = obj.number("tag_id") ?? obj.number("id") ?? obj.number("categoryid"),
+                  id > 0,
+                  let name = obj.text("tag_name") ?? obj.text("name"),
+                  !name.isEmpty,
+                  seen.insert(id).inserted else { return }
+            tags.append(PlaylistTagItem(id: id, name: name, category: category))
+        }
+
+        for g in groups {
+            let catName = g.text("tag_name") ?? g.text("name") ?? "全部"
+            let children = g.objects("son") + g.objects("children") + g.objects("list") + g.objects("tags")
+            if !children.isEmpty {
+                for child in children { addTag(child, category: catName) }
+            } else {
+                addTag(g, category: "热门")
             }
         }
         return tags
     }
 
-    /// Inspiration Playlists paged fetch with `withsong=0` payload slimming and 3-tier failover (`3116` -> `1005` -> `mobilecdnbj.kugou.com`).
+    /// Inspiration Playlists paged fetch (`POST /v2/special_recommend`, `withsong=0`, 3-tier failover: `lite (3116)` -> `std (1005)` -> `cdn (/api/v3/tag/specialList)`).
     public func fetchTopSpecialPlaylistsPage(
         categoryId: Int = 0,
         sort: Int = 1,
@@ -420,191 +534,292 @@ public actor KugouDiscoverCurationAndRadioRepository {
         let session = await sessionManager.context()?.session
         let dev = await sessionManager.deviceIdentity()
 
-        // Tier 1: Concept Edition (3116) with withsong=0 slimming
-        if preferredChannel.isEmpty || preferredChannel == "concept_3116" {
-            if let pageRes = try? await querySpecialPlaylistsGateway(
-                categoryId: categoryId,
-                sort: normalizedSort,
-                page: reqPage,
-                pageSize: reqSize,
-                session: session,
-                device: dev,
-                appID: KugouSigner.appID,
-                clientVersion: KugouSigner.clientVersion,
-                salt: KugouSigner.androidSalt,
-                channelLabel: "concept_3116"
-            ), !pageRes.items.isEmpty {
-                return pageRes
+        let channels: [String]
+        switch preferredChannel {
+        case "std", "standard_1005": channels = ["std", "cdn"]
+        case "cdn", "cdn_mobilecdnbj": channels = ["cdn"]
+        default: channels = ["lite", "std", "cdn"]
+        }
+
+        var hadFailure = false
+        var lastValidEmpty: CurationPlaylistPage?
+
+        for channel in channels {
+            let activeSessionToken = (channel == preferredChannel) ? sessionToken : ""
+            switch channel {
+            case "lite", "std":
+                let useStd = (channel == "std")
+                do {
+                    let (pageRes, hasListField) = try await querySpecialRecommendGateway(
+                        channel: channel,
+                        useStandardApp: useStd,
+                        device: dev,
+                        session: (useStd && categoryId > 0) ? nil : session,
+                        categoryId: categoryId,
+                        sort: normalizedSort,
+                        page: reqPage,
+                        pageSize: reqSize,
+                        sessionToken: activeSessionToken
+                    )
+                    if !pageRes.items.isEmpty {
+                        return pageRes
+                    }
+                    let reachedEnd = reqPage > 1 && hasListField && pageRes.totalCount > 0 && (reqPage - 1) * reqSize >= pageRes.totalCount
+                    if reachedEnd {
+                        return pageRes
+                    }
+                    if hasListField { lastValidEmpty = pageRes }
+                } catch {
+                    hadFailure = true
+                }
+            default:
+                do {
+                    let cdnPage = try await querySpecialRecommendPublicCdn(
+                        categoryId: categoryId,
+                        sort: normalizedSort,
+                        page: reqPage,
+                        pageSize: reqSize
+                    )
+                    if !cdnPage.items.isEmpty { return cdnPage }
+                    lastValidEmpty = cdnPage
+                } catch {
+                    hadFailure = true
+                }
             }
         }
 
-        // Tier 2: Standard Edition (1005) failover
-        if preferredChannel.isEmpty || preferredChannel == "standard_1005" {
-            if let pageRes = try? await querySpecialPlaylistsGateway(
-                categoryId: categoryId,
-                sort: normalizedSort,
-                page: reqPage,
-                pageSize: reqSize,
-                session: session,
-                device: dev,
-                appID: Self.standardAppID,
-                clientVersion: Self.standardClientVer,
-                salt: KugouSigner.standardSalt,
-                channelLabel: "standard_1005"
-            ), !pageRes.items.isEmpty {
-                return pageRes
-            }
-        }
+        return lastValidEmpty ?? CurationPlaylistPage(
+            items: [],
+            page: reqPage,
+            hasMore: false,
+            totalCount: 0,
+            sessionToken: sessionToken,
+            sourceChannel: preferredChannel,
+            failed: hadFailure || reqPage == 1
+        )
+    }
 
-        // Tier 3: mobilecdnbj.kugou.com CDN failover (withsong=0)
-        let cdnResp = try await transport.callAdvanced(
-            path: "/api/v3/category/special",
-            query: [
-                "version": "9108",
-                "plat": "0",
-                "withsong": "0",
-                "sort": String(normalizedSort),
-                "categoryid": String(max(0, categoryId)),
-                "page": String(reqPage),
-                "pagesize": String(reqSize)
-            ],
-            host: "https://mobilecdnbj.kugou.com",
-            method: "GET",
-            sign: false,
-            includeDefaultParams: false,
+    /// Official Theme Playlists (`POST /v2/getthemelist`, parsing `show_tm` windows & `mapThemeTypeLabel`).
+    public func fetchThemePlaylists() async throws -> [ThemePlaylistItem] {
+        let session = await sessionManager.context()?.session
+        let uidNum = Int64(session?.userId ?? "") ?? 0
+        let resp = try await transport.call(
+            path: "/v2/getthemelist",
+            session: session,
+            body: .object([
+                "platform": .string("android"),
+                "clientver": .int(Int64(KugouSigner.clientVersion)),
+                "clienttime": .int(Int64(Date().timeIntervalSince1970 * 1000)),
+                "area_code": .int(1),
+                "module_id": .int(1),
+                "userid": .int(uidNum)
+            ]),
+            method: "POST",
+            headers: ["x-router": "everydayrec.service.kugou.com"],
             idempotent: true
         )
-        let items = parseCurationPlaylistItems(cdnResp.data)
-        let total = cdnResp.data.number("total") ?? items.count
+        try resp.requireSuccess(fallback: "获取主题歌单失败")
+
+        let root = resp.data.obj("data") ?? resp.data
+        let categories = root.objects("theme_list") + root.objects("list") + root.objects("info")
+        var out: [ThemePlaylistItem] = []
+        var seen = Set<String>()
+
+        func appendTheme(_ obj: KugouJSON, fallbackTag: String) {
+            guard let id = obj.text("id") ?? obj.text("theme_id"), !id.isEmpty, seen.insert(id).inserted else { return }
+            guard let title = obj.text("title") ?? obj.text("name"), !title.isEmpty else { return }
+            let subtitle = obj.text("desc") ?? obj.text("sub_title") ?? obj.text("intro") ?? ""
+            let cover = KugouSongParser.imageUrl(
+                obj.text("pic") ?? obj.text("detail_pic") ?? obj.text("pic_net_save")
+                    ?? obj.text("imgurl") ?? obj.text("cover") ?? obj.text("pic_url") ?? obj.text("bg_pic")
+            )
+            let playCount = max(0, obj.int64("play_count") ?? obj.int64("playcount") ?? 0)
+            let rawWindows = obj.objects("show_tm")
+            let timeWindows = Self.parseShowTimeWindows(rawWindows)
+            let timeLabel: String? = rawWindows.first.flatMap { tm in
+                guard let beg = tm.text("beg"), let end = tm.text("end"), !beg.isEmpty, !end.isEmpty else { return nil }
+                return "\(beg)-\(end)"
+            }
+            let primaryTag = obj.text("tag_name")
+                ?? {
+                    let mapped = Self.mapThemeTypeLabel(obj.text("type"))
+                    return mapped.isEmpty ? nil : mapped
+                }()
+                ?? obj.text("theme_list_title")
+                ?? (fallbackTag.isEmpty ? nil : fallbackTag)
+            let tag = [primaryTag, timeLabel].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
+
+            out.append(ThemePlaylistItem(
+                id: id,
+                title: title,
+                subtitle: subtitle,
+                coverUrl: cover,
+                playCount: playCount,
+                tag: tag,
+                showTimeWindows: timeWindows
+            ))
+        }
+
+        for cat in categories {
+            let tagName = cat.text("name") ?? cat.text("title") ?? ""
+            let sub = cat.objects("themes") + cat.objects("theme_list") + cat.objects("list")
+            if !sub.isEmpty {
+                for item in sub { appendTheme(item, fallbackTag: tagName) }
+            } else {
+                appendTheme(cat, fallbackTag: "")
+            }
+        }
+        return out
+    }
+
+    /// Official Theme Playlist tracks (`POST /v2/gettheme_songidlist`).
+    public func fetchThemePlaylistSongs(themeId: String) async throws -> [Song] {
+        let cleanId = themeId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanId.isEmpty else { return [] }
+        let session = await sessionManager.context()?.session
+        let uidNum = Int64(session?.userId ?? "") ?? 0
+        let resp = try await transport.call(
+            path: "/v2/gettheme_songidlist",
+            session: session,
+            body: .object([
+                "platform": .string("android"),
+                "clientver": .int(Int64(KugouSigner.clientVersion)),
+                "clienttime": .int(Int64(Date().timeIntervalSince1970 * 1000)),
+                "area_code": .int(1),
+                "module_id": .int(1),
+                "userid": .int(uidNum),
+                "theme_id": .int(Int64(cleanId) ?? 0)
+            ]),
+            method: "POST",
+            headers: ["x-router": "everydayrec.service.kugou.com"],
+            idempotent: true
+        )
+        try resp.requireSuccess(fallback: "获取主题歌单曲目失败")
+        let parsed = KugouSongParser.parseSongs(resp.data).filter(\.hasCopyright)
+        if !parsed.isEmpty, let enrichFn = privilegeEnricher {
+            return await enrichFn(parsed)
+        }
+        return parsed
+    }
+
+    /// Official Sound Effect Playlists (`POST /pubsongs/v1/get_sound_effect_list`).
+    public func fetchSoundEffectPlaylistsPage(page: Int = 1, pageSize: Int = 30) async throws -> CurationPlaylistPage {
+        let safePage = max(1, page)
+        let safeSize = min(max(pageSize, 10), 50)
+        let session = await sessionManager.context()?.session
+        guard let resp = try? await transport.call(
+            path: "/pubsongs/v1/get_sound_effect_list",
+            session: session,
+            body: .object([
+                "page": .int(Int64(safePage)),
+                "pagesize": .int(Int64(safeSize))
+            ]),
+            method: "POST",
+            idempotent: true
+        ), resp.success else {
+            return CurationPlaylistPage(page: safePage, failed: true)
+        }
+        let root = resp.data.obj("data") ?? resp.data
+        let items = parseCurationPlaylistItems(root)
+        let total = max(0, root.number("total") ?? resp.data.number("total") ?? 0)
+        let explicitHasNext = root.number("has_next") ?? resp.data.number("has_next")
+        let hasMore: Bool
+        if items.isEmpty {
+            hasMore = false
+        } else if let explicitHasNext {
+            hasMore = explicitHasNext == 1
+        } else if total > 0 {
+            hasMore = safePage * safeSize < total
+        } else {
+            hasMore = items.count >= safeSize
+        }
         return CurationPlaylistPage(
             items: items,
-            page: reqPage,
-            hasMore: items.count >= min(reqSize, 12) && (total == 0 || reqPage * reqSize < total),
+            page: safePage,
+            hasMore: hasMore,
             totalCount: total,
-            sessionToken: sessionToken,
-            sourceChannel: "cdn_mobilecdnbj",
+            sessionToken: "",
+            sourceChannel: "effect",
             failed: false
         )
     }
 
-    public func fetchThemePlaylists() async throws -> [ThemePlaylistItem] {
-        let resp = try await transport.callAdvanced(
-            path: "/everydayrec.service/v1/get_theme_playlist",
-            session: await sessionManager.context()?.session,
-            host: KugouTransport.defaultGatewayHost,
-            method: "GET",
-            sign: true,
-            includeDefaultParams: true,
-            idempotent: true
-        )
-        let list = resp.data.objects("theme_list") + resp.data.objects("list") + resp.data.objects("info")
-        return list.compactMap { obj in
-            guard let id = obj.text("theme_id") ?? obj.text("id"), !id.isEmpty else { return nil }
-            return ThemePlaylistItem(
-                id: id,
-                title: obj.text("title") ?? obj.text("name") ?? "主题歌单",
-                subtitle: obj.text("subtitle") ?? obj.text("intro") ?? "",
-                coverUrl: KugouSongParser.imageUrl(obj.text("pic") ?? obj.text("img") ?? obj.text("cover")),
-                playCount: obj.int64("play_count") ?? 0,
-                tag: obj.text("tag") ?? ""
-            )
-        }
-    }
+    // MARK: - Scene Categories, SubTag Cleaning & Multi-Group Cursor Paging (`MusicRepoDiscoverCurationApi.kt`)
 
-    public func fetchThemePlaylistSongs(themeId: String) async throws -> [Song] {
-        guard !themeId.isEmpty else { return [] }
-        let resp = try await transport.callAdvanced(
-            path: "/everydayrec.service/v1/get_theme_playlist_song",
-            session: await sessionManager.context()?.session,
-            query: ["theme_id": themeId],
-            host: KugouTransport.defaultGatewayHost,
-            method: "GET",
-            sign: true,
-            includeDefaultParams: true,
-            idempotent: true
-        )
-        return KugouSongParser.parseSongs(resp.data).filter(\.hasCopyright)
-    }
-
-    public func fetchSoundEffectPlaylistsPage(page: Int = 1, pageSize: Int = 30) async throws -> CurationPlaylistPage {
-        try await fetchTopSpecialPlaylistsPage(categoryId: 1094, sort: 1, page: page, pageSize: pageSize)
-    }
-
-    // MARK: - Scene Categories, SubTag Cleaning & Multi-Group Cursor Paging
-
+    /// Scene categories (`GET /scene/v1/scene/list`, preferring `bg_pic` & `label`).
     public func fetchSceneRankCategories() async throws -> [SceneCategoryItem] {
-        let resp = try await transport.callAdvanced(
-            path: "/scene/v1/get_scene_list",
+        let resp = try await transport.call(
+            path: "/scene/v1/scene/list",
             session: await sessionManager.context()?.session,
-            host: KugouTransport.defaultGatewayHost,
             method: "GET",
-            sign: true,
-            includeDefaultParams: true,
             idempotent: true
         )
-        let list = resp.data.objects("list") + resp.data.objects("scene_list") + resp.data.objects("info")
-        return list.compactMap { obj in
-            guard let id = obj.text("scene_id") ?? obj.text("id"), !id.isEmpty else { return nil }
-            return SceneCategoryItem(
-                id: id,
-                name: obj.text("name") ?? obj.text("title") ?? "精选场景",
-                subtitle: obj.text("subtitle") ?? obj.text("desc") ?? "",
-                coverUrl: KugouSongParser.imageUrl(obj.text("pic") ?? obj.text("cover") ?? obj.text("img")),
-                viewCountText: obj.text("view_count_text") ?? obj.text("play_count") ?? "",
-                songCount: obj.number("song_count") ?? 0
+        try resp.requireSuccess(fallback: "获取场景类目失败")
+        let root = resp.data.obj("data") ?? resp.data
+        let rawList = root.objects("list") + root.objects("scenes") + root.objects("info")
+
+        var out: [SceneCategoryItem] = []
+        var seen = Set<String>()
+
+        func appendScene(_ obj: KugouJSON) {
+            guard let id = obj.text("scene_id") ?? obj.text("id"), !id.isEmpty, seen.insert(id).inserted else { return }
+            guard let name = obj.text("scene_name") ?? obj.text("name") ?? obj.text("title"), !name.isEmpty else { return }
+            let subtitle = obj.text("label") ?? obj.text("desc") ?? obj.text("sub_title") ?? obj.text("intro") ?? ""
+            let cover = KugouSongParser.imageUrl(
+                obj.text("bg_pic") ?? obj.text("pic") ?? obj.text("cover") ?? obj.text("imgurl") ?? obj.text("icon")
             )
+            let extra = obj.obj("extra")
+            let viewNum = extra?.int64("view_num") ?? 0
+            let songCount = max(0, extra?.number("song_count") ?? obj.number("song_count") ?? 0)
+            out.append(SceneCategoryItem(
+                id: id,
+                name: name,
+                subtitle: subtitle,
+                coverUrl: cover,
+                viewCountText: Self.formatCompactCount(viewNum),
+                songCount: songCount
+            ))
         }
+
+        for g in rawList {
+            let nested = g.objects("scenes") + g.objects("scene_list") + g.objects("list")
+            if !nested.isEmpty {
+                for item in nested { appendScene(item) }
+            } else {
+                appendScene(g)
+            }
+        }
+        return out
     }
 
+    /// Scene official subtags (`POST /scene/v1/scene/module`, structured cleaning & alias merging).
     public func fetchSceneRankSubTagCatalog(
         sceneId: String,
         sceneTitle: String = "",
         forceRefresh: Bool = false
     ) async throws -> SceneSubTagCatalog {
-        if !forceRefresh, let cached = sceneSubTagCache[sceneId] {
+        let cleanId = sceneId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanId.isEmpty else { return SceneSubTagCatalog() }
+        if !forceRefresh, let cached = sceneSubTagCache[cleanId],
+           (!cached.subTags.isEmpty || !cached.officialAllTagIds.isEmpty) {
             return cached
         }
-        let resp = try await transport.callAdvanced(
-            path: "/scene/v1/get_scene_subtags",
+        let resp = try await transport.call(
+            path: "/scene/v1/scene/module",
             session: await sessionManager.context()?.session,
-            query: ["scene_id": sceneId],
-            host: KugouTransport.defaultGatewayHost,
-            method: "GET",
-            sign: true,
-            includeDefaultParams: true,
+            query: ["scene_id": cleanId],
+            method: "POST",
             idempotent: true
         )
-
-        var subTags: [SceneSubTagItem] = []
-        var allIds: [Int] = []
-        var seenNames = Set<String>()
-        for obj in resp.data.objects("tags") + resp.data.objects("list") {
-            guard let tagId = obj.number("tag_id") ?? obj.number("id"), tagId > 0 else { continue }
-            let rawName = (obj.text("name") ?? obj.text("tag_name") ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !rawName.isEmpty else { continue }
-            // Clean redundant sceneTitle prefix from subtag chip labels
-            let cleanedChip = (!sceneTitle.isEmpty && rawName.hasPrefix(sceneTitle) && rawName.count > sceneTitle.count)
-                ? String(rawName.dropFirst(sceneTitle.count)).trimmingCharacters(in: CharacterSet(charactersIn: "·- "))
-                : rawName
-            allIds.append(tagId)
-            if seenNames.insert(cleanedChip.lowercased()).inserted {
-                subTags.append(
-                    SceneSubTagItem(
-                        tagId: tagId,
-                        name: rawName,
-                        chipLabel: cleanedChip.isEmpty ? rawName : cleanedChip,
-                        groupName: obj.text("group_name") ?? "",
-                        aliasTagIds: [tagId],
-                        subtitle: obj.text("subtitle") ?? ""
-                    )
-                )
-            }
+        try resp.requireSuccess(fallback: "获取场景子标签失败")
+        let catalog = Self.parseSceneSubTagCatalog(from: resp.data, sceneTitle: sceneTitle)
+        if !catalog.subTags.isEmpty || !catalog.officialAllTagIds.isEmpty {
+            sceneSubTagCache[cleanId] = catalog
         }
-        let catalog = SceneSubTagCatalog(subTags: subTags, officialAllTagIds: allIds)
-        sceneSubTagCache[sceneId] = catalog
         return catalog
     }
 
+    /// Multi-group scene playlists paging (`POST /scene/v1/distribution/collection_list`, with `create_time` & guest retry).
     public func fetchSceneRankPlaylistsPage(
         sceneId: String,
         sceneTitle: String = "",
@@ -614,110 +829,227 @@ public actor KugouDiscoverCurationAndRadioRepository {
         nextGroupCursor: Int = 0,
         orderBase: Int = 0
     ) async throws -> ScenePlaylistPage {
+        let cleanId = sceneId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanId.isEmpty else { return ScenePlaylistPage() }
         let catalog: SceneSubTagCatalog
-        if let override = catalogOverride {
+        if let override = catalogOverride, (!override.subTags.isEmpty || !override.officialAllTagIds.isEmpty) {
             catalog = override
         } else {
-            catalog = (try? await fetchSceneRankSubTagCatalog(sceneId: sceneId, sceneTitle: sceneTitle)) ?? SceneSubTagCatalog()
-        }
-
-        let targetGroups: [Int]
-        if tagId > 0 {
-            targetGroups = [tagId]
-        } else if !catalog.officialAllTagIds.isEmpty {
-            targetGroups = catalog.officialAllTagIds
-        } else if let numericScene = Int(sceneId), numericScene > 0 {
-            targetGroups = [numericScene]
-        } else {
-            targetGroups = [0]
-        }
-
-        var groupPages = remainingGroupPages ?? Dictionary(uniqueKeysWithValues: targetGroups.map { ($0, 1) })
-        guard !groupPages.isEmpty, !targetGroups.isEmpty else {
-            return ScenePlaylistPage(
-                entries: [],
-                remainingGroupPages: [:],
-                nextGroupCursor: 0,
-                hasMore: false,
-                failed: false
-            )
-        }
-
-        var selectedIndex: Int?
-        let baseIndex = max(0, nextGroupCursor) % targetGroups.count
-        for step in 0 ..< targetGroups.count {
-            let candidateIdx = (baseIndex + step) % targetGroups.count
-            if groupPages[targetGroups[candidateIdx]] != nil {
-                selectedIndex = candidateIdx
-                break
+            guard let fetched = try? await fetchSceneRankSubTagCatalog(sceneId: cleanId, sceneTitle: sceneTitle) else {
+                return ScenePlaylistPage(failed: true)
             }
+            catalog = fetched
         }
-        guard let cursor = selectedIndex else {
+
+        let groups: [[Int]]
+        let preferFirstUntilExhausted: Bool
+        let perTagSize: Int
+        if tagId > 0 {
+            let matched = catalog.subTags.first { $0.tagId == tagId || $0.aliasTagIds.contains(tagId) }
+            var uniqueIds: [Int] = []
+            for id in (matched?.aliasTagIds ?? [tagId]) where id > 0 && !uniqueIds.contains(id) {
+                uniqueIds.append(id)
+            }
+            groups = uniqueIds.isEmpty ? [] : [uniqueIds]
+            preferFirstUntilExhausted = true
+            perTagSize = 50
+        } else {
+            let (allGroups, hasOfficialPool) = Self.buildSceneAllTagGroups(catalog)
+            groups = allGroups
+            preferFirstUntilExhausted = hasOfficialPool
+            perTagSize = hasOfficialPool ? 50 : (allGroups.count <= 1 ? 30 : 20)
+        }
+        guard !groups.isEmpty else { return ScenePlaylistPage() }
+
+        var stateMap: [Int: Int] = [:]
+        if let remainingGroupPages {
+            for (idx, p) in remainingGroupPages where idx >= 0 && idx < groups.count && p >= 1 {
+                stateMap[idx] = p
+            }
+        } else {
+            for idx in groups.indices { stateMap[idx] = 1 }
+        }
+        guard !stateMap.isEmpty else { return ScenePlaylistPage(hasMore: false) }
+
+        let activeIndices = stateMap.keys.sorted()
+        let chosenGroupIdx: Int
+        if preferFirstUntilExhausted && stateMap[0] != nil {
+            chosenGroupIdx = 0
+        } else {
+            chosenGroupIdx = activeIndices.first(where: { $0 >= nextGroupCursor }) ?? activeIndices[0]
+        }
+        let chosenPage = stateMap[chosenGroupIdx] ?? 1
+        let targetTagIds = groups[chosenGroupIdx]
+        let effectivePageSize = (preferFirstUntilExhausted && chosenGroupIdx != 0) ? 24 : perTagSize
+        let session = await sessionManager.context()?.session
+
+        struct TagBatch: Sendable {
+            let index: Int
+            let entries: [ScenePlaylistEntry]
+            let rawCount: Int
+            let succeeded: Bool
+        }
+
+        var batches: [TagBatch] = []
+        await withTaskGroup(of: TagBatch.self) { group in
+            for (idx, tid) in targetTagIds.enumerated() {
+                group.addTask {
+                    let res = await self.fetchSceneCollectionTagPage(
+                        tagId: tid,
+                        page: chosenPage,
+                        pageSize: effectivePageSize,
+                        baseOrder: orderBase + idx * 100,
+                        session: session
+                    )
+                    return TagBatch(index: idx, entries: res.entries, rawCount: res.rawCount, succeeded: res.succeeded)
+                }
+            }
+            for await b in group { batches.append(b) }
+        }
+        batches.sort { $0.index < $1.index }
+
+        guard batches.contains(where: \.succeeded) else {
             return ScenePlaylistPage(
                 entries: [],
-                remainingGroupPages: [:],
-                nextGroupCursor: 0,
-                hasMore: false,
-                failed: false
+                remainingGroupPages: stateMap,
+                nextGroupCursor: chosenGroupIdx,
+                hasMore: !stateMap.isEmpty,
+                failed: true
             )
         }
-        let activeGroup = targetGroups[cursor]
-        let pageNum = groupPages[activeGroup] ?? 1
 
-        let pageRes = try await fetchTopSpecialPlaylistsPage(
-            categoryId: activeGroup,
-            sort: 1,
-            page: pageNum,
-            pageSize: 24
-        )
-        let entries = pageRes.items.enumerated().map { idx, item in
-            ScenePlaylistEntry(playlist: item, createTimeSec: 0, orderIndex: orderBase + idx)
-        }
-
-        if pageRes.hasMore {
-            groupPages[activeGroup] = pageNum + 1
+        let continueThreshold = max(10, effectivePageSize - 4)
+        if batches.contains(where: { $0.rawCount >= continueThreshold }) {
+            stateMap[chosenGroupIdx] = chosenPage + 1
         } else {
-            groupPages.removeValue(forKey: activeGroup)
+            stateMap.removeValue(forKey: chosenGroupIdx)
         }
-        let nextCursor = targetGroups.isEmpty ? 0 : (cursor + 1) % targetGroups.count
+        let updatedCursor = (preferFirstUntilExhausted && stateMap[0] != nil)
+            ? 0
+            : ((chosenGroupIdx + 1) % groups.count)
+
+        var seen = Set<String>()
+        let deduped = batches.flatMap(\.entries).filter { seen.insert($0.playlist.id).inserted }
         return ScenePlaylistPage(
-            entries: entries,
-            remainingGroupPages: groupPages,
-            nextGroupCursor: nextCursor,
-            hasMore: !groupPages.isEmpty,
-            failed: pageRes.failed
+            entries: deduped,
+            remainingGroupPages: stateMap,
+            nextGroupCursor: updatedCursor,
+            hasMore: !stateMap.isEmpty,
+            failed: false
         )
     }
 
-    // MARK: - Song Ranking Summary & Viper Online Effects
+    // MARK: - Song Ranking Summary (`/grow/v1/song_ranking/play_page/ranking_info`) & Viper Online Effects
 
     public func fetchSongRankingSummary(albumAudioId: Int64) async -> SongRankingSummary? {
         guard albumAudioId > 0 else { return nil }
-        guard let resp = try? await transport.callAdvanced(
-            path: "/v2/song_ranking_summary",
+        if let cached = songRankingSummaryCache[albumAudioId] {
+            return cached.hasRanking ? cached : nil
+        }
+        guard let resp = try? await transport.call(
+            path: "/grow/v1/song_ranking/play_page/ranking_info",
             session: await sessionManager.context()?.session,
             query: ["album_audio_id": String(albumAudioId)],
-            host: KugouTransport.defaultGatewayHost,
             method: "GET",
-            sign: true,
-            includeDefaultParams: true,
             idempotent: true
-        ) else { return nil }
+        ), resp.success else { return nil }
 
-        let ranks = resp.data.objects("list") + resp.data.objects("ranks")
-        guard !ranks.isEmpty else { return nil }
-        let bestRank = ranks.compactMap { $0.number("rank") ?? $0.number("sort") }.filter { $0 > 0 }.min() ?? 0
-        let topName = ranks.first?.text("rank_name") ?? ranks.first?.text("name") ?? ""
-        let badges = ranks.prefix(3).compactMap { $0.text("rank_name") ?? $0.text("name") }
-        let headline = bestRank > 0 && !topName.isEmpty ? "\(topName) 第\(bestRank)名" : topName
-        return SongRankingSummary(
-            hasRanking: !headline.isEmpty,
+        let data = resp.data.obj("data") ?? resp.data
+        var badges: [String] = []
+        var badgeSet = Set<String>()
+        var bestRank = 0
+        var topRankName = ""
+        var totalRankingTimes = 0
+        let platformNum = data.number("platform_num") ?? 0
+        let platformTotal = data.number("platform_total") ?? 0
+        let explicitRankCount = data.number("rank_count")
+            ?? data.number("total_rank_count")
+            ?? data.number("on_rank_count")
+            ?? 0
+
+        func addBadge(_ b: String) {
+            if !b.isEmpty && badgeSet.insert(b).inserted { badges.append(b) }
+        }
+        func inspectObj(_ o: KugouJSON) {
+            if let platformName = o.text("platform_name"), !platformName.isEmpty {
+                let rNum = o.number("ranking_num") ?? 0
+                let rTimes = max(0, o.number("ranking_times") ?? 0)
+                totalRankingTimes += rTimes
+                if topRankName.isEmpty { topRankName = platformName }
+                if rNum > 0 && rTimes > 0 {
+                    addBadge("\(platformName) \(rNum)榜·\(Self.formatCompactCount(Int64(rTimes)))次")
+                } else if rNum > 0 {
+                    addBadge("\(platformName) \(rNum)榜")
+                } else if rTimes > 0 {
+                    addBadge("\(platformName) \(Self.formatCompactCount(Int64(rTimes)))次")
+                } else {
+                    addBadge(platformName)
+                }
+                return
+            }
+            let rName = o.text("rank_name") ?? o.text("rankname") ?? o.text("name") ?? o.text("title") ?? ""
+            let sort = o.number("rank") ?? o.number("best_rank") ?? o.number("highest_rank") ?? o.number("sort") ?? 0
+            let desc = o.text("desc") ?? o.text("text") ?? o.text("label") ?? o.text("copywriting") ?? ""
+            if sort > 0 && (bestRank == 0 || sort < bestRank) {
+                bestRank = sort
+                if !rName.isEmpty { topRankName = rName }
+            } else if topRankName.isEmpty && !rName.isEmpty {
+                topRankName = rName
+            }
+            if !rName.isEmpty && sort > 0 { addBadge("\(rName) 第\(sort)名") }
+            else if !rName.isEmpty { addBadge(rName) }
+            else if !desc.isEmpty && desc.count <= 28 { addBadge(desc) }
+        }
+
+        for k in ["list", "ranking_list", "rank_list", "tags", "records", "info"] {
+            for el in data.arr(k) ?? [] {
+                if el.objectValue != nil {
+                    inspectObj(el)
+                } else if let s = el.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines), !s.isEmpty, s.count <= 28 {
+                    addBadge(s)
+                }
+            }
+        }
+        if let h = data.obj("highest_rank_info") { inspectObj(h) }
+        if let t = data.obj("top_rank") { inspectObj(t) }
+        if let c = data.obj("current_rank") { inspectObj(c) }
+
+        let directHeadline: String = {
+            if let t1 = data.text("title1"), !t1.isEmpty {
+                return totalRankingTimes > 0 ? "\(t1) · 累计上榜 \(Self.formatCompactCount(Int64(totalRankingTimes))) 次" : t1
+            }
+            return data.text("desc") ?? data.text("title") ?? data.text("summary") ?? data.text("copywriting") ?? ""
+        }()
+        let badgeList = Array(badges.prefix(4))
+        let effectiveCount = explicitRankCount > 0 ? explicitRankCount : (totalRankingTimes > 0 ? totalRankingTimes : (platformNum > 0 ? platformNum : badgeList.count))
+        let hasAny = !badgeList.isEmpty || !directHeadline.isEmpty || effectiveCount > 0 || bestRank > 0
+        guard hasAny else {
+            songRankingSummaryCache[albumAudioId] = SongRankingSummary(hasRanking: false)
+            return nil
+        }
+        let headline: String
+        if !directHeadline.isEmpty {
+            headline = directHeadline
+        } else if !topRankName.isEmpty && bestRank > 0 {
+            headline = "曾登 \(topRankName) 第 \(bestRank) 名"
+        } else if platformNum > 0 && platformTotal > 0 {
+            headline = "已登 \(platformNum)/\(platformTotal) 个音乐平台榜单"
+        } else if effectiveCount > 0 {
+            headline = "累计上榜 \(effectiveCount) 次"
+        } else {
+            headline = badgeList.first ?? "酷狗官方在榜曲目"
+        }
+
+        let summary = SongRankingSummary(
+            hasRanking: true,
             headline: headline,
-            badges: badges,
-            rankCount: ranks.count,
+            badges: badgeList,
+            rankCount: max(effectiveCount, badgeList.count),
             bestRank: bestRank,
-            topRankName: topName
+            topRankName: topRankName
         )
+        songRankingSummaryCache[albumAudioId] = summary
+        return summary
     }
 
     public func fetchViperSoundEffects() async -> [String: ViperOnlineEffectMeta] {
@@ -842,6 +1174,43 @@ public actor KugouDiscoverCurationAndRadioRepository {
             }
         }
 
+        // Fallback channel 1: Category curated playlist songs when FM gateway returned too few tracks
+        if collected.count < max(5, targetSize / 2), spec.playlistCategoryId > 0, let playlistSongsFn = playlistSongsHandler {
+            if let plPage = try? await fetchTopSpecialPlaylistsPage(categoryId: spec.playlistCategoryId, sort: 1, page: 1, pageSize: 12) {
+                let cleanPlaylists = plPage.items.filter { pl in
+                    let lower = pl.name.lowercased()
+                    return !spec.purityRule.blockedPlaylistKeywords.contains(where: { !$0.isEmpty && lower.contains($0.lowercased()) })
+                }
+                for pl in cleanPlaylists.prefix(2) {
+                    if collected.count >= targetSize { break }
+                    let tracks = await playlistSongsFn(pl.id)
+                    let pure = tracks.filter { KugouRadioCatalog.passesPurityGuard(song: $0, rule: spec.purityRule, strict: true) }
+                    for s in pure where collected.count < targetSize {
+                        let hashHit = s.allLowercaseHashes.contains { excludedKeys.contains($0) }
+                        let bk = KugouRadioCatalog.normalizedBaseTrackKey(for: s)
+                        if !hashHit && (bk.isEmpty || !excludedKeys.contains(bk)) {
+                            collected.append(s)
+                            for h in s.allLowercaseHashes { excludedKeys.insert(h) }
+                            if !bk.isEmpty { excludedKeys.insert(bk) }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Fallback channel 2: Curated fallback keyword search
+        if collected.count < 5, let searchFn = searchSongsHandler, let kw = spec.fallbackKeywords.first {
+            let searched = await searchFn(kw, 1, 30)
+            let pure = searched.filter { KugouRadioCatalog.passesPurityGuard(song: $0, rule: spec.purityRule, strict: true) }
+            for s in pure where collected.count < targetSize {
+                let hashHit = s.allLowercaseHashes.contains { excludedKeys.contains($0) }
+                if !hashHit {
+                    collected.append(s)
+                    for h in s.allLowercaseHashes { excludedKeys.insert(h) }
+                }
+            }
+        }
+
         // If persistent history exhausted all songs for this station, rotate history window and allow fresh pass
         if collected.isEmpty, let firstFmid = orderedFmids.first,
            let resp = try? await transport.callAdvanced(
@@ -862,7 +1231,7 @@ public actor KugouDiscoverCurationAndRadioRepository {
            ) {
             radioPlayedHistory[spec.id] = []
             collected = KugouSongParser.parseSongs(resp.data)
-                .filter { KugouRadioCatalog.passesPurityGuard(song: $0, rule: spec.purityRule) }
+                .filter { KugouRadioCatalog.passesPurityGuard(song: $0, rule: spec.purityRule, strict: false) }
         }
 
         let finalBatch = Array(KugouSongParser.deduplicateSongs(collected).prefix(targetSize))
@@ -870,61 +1239,256 @@ public actor KugouDiscoverCurationAndRadioRepository {
         return finalBatch
     }
 
-    // MARK: - Private Helpers
+    // MARK: - Private Helpers (Aligned with MusicRepoDiscoverCurationApi.kt)
 
-    private func querySpecialPlaylistsGateway(
+    private func querySpecialRecommendGateway(
+        channel: String,
+        useStandardApp: Bool,
+        device: DeviceIdentity,
+        session: KugouSession?,
         categoryId: Int,
         sort: Int,
         page: Int,
         pageSize: Int,
-        session: KugouSession?,
-        device: DeviceIdentity,
-        appID: Int,
-        clientVersion: Int,
-        salt: String,
-        channelLabel: String
-    ) async throws -> CurationPlaylistPage {
+        sessionToken: String
+    ) async throws -> (CurationPlaylistPage, Bool) {
         let nowSec = Int64(Date().timeIntervalSince1970)
-        var query: [String: String] = [
-            "appid": String(appID),
-            "clientver": String(clientVersion),
-            "clienttime": String(nowSec),
-            "mid": device.mid,
-            "uuid": "-",
-            "dfid": device.dfid.isEmpty ? "-" : device.dfid,
-            "category_id": String(max(0, categoryId)),
-            "sort": String(sort),
-            "page": String(page),
-            "pagesize": String(pageSize),
-            "withsong": "0"
+        let appID = useStandardApp ? Self.standardAppID : KugouSigner.appID
+        let clientVer = useStandardApp ? Self.standardClientVer : KugouSigner.clientVersion
+        let mid = device.mid.isEmpty ? "10000000000000000000000000000000" : device.mid
+        let dfid = device.dfid.isEmpty ? "-" : device.dfid
+        let uidNum = Int64(session?.userId ?? "") ?? 0
+        let key = useStandardApp
+            ? KugouSigner.paramsKeyStandard(clientTime: nowSec, appID: appID, clientVersion: clientVer)
+            : KugouSigner.paramsKey(clientTime: nowSec)
+
+        var bodyDict: [String: KugouJSON] = [
+            "appid": .int(Int64(appID)),
+            "mid": .string(mid),
+            "clientver": .int(Int64(clientVer)),
+            "platform": .string("android"),
+            "clienttime": .string(String(nowSec)),
+            "userid": .int(uidNum),
+            "module_id": .int(1),
+            "page": .int(Int64(page)),
+            "pagesize": .int(Int64(pageSize)),
+            "key": .string(key),
+            "special_recommend": .object([
+                "withtag": .int(1),
+                "withsong": .int(0),
+                "sort": .int(Int64(sort)),
+                "ugc": .int(1),
+                "is_selected": .int(0),
+                "withrecommend": .int(1),
+                "area_code": .int(1),
+                "categoryid": .int(Int64(max(0, categoryId)))
+            ]),
+            "req_multi": .int(1),
+            "retrun_min": .int(5),
+            "return_special_falg": .int(1)
         ]
-        if let session {
-            query["userid"] = session.userId
-            query["token"] = session.token
+        if !sessionToken.isEmpty {
+            bodyDict["session"] = .string(sessionToken)
         }
+        let body = KugouJSON.object(bodyDict)
+
+        let resp: KugouApiResponse
+        if useStandardApp {
+            var signQuery: [String: String] = [
+                "appid": String(appID),
+                "clienttime": String(nowSec),
+                "clientver": String(clientVer),
+                "dfid": dfid,
+                "mid": mid,
+                "uuid": "-"
+            ]
+            if let session {
+                if !session.token.isEmpty { signQuery["token"] = session.token }
+                if !session.userId.isEmpty { signQuery["userid"] = session.userId }
+            }
+            let bodyStr = body.toJSONString(sortedKeys: true)
+            signQuery["signature"] = KugouSigner.signatureStandard(signQuery, body: bodyStr)
+            resp = try await transport.callAdvanced(
+                path: "/v2/special_recommend",
+                session: session,
+                query: signQuery,
+                rawBodyString: bodyStr,
+                host: KugouTransport.defaultGatewayHost,
+                method: "POST",
+                headers: ["x-router": Self.specialRecRouter],
+                sign: false,
+                includeDefaultParams: false,
+                device: device,
+                idempotent: true
+            )
+        } else {
+            resp = try await transport.callAdvanced(
+                path: "/v2/special_recommend",
+                session: session,
+                query: ["clienttime": String(nowSec)],
+                body: body,
+                host: KugouTransport.defaultGatewayHost,
+                method: "POST",
+                headers: ["x-router": Self.specialRecRouter],
+                sign: true,
+                includeDefaultParams: true,
+                device: device,
+                idempotent: true
+            )
+        }
+        try resp.requireSuccess(fallback: "获取灵感歌单失败")
+
+        let root = resp.data.obj("data") ?? resp.data
+        let hasListField = root.arr("special_list") != nil || resp.data.arr("special_list") != nil || root.arr("list") != nil
+        let rawCount = max(root.objects("special_list").count, max(resp.data.objects("special_list").count, root.objects("list").count))
+        let items = parseCurationPlaylistItems(root)
+        let total = max(0, root.number("total") ?? resp.data.number("total") ?? 0)
+        let explicitHasNext = root.number("has_next") ?? resp.data.number("has_next")
+        let nextSession = root.text("session") ?? resp.data.text("session") ?? ""
+        let hasMore: Bool
+        if items.isEmpty {
+            hasMore = false
+        } else if let explicitHasNext {
+            hasMore = explicitHasNext == 1
+        } else if total > 0 {
+            hasMore = page * pageSize < total
+        } else {
+            hasMore = rawCount >= max(10, pageSize - 5)
+        }
+        let result = CurationPlaylistPage(
+            items: items,
+            page: page,
+            hasMore: hasMore,
+            totalCount: total,
+            sessionToken: nextSession,
+            sourceChannel: channel,
+            failed: false
+        )
+        return (result, hasListField)
+    }
+
+    private func querySpecialRecommendPublicCdn(
+        categoryId: Int,
+        sort: Int,
+        page: Int,
+        pageSize: Int
+    ) async throws -> CurationPlaylistPage {
+        let cdnSort = Self.mapSpecialSortToCdnSort(sort)
         let resp = try await transport.callAdvanced(
-            path: "/pubsongs/v1/get_special_list",
-            session: session,
-            query: query,
-            host: KugouTransport.defaultGatewayHost,
+            path: "/api/v3/tag/specialList",
+            query: [
+                "plat": "0",
+                "ugc": "1",
+                "tagid": String(max(0, categoryId)),
+                "page": String(page),
+                "pagesize": String(pageSize),
+                "sort": String(cdnSort)
+            ],
+            host: "https://mobilecdnbj.kugou.com",
             method: "GET",
-            sign: true,
-            webSign: false,
-            signSalt: salt,
+            sign: false,
             includeDefaultParams: false,
-            device: device,
             idempotent: true
         )
-        let items = parseCurationPlaylistItems(resp.data)
-        let total = resp.data.number("total") ?? items.count
+        try resp.requireSuccess(fallback: "获取歌单 CDN 失败")
+        let root = resp.data.obj("data") ?? resp.data
+        let rawCount = max(root.objects("info").count, root.objects("list").count)
+        let items = parseCurationPlaylistItems(root)
+        let total = max(0, root.number("total") ?? 0)
+        let hasMore: Bool
+        if items.isEmpty { hasMore = false }
+        else if total > 0 { hasMore = page * pageSize < total }
+        else { hasMore = rawCount >= max(10, pageSize - 5) }
         return CurationPlaylistPage(
             items: items,
             page: page,
-            hasMore: items.count >= min(pageSize, 12) && (total == 0 || page * pageSize < total),
+            hasMore: hasMore,
             totalCount: total,
-            sessionToken: resp.data.text("session_token") ?? "",
-            sourceChannel: channelLabel,
+            sessionToken: "",
+            sourceChannel: "cdn",
             failed: false
+        )
+    }
+
+    private func fetchSceneCollectionTagPage(
+        tagId: Int,
+        page: Int,
+        pageSize: Int,
+        baseOrder: Int,
+        session: KugouSession?
+    ) async -> (entries: [ScenePlaylistEntry], rawCount: Int, succeeded: Bool) {
+        func requestOnce(activeSession: KugouSession?) async -> (entries: [ScenePlaylistEntry], rawCount: Int, succeeded: Bool)? {
+            let uidNum = Int64(activeSession?.userId ?? "") ?? 0
+            guard let resp = try? await transport.call(
+                path: "/scene/v1/distribution/collection_list",
+                session: activeSession,
+                body: .object([
+                    "appid": .int(Int64(KugouSigner.appID)),
+                    "clientver": .int(Int64(KugouSigner.clientVersion)),
+                    "token": .string(activeSession?.token ?? ""),
+                    "userid": .int(uidNum),
+                    "tag_id": .int(Int64(tagId)),
+                    "page": .int(Int64(page)),
+                    "page_size": .int(Int64(pageSize)),
+                    "exposed_data": .array([])
+                ]),
+                method: "POST",
+                idempotent: true
+            ), resp.success else { return nil }
+            let root = resp.data.obj("data") ?? resp.data
+            let raw = root.objects("list") + root.objects("lists") + root.objects("info")
+            var entries: [ScenePlaylistEntry] = []
+            for (idx, entry) in raw.enumerated() {
+                guard let pl = parseSingleCurationPlaylist(entry.obj("special_info") ?? entry) else { continue }
+                let ct = entry.int64("create_time") ?? 0
+                entries.append(ScenePlaylistEntry(playlist: pl, createTimeSec: ct, orderIndex: baseOrder + idx))
+            }
+            return (entries, raw.count, true)
+        }
+
+        if let first = await requestOnce(activeSession: session),
+           (!first.entries.isEmpty || session == nil || page > 1) {
+            return first
+        }
+        if session != nil, let guest = await requestOnce(activeSession: nil) {
+            return guest
+        }
+        return ([], 0, false)
+    }
+
+    private func parseSingleCurationPlaylist(_ obj: KugouJSON) -> PlaylistItem? {
+        guard let id = [
+            obj.text("global_collection_id"),
+            obj.text("global_specialid"),
+            obj.text("content_id"),
+            obj.text("specialid"),
+            obj.text("list_create_gid"),
+            obj.text("gid"),
+            obj.text("id")
+        ].compactMap({ $0 }).first(where: { !$0.isEmpty }) else { return nil }
+        guard let name = obj.text("specialname") ?? obj.text("name") ?? obj.text("title"), !name.isEmpty else { return nil }
+        let cover = KugouSongParser.imageUrl(
+            obj.text("imgurl") ?? obj.text("flexible_cover") ?? obj.text("pic")
+                ?? obj.text("cover") ?? obj.text("img") ?? obj.text("sizable_cover")
+        )
+        let playCount = max(0, obj.int64("playcount") ?? obj.int64("play_count") ?? obj.int64("collectcount") ?? obj.int64("heat") ?? 0)
+        let trackCount = max(0, obj.number("songcount") ?? obj.number("song_count") ?? obj.number("count") ?? obj.arr("songs")?.count ?? 0)
+        let creator = obj.text("nickname") ?? obj.text("username") ?? obj.text("list_create_username")
+            ?? obj.text("author_name") ?? obj.obj("author_info")?.text("user_name")
+            ?? obj.obj("author_info")?.text("nickname") ?? ""
+        let tagHint = (obj.objects("tags") + obj.objects("musiclib_tags"))
+            .compactMap { $0.text("tag_name") ?? $0.text("name") }
+            .prefix(3)
+            .joined(separator: " · ")
+        let intro = obj.text("intro") ?? obj.text("desc") ?? obj.text("reason") ?? obj.text("show") ?? tagHint
+        return PlaylistItem(
+            id: id,
+            name: KugouSongParser.stripHtmlEm(name),
+            coverUrl: cover,
+            playCount: playCount,
+            trackCount: trackCount,
+            creatorName: KugouSongParser.stripHtmlEm(creator),
+            intro: KugouSongParser.stripHtmlEm(intro)
         )
     }
 
@@ -933,25 +1497,199 @@ public actor KugouDiscoverCurationAndRadioRepository {
         var seen = Set<String>()
         var out: [PlaylistItem] = []
         for obj in list {
-            let gid = obj.text("global_collection_id") ?? obj.text("gid") ?? ""
-            let sid = obj.text("specialid") ?? obj.text("id") ?? ""
-            let id = gid.isEmpty ? sid : gid
-            guard !id.isEmpty, seen.insert(id).inserted else { continue }
-            out.append(
-                PlaylistItem(
-                    id: id,
-                    name: KugouSongParser.stripHtmlEm(obj.text("specialname") ?? obj.text("name") ?? "精选歌单"),
-                    coverUrl: KugouSongParser.imageUrl(
-                        obj.text("flexible_cover") ?? obj.text("imgurl") ?? obj.text("img") ?? obj.text("pic") ?? obj.text("cover")
-                    ),
-                    playCount: obj.int64("play_count") ?? obj.int64("playcount") ?? 0,
-                    trackCount: obj.number("song_count") ?? obj.number("songcount") ?? obj.number("count") ?? 0,
-                    creatorName: KugouSongParser.stripHtmlEm(obj.text("nickname") ?? obj.text("username") ?? "酷狗音乐"),
-                    intro: KugouSongParser.stripHtmlEm(obj.text("intro") ?? obj.text("description") ?? "")
-                )
-            )
+            guard let item = parseSingleCurationPlaylist(obj), seen.insert(item.id).inserted else { continue }
+            out.append(item)
         }
         return out
+    }
+
+    private static func formatCompactCount(_ count: Int64) -> String {
+        guard count > 0 else { return "" }
+        if count >= 100_000_000 { return String(format: "%.1f亿", Double(count) / 100_000_000.0) }
+        if count >= 10_000 { return String(format: "%.1f万", Double(count) / 10_000.0) }
+        return String(count)
+    }
+
+    private static func mapThemeTypeLabel(_ rawType: String?) -> String {
+        switch rawType?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "time_scene": return "时段场景"
+        case "mood", "emotion": return "心情氛围"
+        case "style", "genre": return "曲风流派"
+        case "scene": return "生活场景"
+        case "language": return "语种精选"
+        case "years", "era": return "年代记忆"
+        case "persona", "people": return "人声与人群"
+        case "issiues", "issues", "topic": return "热门专题"
+        default: return ""
+        }
+    }
+
+    private static func parseClockMinutes(_ raw: String?) -> Int? {
+        guard let parts = raw?.trimmingCharacters(in: .whitespacesAndNewlines).split(separator: ":"),
+              parts.count >= 2,
+              let h = Int(parts[0]), (0 ... 24).contains(h),
+              let m = Int(parts[1]), (0 ... 59).contains(m) else { return nil }
+        return (h == 24 && m == 0) ? 1439 : min(max(h * 60 + m, 0), 1439)
+    }
+
+    private static func parseShowTimeWindows(_ rawArray: [KugouJSON]) -> [TimeWindowMinutes] {
+        rawArray.compactMap { tm in
+            guard let beg = parseClockMinutes(tm.text("beg")),
+                  let end = parseClockMinutes(tm.text("end")) else { return nil }
+            return TimeWindowMinutes(startMinute: beg, endMinute: end)
+        }
+    }
+
+    private static func buildSceneAllTagGroups(_ catalog: SceneSubTagCatalog) -> ([[Int]], Bool) {
+        var official: [Int] = []
+        for id in catalog.officialAllTagIds where id > 0 && !official.contains(id) { official.append(id) }
+        let officialSet = Set(official)
+        var others: [Int] = []
+        var otherSet = Set<Int>()
+        for sub in catalog.subTags {
+            let ids = sub.aliasTagIds.isEmpty ? [sub.tagId] : sub.aliasTagIds
+            for id in ids where id > 0 && !officialSet.contains(id) && otherSet.insert(id).inserted {
+                others.append(id)
+            }
+        }
+        let chunkedOthers = stride(from: 0, to: others.count, by: 5).map {
+            Array(others[$0 ..< min($0 + 5, others.count)])
+        }
+        if !official.isEmpty {
+            return ([official] + chunkedOthers, true)
+        }
+        return (chunkedOthers, false)
+    }
+
+    private static func parseSceneSubTagCatalog(from raw: KugouJSON, sceneTitle: String) -> SceneSubTagCatalog {
+        let root = raw.obj("data") ?? raw
+        let musicModules = (root.obj("content")?.objects("music") ?? root.objects("music"))
+            .filter { mod in mod.objects("extra").contains { ($0.number("content_type") ?? 0) == 1 } }
+        guard !musicModules.isEmpty else { return SceneSubTagCatalog() }
+
+        func moduleTitle(_ mod: KugouJSON) -> String {
+            (mod.text("title") ?? mod.text("module_name") ?? mod.text("name") ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        let ordered = musicModules.sorted { lhs, rhs in
+            func rank(_ m: KugouJSON) -> Int {
+                let hasTitle = !moduleTitle(m).isEmpty
+                let isQuick = (m.number("module_style") ?? 0) == 9
+                if hasTitle && !isQuick { return 0 }
+                if hasTitle { return 1 }
+                return 2
+            }
+            return rank(lhs) < rank(rhs)
+        }
+
+        let leadingPromo = try? NSRegularExpression(pattern: "^(?:20\\d{2}|(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\\d|3[01]))[\\s_\\-·]*")
+        let trailingPromo = try? NSRegularExpression(pattern: "[\\s_\\-·]*(?:20\\d{2}|(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\\d|3[01]))$")
+
+        func hasPromo(_ s: String) -> Bool {
+            let r = NSRange(location: 0, length: (s as NSString).length)
+            return leadingPromo?.firstMatch(in: s, range: r) != nil || trailingPromo?.firstMatch(in: s, range: r) != nil
+        }
+        func cleanLabel(_ s: String) -> String {
+            var cur = s.trimmingCharacters(in: .whitespacesAndNewlines)
+            var stripped = cur
+            if let l = leadingPromo {
+                stripped = l.stringByReplacingMatches(in: stripped, range: NSRange(location: 0, length: (stripped as NSString).length), withTemplate: "")
+            }
+            if let t = trailingPromo {
+                stripped = t.stringByReplacingMatches(in: stripped, range: NSRange(location: 0, length: (stripped as NSString).length), withTemplate: "")
+            }
+            stripped = stripped.trimmingCharacters(in: .whitespacesAndNewlines)
+            if stripped.count >= 2 { cur = stripped }
+            if cur.count >= 4 && cur.hasSuffix("歌单") && cur != "官方歌单" {
+                cur = String(cur.dropLast(2)).trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+            return cur
+        }
+        func splitTitle(_ rawTitle: String) -> (String, String) {
+            let parts = rawTitle.components(separatedBy: CharacterSet(charactersIn: "丨｜|"))
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+            return (parts.first ?? "", parts.dropFirst().joined(separator: " · "))
+        }
+        func isAggregateModule(_ modMain: String) -> Bool {
+            if modMain.isEmpty || genericSceneModuleTitles.contains(modMain) { return true }
+            let core = sceneTitle.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: "专区", with: "")
+            return !core.isEmpty && modMain.contains(core) && (modMain.contains("精选") || modMain.contains("推荐") || modMain.contains("全部"))
+        }
+
+        var officialAllIds: [Int] = []
+        var seenTagIds = Set<Int>()
+        var items: [SceneSubTagItem] = []
+        var indexByNormKey: [String: Int] = [:]
+
+        for mod in ordered {
+            let (modMain, modSub) = splitTitle(moduleTitle(mod))
+            let ct1 = mod.objects("extra").filter { ex in
+                (ex.number("content_type") ?? 0) == 1
+                    && (ex.number("tag_id") ?? 0) > 0
+                    && !(ex.text("tag_name") ?? "").isEmpty
+            }
+            let isMulti = ct1.count > 1
+            let isGeneric = genericSceneModuleTitles.contains(modMain)
+            let groupName = (isMulti && !modMain.isEmpty && !isGeneric) ? modMain : ""
+
+            for ex in ct1 {
+                guard let tagId = ex.number("tag_id"),
+                      let rawName = ex.text("tag_name")?.trimmingCharacters(in: .whitespacesAndNewlines),
+                      !rawName.isEmpty else { continue }
+                if rawName == "全部" && isAggregateModule(modMain) {
+                    if !officialAllIds.contains(tagId) { officialAllIds.append(tagId) }
+                    seenTagIds.insert(tagId)
+                    continue
+                }
+                guard seenTagIds.insert(tagId).inserted else { continue }
+
+                var subtitle = modSub
+                let displayName: String
+                if rawName == "全部" && !modMain.isEmpty {
+                    let base = modMain.hasSuffix("店") ? String(modMain.dropLast()) : modMain
+                    displayName = "\(base)全部"
+                } else if !isMulti && !modMain.isEmpty && !isGeneric && (rawName.count > 10 || hasPromo(rawName)) {
+                    displayName = modMain
+                } else {
+                    let cleaned = cleanLabel(rawName)
+                    if subtitle.isEmpty && !isMulti && !modMain.isEmpty && !isGeneric && modMain != cleaned {
+                        subtitle = modMain
+                    }
+                    displayName = cleaned
+                }
+                guard !displayName.isEmpty else { continue }
+
+                let needsGroupPrefix = !groupName.isEmpty && shortSceneQualifiers.contains(displayName)
+                let chipLabel: String
+                if needsGroupPrefix {
+                    var prefix = groupName
+                    for suffix in ["音乐", "必备", "精选", "歌单"] where prefix.hasSuffix(suffix) {
+                        prefix = String(prefix.dropLast(suffix.count))
+                    }
+                    prefix = prefix.trimmingCharacters(in: .whitespacesAndNewlines)
+                    chipLabel = (2 ... 3).contains(prefix.count) ? "\(prefix)·\(displayName)" : displayName
+                } else {
+                    chipLabel = displayName
+                }
+                let normKey = needsGroupPrefix ? "\(groupName.lowercased()):\(displayName.lowercased())" : displayName.lowercased()
+                if let existingIdx = indexByNormKey[normKey] {
+                    if !items[existingIdx].aliasTagIds.contains(tagId) {
+                        items[existingIdx].aliasTagIds.append(tagId)
+                    }
+                } else {
+                    indexByNormKey[normKey] = items.count
+                    items.append(SceneSubTagItem(
+                        tagId: tagId,
+                        name: displayName,
+                        chipLabel: chipLabel,
+                        groupName: groupName,
+                        aliasTagIds: [tagId],
+                        subtitle: subtitle
+                    ))
+                }
+            }
+        }
+        return SceneSubTagCatalog(subTags: items, officialAllTagIds: officialAllIds)
     }
 
     private func ensureRadioHistoryLoaded() {

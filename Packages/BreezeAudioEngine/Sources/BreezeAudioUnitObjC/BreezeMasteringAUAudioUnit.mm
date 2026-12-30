@@ -183,6 +183,50 @@ struct MasteringRenderContext {
     }
 }
 
+- (BOOL)setImpulseResponseLeft:(const float *)leftTaps
+                         right:(const float * _Nullable)rightTaps
+                         count:(uint32_t)tapCount
+                    sampleRate:(double)irSampleRateHz {
+    BreezeDspEngineHandle handle = _context ? _context->handle : nullptr;
+    if (handle == nullptr) {
+        return NO;
+    }
+    return breeze_dsp_set_impulse_response(handle, leftTaps, rightTaps, tapCount, irSampleRateHz) ? YES : NO;
+}
+
+- (void)clearImpulseResponse {
+    BreezeDspEngineHandle handle = _context ? _context->handle : nullptr;
+    if (handle != nullptr) {
+        breeze_dsp_clear_impulse_response(handle);
+    }
+}
+
+- (BOOL)hasImpulseResponse {
+    BreezeDspEngineHandle handle = _context ? _context->handle : nullptr;
+    return breeze_dsp_has_impulse_response(handle) ? YES : NO;
+}
+
+- (void)requestAntiPopFadeInMs:(int32_t)durationMs {
+    BreezeDspEngineHandle handle = _context ? _context->handle : nullptr;
+    if (handle != nullptr) {
+        breeze_dsp_request_anti_pop_fade_in(handle, durationMs);
+    }
+}
+
+- (void)armCrossfadeGainFadeIn:(BOOL)fadeIn durationMs:(int32_t)durationMs {
+    BreezeDspEngineHandle handle = _context ? _context->handle : nullptr;
+    if (handle != nullptr) {
+        breeze_dsp_arm_crossfade_gain(handle, fadeIn ? true : false, durationMs);
+    }
+}
+
+- (void)clearCrossfadeGain {
+    BreezeDspEngineHandle handle = _context ? _context->handle : nullptr;
+    if (handle != nullptr) {
+        breeze_dsp_clear_crossfade_gain(handle);
+    }
+}
+
 + (void)computePeqResponseWithParams:(BreezeDspParams)params
                           sampleRate:(double)sampleRate
                        frequenciesHz:(const float *)frequenciesHz

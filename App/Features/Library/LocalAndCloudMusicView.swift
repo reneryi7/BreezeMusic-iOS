@@ -106,6 +106,7 @@ public final class LocalAndCloudMusicViewModel {
     @ObservationIgnored private var uploadSourceURLs: [String: URL] = [:]
     @ObservationIgnored private var uploadLocalTracks: [String: LocalAudioTrack] = [:]
     @ObservationIgnored private var uploadStagedTempURLs: [String: URL] = [:]
+    @ObservationIgnored private var cloudCoverFillTask: Task<Void, Never>?
 
     // Playlists target for mounting local/cloud tracks
     public private(set) var availablePlaylists: [Playlist] = []
@@ -341,6 +342,7 @@ public final class LocalAndCloudMusicViewModel {
                 }
             )
             cloudSummary = full
+            scheduleCloudCoverBackfill(for: full.songs)
         } catch {
             if cloudSummary.songs.isEmpty {
                 cloudErrorMessage = error.localizedDescription
@@ -349,6 +351,39 @@ public final class LocalAndCloudMusicViewModel {
             }
         }
         isCloudLoading = false
+    }
+
+    private func scheduleCloudCoverBackfill(for items: [CloudSongItem]) {
+        cloudCoverFillTask?.cancel()
+        let missingCount = items.filter { $0.coverUrl.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }.count
+        guard missingCount > 0 else { return }
+        let repo = kugouClient.cloudDisk
+        cloudCoverFillTask = Task { [weak self] in
+            await repo.fillMissingCloudDiskCovers(items: items, maxBatchCount: 40) { patches in
+                guard !patches.isEmpty else { return }
+                await MainActor.run { [weak self] in
+                    guard let self else { return }
+                    var updated = self.cloudSummary.songs
+                    var changed = false
+                    for idx in updated.indices {
+                        let key = updated[idx].hash.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                        guard let patch = patches[key] else { continue }
+                        if !patch.coverUrl.isEmpty && updated[idx].coverUrl != patch.coverUrl {
+                            updated[idx].coverUrl = patch.coverUrl
+                            changed = true
+                        }
+                        if updated[idx].album.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                           !patch.album.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                            updated[idx].album = patch.album
+                            changed = true
+                        }
+                    }
+                    if changed {
+                        self.cloudSummary.songs = updated
+                    }
+                }
+            }
+        }
     }
 
     /// Dual-source upload path A: Upload selected tracks directly from Local Music Library.
@@ -404,22 +439,26 @@ public final class LocalAndCloudMusicViewModel {
 
         Task { [weak self] in
             guard let self else { return }
-            let stagedItems = await Task.detached(priority: .userInitiated) { () -> [(URL, String, ParsedLocalAudioMetadata, Int64)] in
-                var results: [(URL, String, ParsedLocalAudioMetadata, Int64)] = []
+            let stagedItems = await Task.detached(priority: .userInitiated) { () -> [(URL, String, ParsedLocalAudioMetadata, Int64, String, String)] in
+                var results: [(URL, String, ParsedLocalAudioMetadata, Int64, String, String)] = []
                 for rawURL in urls {
                     let accessed = rawURL.startAccessingSecurityScopedResource()
                     defer { if accessed { rawURL.stopAccessingSecurityScopedResource() } }
                     guard let stagedURL = Self.stageExternalAudioForUploadStatic(sourceURL: rawURL) else { continue }
                     let meta = LocalAudioMetadataParser.parseSync(url: stagedURL)
                     let size = (try? FileManager.default.attributesOfItem(atPath: stagedURL.path)[.size] as? NSNumber)?.int64Value ?? 0
-                    results.append((stagedURL, rawURL.lastPathComponent, meta, size))
+                    let taskId = "cu_\(Int64(Date().timeIntervalSince1970 * 1000))_\(UUID().uuidString.prefix(6))"
+                    var coverPath = ""
+                    if let coverBytes = meta.coverBytes, !coverBytes.isEmpty {
+                        coverPath = CloudUploadedCoverStore.saveCoverBytes(coverBytes, forKeys: [taskId])
+                    }
+                    results.append((stagedURL, rawURL.lastPathComponent, meta, size, taskId, coverPath))
                 }
                 return results
             }.value
 
             var enqueued = 0
-            for (stagedURL, originalName, meta, size) in stagedItems {
-                let taskId = "cu_\(Int64(Date().timeIntervalSince1970 * 1000))_\(UUID().uuidString.prefix(6))"
+            for (stagedURL, originalName, meta, size, taskId, coverPath) in stagedItems {
                 let item = CloudUploadTaskItem(
                     taskId: taskId,
                     sourceUri: stagedURL.absoluteString,
@@ -430,7 +469,8 @@ public final class LocalAndCloudMusicViewModel {
                     fileSizeBytes: size,
                     durationMs: meta.durationMs,
                     bitrateKbps: meta.bitrateKbps,
-                    stage: .queued
+                    stage: .queued,
+                    localCoverFilePath: coverPath
                 )
                 self.uploadTasks.insert(item, at: 0)
                 self.uploadSourceURLs[taskId] = stagedURL
@@ -488,6 +528,29 @@ public final class LocalAndCloudMusicViewModel {
                     autoMatch: true,
                     onProgress: onUploadProgress
                 )
+                let coverKeys = [result.hash, result.localMd5, result.hashStd].filter { !$0.isEmpty }
+                if !coverKeys.isEmpty {
+                    let existingCover = localTrack?.coverFilePath.isEmpty == false
+                        ? localTrack!.coverFilePath
+                        : item.localCoverFilePath
+                    let audioFileForCover = effectiveFileURL
+                    let savedCover = await Task.detached(priority: .utility) { () -> String in
+                        if !existingCover.isEmpty {
+                            let copied = CloudUploadedCoverStore.copyCoverFile(at: existingCover, forKeys: coverKeys)
+                            if !copied.isEmpty { return copied }
+                        }
+                        let meta = LocalAudioMetadataParser.parseSync(url: audioFileForCover)
+                        if let bytes = meta.coverBytes, !bytes.isEmpty {
+                            return CloudUploadedCoverStore.saveCoverBytes(bytes, forKeys: coverKeys)
+                        }
+                        return ""
+                    }.value
+                    if !savedCover.isEmpty {
+                        self?.updateUploadTask(taskId: taskId) { t in
+                            t.localCoverFilePath = savedCover
+                        }
+                    }
+                }
                 self?.updateUploadTask(taskId: taskId) { t in
                     t.stage = result.instantUpload ? .instantCompleted : .completed
                     t.progress = 1.0
@@ -653,6 +716,7 @@ public final class LocalAndCloudMusicViewModel {
 /// Files 共享目录扫描 + Security-Scoped Bookmark 外部目录与歌词目录授权、双源云盘 6 步上传与 4 曲视口队列、30 首分批删除。
 public struct LocalAndCloudMusicView: View {
     @Environment(\.breezeThemePalette) private var palette
+    @Environment(\.breezeIsEnglishUI) private var isEnglish
     @Environment(\.breezeAdaptiveLayout) private var adaptiveLayout
     @Environment(\.dismiss) private var dismiss
 
@@ -660,6 +724,7 @@ public struct LocalAndCloudMusicView: View {
     public let currentPlayingSong: Song?
     public let isPlaying: Bool
     public let isMusicDownloadEnabled: Bool
+    public let isLocalFilesPermissionEnabled: () -> Bool
     public let onPlaySongs: ([Song], Int) -> Void
     public let onPlayNext: ([Song]) -> Void
     public let onOpenLogin: () -> Void
@@ -679,6 +744,7 @@ public struct LocalAndCloudMusicView: View {
         currentPlayingSong: Song? = nil,
         isPlaying: Bool = false,
         isMusicDownloadEnabled: Bool = false,
+        isLocalFilesPermissionEnabled: @escaping () -> Bool = { true },
         onPlaySongs: @escaping ([Song], Int) -> Void,
         onPlayNext: @escaping ([Song]) -> Void = { _ in },
         onOpenLogin: @escaping () -> Void = {},
@@ -688,6 +754,7 @@ public struct LocalAndCloudMusicView: View {
         self.currentPlayingSong = currentPlayingSong
         self.isPlaying = isPlaying
         self.isMusicDownloadEnabled = isMusicDownloadEnabled
+        self.isLocalFilesPermissionEnabled = isLocalFilesPermissionEnabled
         self.onPlaySongs = onPlaySongs
         self.onPlayNext = onPlayNext
         self.onOpenLogin = onOpenLogin
@@ -710,7 +777,7 @@ public struct LocalAndCloudMusicView: View {
                                 .contentShape(Rectangle())
                         }
                         .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.88))
-                        .accessibilityLabel("返回")
+                        .accessibilityLabel(breezeText("返回", "Back", isEnglish: isEnglish))
 
                         Spacer()
 
@@ -734,14 +801,14 @@ public struct LocalAndCloudMusicView: View {
                         .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.90))
 
                         Menu {
-                            Section("默认首开页面") {
+                            Section(breezeText("默认首开页面", "Default Tab", isEnglish: isEnglish)) {
                                 ForEach(LocalCloudDefaultTab.allCases, id: \.self) { tab in
                                     Button {
                                         viewModel.defaultTab = tab
                                         BreezeHaptics.selection()
                                     } label: {
                                         HStack {
-                                            Text("默认进入\(tab.label)")
+                                            Text(breezeText("默认进入\(tab.label)", "Default: \(tab == .local ? "Local Music" : "Cloud Disk")", isEnglish: isEnglish))
                                             if viewModel.defaultTab == tab { Image(systemName: "checkmark") }
                                         }
                                     }
@@ -749,32 +816,32 @@ public struct LocalAndCloudMusicView: View {
                             }
 
                             if viewModel.activeTab == .local {
-                                Section("本地扫描与导入") {
-                                    Button("扫描「文件 / 微风音乐」目录", systemImage: "arrow.clockwise") {
+                                Section(breezeText("本地扫描与导入", "Local Scan & Import", isEnglish: isEnglish)) {
+                                    Button(breezeText("扫描「文件 / 微风音乐」目录", "Scan Files / BreezeMusic", isEnglish: isEnglish), systemImage: "arrow.clockwise") {
                                         Task { await viewModel.scanSharedDocuments() }
                                     }
-                                    Button("添加外部音乐目录 (Bookmark)", systemImage: "folder.badge.plus") {
+                                    Button(breezeText("添加外部音乐目录 (Bookmark)", "Add External Music Folder", isEnglish: isEnglish), systemImage: "folder.badge.plus") {
                                         triggerFileImporter(.externalMusicFolder)
                                     }
-                                    Button("添加独立 .lrc / .krc 歌词目录", systemImage: "captions.bubble") {
+                                    Button(breezeText("添加独立 .lrc / .krc 歌词目录", "Add External Lyric Folder", isEnglish: isEnglish), systemImage: "captions.bubble") {
                                         triggerFileImporter(.externalLyricFolder)
                                     }
-                                    Button("导入单个或多个音频文件", systemImage: "doc.badge.plus") {
+                                    Button(breezeText("导入单个或多个音频文件", "Import Audio Files", isEnglish: isEnglish), systemImage: "doc.badge.plus") {
                                         triggerFileImporter(.singleAudioFiles)
                                     }
-                                    Button("重新增量扫描全部目录", systemImage: "arrow.triangle.2.circlepath") {
+                                    Button(breezeText("重新增量扫描全部目录", "Rescan All Folders", isEnglish: isEnglish), systemImage: "arrow.triangle.2.circlepath") {
                                         Task { await viewModel.rescanAllLocalFolders() }
                                     }
                                 }
                             } else {
-                                Section("云盘管理") {
-                                    Button("从本地曲库上传至云盘", systemImage: "icloud.and.arrow.up") {
+                                Section(breezeText("云盘管理", "Cloud Disk", isEnglish: isEnglish)) {
+                                    Button(breezeText("从本地曲库上传至云盘", "Upload from Local Library", isEnglish: isEnglish), systemImage: "icloud.and.arrow.up") {
                                         showLocalUploadPickerSheet = true
                                     }
-                                    Button("从系统「文件」App 上传", systemImage: "folder") {
+                                    Button(breezeText("从系统「文件」App 上传", "Upload from Files App", isEnglish: isEnglish), systemImage: "folder") {
                                         triggerFileImporter(.cloudUploadAudioFiles)
                                     }
-                                    Button("刷新云盘列表", systemImage: "arrow.clockwise") {
+                                    Button(breezeText("刷新云盘列表", "Refresh Cloud Disk", isEnglish: isEnglish), systemImage: "arrow.clockwise") {
                                         Task { await viewModel.loadCloudDisk(force: true) }
                                     }
                                 }
@@ -992,84 +1059,111 @@ public struct LocalAndCloudMusicView: View {
         .background(palette.elevatedCardSurface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
     }
 
-    // MARK: - Tab 1: Local Music Library (100% Offline Ready)
+    // MARK: - Tab 1: Local Music Library (100% Offline Ready + 120Hz Drag Range Select)
+
+    private static let localDragSelectSpaceName = "local_music_drag_select_space"
+    private static let cloudDragSelectSpaceName = "cloud_disk_drag_select_space"
 
     private var localMusicTabBody: some View {
-        ScrollView {
-            LazyVStack(spacing: 12) {
-                localSummaryAndImportCard
+        let canDragSelect = viewModel.isLocalSelectionMode
+            && (viewModel.localDrillDown != nil || viewModel.localPrimaryTab == .allSongs)
+        let orderedLocalKeys = viewModel.displayedLocalTracks.map(\.id)
 
-                if viewModel.localSnapshot.scanProgress.isScanning {
-                    HStack(spacing: 10) {
-                        ProgressView()
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(viewModel.localSnapshot.scanProgress.message.isEmpty ? "正在扫描本地音频…" : viewModel.localSnapshot.scanProgress.message)
-                                .breezeFont(.labelLarge)
+        return ScrollViewReader { proxy in
+            ScrollView {
+                LazyVStack(spacing: 12) {
+                    localSummaryAndImportCard
+
+                    if viewModel.localSnapshot.scanProgress.isScanning {
+                        HStack(spacing: 10) {
+                            ProgressView()
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(viewModel.localSnapshot.scanProgress.message.isEmpty ? "正在扫描本地音频…" : viewModel.localSnapshot.scanProgress.message)
+                                    .breezeFont(.labelLarge)
+                                    .foregroundStyle(palette.textPrimary)
+                                Text("已检索 \(viewModel.localSnapshot.scanProgress.scannedFiles) 个文件 · 已入库 \(viewModel.localSnapshot.scanProgress.importedTracks) 首")
+                                    .breezeFont(.labelSmall)
+                                    .foregroundStyle(palette.textSecondary)
+                            }
+                            Spacer()
+                        }
+                        .padding(12)
+                        .background(palette.cyanAccent.opacity(0.14), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                    }
+
+                    // Drill-down header or primary 4-dimension tab bar
+                    if let drill = viewModel.localDrillDown {
+                        HStack(spacing: 10) {
+                            Button {
+                                withAnimation(BreezeMotion.categoryContent) {
+                                    viewModel.localDrillDown = nil
+                                }
+                            } label: {
+                                Label("返回", systemImage: "chevron.left")
+                                    .breezeFont(.labelLarge)
+                                    .foregroundStyle(palette.brandPrimary)
+                            }
+                            .buttonStyle(.plain)
+                            Text(drill.displayTitle)
+                                .breezeFont(.titleMedium)
                                 .foregroundStyle(palette.textPrimary)
-                            Text("已检索 \(viewModel.localSnapshot.scanProgress.scannedFiles) 个文件 · 已入库 \(viewModel.localSnapshot.scanProgress.importedTracks) 首")
-                                .breezeFont(.labelSmall)
-                                .foregroundStyle(palette.textSecondary)
+                                .lineLimit(1)
+                            Spacer()
                         }
-                        Spacer()
-                    }
-                    .padding(12)
-                    .background(palette.cyanAccent.opacity(0.14), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-                }
-
-                // Drill-down header or primary 4-dimension tab bar
-                if let drill = viewModel.localDrillDown {
-                    HStack(spacing: 10) {
-                        Button {
-                            withAnimation(BreezeMotion.categoryContent) {
-                                viewModel.localDrillDown = nil
+                    } else {
+                        let localTabs: [BreezeSlidingCategoryTabItem<LocalPrimaryTab>] = LocalPrimaryTab.allCases.map { tab in
+                            BreezeSlidingCategoryTabItem(key: tab, label: tab.label, accentColor: palette.cyanAccent)
+                        }
+                        BreezeSlidingCategoryTabs(
+                            tabs: localTabs,
+                            selectedKey: viewModel.localPrimaryTab,
+                            scrollable: true,
+                            onSelectTab: { tab in
+                                withAnimation(BreezeMotion.categoryContent) {
+                                    viewModel.localPrimaryTab = tab
+                                }
                             }
-                        } label: {
-                            Label("返回", systemImage: "chevron.left")
-                                .breezeFont(.labelLarge)
-                                .foregroundStyle(palette.brandPrimary)
-                        }
-                        .buttonStyle(.plain)
-                        Text(drill.displayTitle)
-                            .breezeFont(.titleMedium)
-                            .foregroundStyle(palette.textPrimary)
-                            .lineLimit(1)
-                        Spacer()
+                        )
                     }
-                } else {
-                    let localTabs: [BreezeSlidingCategoryTabItem<LocalPrimaryTab>] = LocalPrimaryTab.allCases.map { tab in
-                        BreezeSlidingCategoryTabItem(key: tab, label: tab.label, accentColor: palette.cyanAccent)
+
+                    // Quality filter chips & sort / multi-select tools
+                    localFilterAndSortToolbar
+
+                    if canDragSelect && !viewModel.displayedLocalTracks.isEmpty {
+                        BreezeDragRangeSelectHintBanner(
+                            accentColor: palette.cyanAccent,
+                            selectedCount: viewModel.selectedLocalTrackIds.count,
+                            totalCount: viewModel.displayedLocalTracks.count
+                        )
                     }
-                    BreezeSlidingCategoryTabs(
-                        tabs: localTabs,
-                        selectedKey: viewModel.localPrimaryTab,
-                        scrollable: true,
-                        onSelectTab: { tab in
-                            withAnimation(BreezeMotion.categoryContent) {
-                                viewModel.localPrimaryTab = tab
-                            }
-                        }
-                    )
-                }
 
-                // Quality filter chips & sort / multi-select tools
-                localFilterAndSortToolbar
-
-                if viewModel.localDrillDown != nil || viewModel.localPrimaryTab == .allSongs {
-                    localTrackListContent
-                } else if viewModel.localPrimaryTab == .folders {
-                    localFoldersContent
-                } else if viewModel.localPrimaryTab == .artists {
-                    localArtistsContent
-                } else {
-                    localAlbumsContent
+                    if viewModel.localDrillDown != nil || viewModel.localPrimaryTab == .allSongs {
+                        localTrackListContent
+                    } else if viewModel.localPrimaryTab == .folders {
+                        localFoldersContent
+                    } else if viewModel.localPrimaryTab == .artists {
+                        localArtistsContent
+                    } else {
+                        localAlbumsContent
+                    }
                 }
+                .padding(.horizontal, adaptiveLayout.horizontalContentPadding)
+                .padding(.top, 6)
+                .padding(.bottom, viewModel.isLocalSelectionMode ? 140 : 120)
             }
-            .padding(.horizontal, adaptiveLayout.horizontalContentPadding)
-            .padding(.top, 6)
-            .padding(.bottom, viewModel.isLocalSelectionMode ? 140 : 120)
-        }
-        .refreshable {
-            await viewModel.rescanAllLocalFolders()
+            .breezeDragRangeSelectHost(
+                isSelectionMode: canDragSelect,
+                orderedKeys: orderedLocalKeys,
+                selectedKeys: viewModel.selectedLocalTrackIds,
+                coordinateSpaceName: Self.localDragSelectSpaceName,
+                scrollProxy: proxy,
+                onSelectionChanged: { next in
+                    viewModel.selectedLocalTrackIds = next
+                }
+            )
+            .refreshable {
+                await viewModel.rescanAllLocalFolders()
+            }
         }
     }
 
@@ -1215,6 +1309,12 @@ public struct LocalAndCloudMusicView: View {
                         }
                     },
                     onMoreTap: { actionSheetSong = song }
+                )
+                .breezeDragRangeSelectRow(
+                    key: track.id,
+                    index: idx,
+                    coordinateSpaceName: Self.localDragSelectSpaceName,
+                    enabled: viewModel.isLocalSelectionMode
                 )
                 .contextMenu {
                     if !viewModel.isLocalSelectionMode {
@@ -1381,29 +1481,54 @@ public struct LocalAndCloudMusicView: View {
             .padding(28)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
-            ScrollView {
-                LazyVStack(spacing: 12) {
-                    cloudCapacityAndUploadCard
+            let orderedCloudKeys = viewModel.displayedCloudItems.map { String($0.kvId) }
+            let selectedCloudKeySet = Set(viewModel.selectedCloudKvIds.map { String($0) })
 
-                    if !viewModel.uploadTasks.isEmpty {
-                        CloudUploadQueueViewportCard(
-                            tasks: viewModel.uploadTasks,
-                            onRetry: { viewModel.retryUploadTask($0) },
-                            onCancel: { viewModel.cancelUploadTask($0) },
-                            onCancelAll: { viewModel.cancelAllUploads() },
-                            onClearFinished: { viewModel.clearFinishedUploads() }
-                        )
+            ScrollViewReader { proxy in
+                ScrollView {
+                    LazyVStack(spacing: 12) {
+                        cloudCapacityAndUploadCard
+
+                        if !viewModel.uploadTasks.isEmpty {
+                            CloudUploadQueueViewportCard(
+                                tasks: viewModel.uploadTasks,
+                                onRetry: { viewModel.retryUploadTask($0) },
+                                onCancel: { viewModel.cancelUploadTask($0) },
+                                onCancelAll: { viewModel.cancelAllUploads() },
+                                onClearFinished: { viewModel.clearFinishedUploads() }
+                            )
+                        }
+
+                        cloudToolbarRow
+
+                        if viewModel.isCloudSelectionMode && !viewModel.displayedCloudItems.isEmpty {
+                            BreezeDragRangeSelectHintBanner(
+                                accentColor: palette.brandPrimary,
+                                selectedCount: viewModel.selectedCloudKvIds.count,
+                                totalCount: viewModel.displayedCloudItems.count
+                            )
+                        }
+
+                        cloudTrackRowsBody
                     }
-
-                    cloudToolbarRow
-                    cloudTrackRowsBody
+                    .padding(.horizontal, adaptiveLayout.horizontalContentPadding)
+                    .padding(.top, 6)
+                    .padding(.bottom, viewModel.isCloudSelectionMode ? 140 : 120)
                 }
-                .padding(.horizontal, adaptiveLayout.horizontalContentPadding)
-                .padding(.top, 6)
-                .padding(.bottom, viewModel.isCloudSelectionMode ? 140 : 120)
-            }
-            .refreshable {
-                await viewModel.loadCloudDisk(force: true)
+                .breezeDragRangeSelectHost(
+                    isSelectionMode: viewModel.isCloudSelectionMode,
+                    orderedKeys: orderedCloudKeys,
+                    selectedKeys: selectedCloudKeySet,
+                    coordinateSpaceName: Self.cloudDragSelectSpaceName,
+                    scrollProxy: proxy,
+                    isKeySelectable: { (Int64($0) ?? 0) > 0 },
+                    onSelectionChanged: { next in
+                        viewModel.selectedCloudKvIds = Set(next.compactMap { Int64($0) }.filter { $0 > 0 })
+                    }
+                )
+                .refreshable {
+                    await viewModel.loadCloudDisk(force: true)
+                }
             }
         }
     }
@@ -1568,6 +1693,12 @@ public struct LocalAndCloudMusicView: View {
                     },
                     onMoreTap: { actionSheetSong = song }
                 )
+                .breezeDragRangeSelectRow(
+                    key: String(item.kvId),
+                    index: idx,
+                    coordinateSpaceName: Self.cloudDragSelectSpaceName,
+                    enabled: viewModel.isCloudSelectionMode
+                )
                 .contextMenu {
                     if !viewModel.isCloudSelectionMode {
                         Button("立即播放", systemImage: "play.fill") {
@@ -1674,6 +1805,11 @@ public struct LocalAndCloudMusicView: View {
     }
 
     private func triggerFileImporter(_ kind: LocalCloudFileImportKind) {
+        guard isLocalFilesPermissionEnabled() else {
+            BreezeHaptics.warning()
+            viewModel.toastMessage = "请先在「设置 → 权限中心」开启本地文件与目录访问权限"
+            return
+        }
         activeImportKind = kind
         isImporterPresented = true
     }
@@ -1752,7 +1888,14 @@ private struct CloudUploadQueueViewportCard: View {
 
     private func uploadTaskRow(_ task: CloudUploadTaskItem) -> some View {
         VStack(alignment: .leading, spacing: 5) {
-            HStack(spacing: 8) {
+            HStack(spacing: 10) {
+                BreezeLibraryArtworkView(
+                    urlString: task.localCoverFilePath,
+                    size: 40,
+                    cornerRadius: 9,
+                    fallbackSymbol: "music.note",
+                    targetPixelSize: 120
+                )
                 VStack(alignment: .leading, spacing: 2) {
                     Text(task.title)
                         .breezeFont(.titleSmall)
@@ -1813,7 +1956,7 @@ private struct CloudUploadQueueViewportCard: View {
     }
 }
 
-// MARK: - Local Library Track Picker for Cloud Upload
+// MARK: - Local Library Track Picker for Cloud Upload (with 120Hz Drag Range Select)
 
 private struct LocalTracksCloudUploadPickerSheet: View {
     @Environment(\.breezeThemePalette) private var palette
@@ -1825,6 +1968,8 @@ private struct LocalTracksCloudUploadPickerSheet: View {
     @State private var selectedIds: Set<String> = []
     @State private var query: String = ""
 
+    private static let uploadPickerDragSelectSpace = "cloud_upload_picker_drag_select_space"
+
     private var filtered: [LocalAudioTrack] {
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !q.isEmpty else { return tracks }
@@ -1834,38 +1979,136 @@ private struct LocalTracksCloudUploadPickerSheet: View {
     }
 
     var body: some View {
+        let orderedKeys = filtered.map(\.id)
         NavigationStack {
-            List {
-                if filtered.isEmpty {
-                    Text("本地曲库暂无可上传的曲目，请先扫描本地目录或使用「从文件上传」")
-                        .breezeFont(.bodyMedium)
-                        .foregroundStyle(palette.textSecondary)
-                        .listRowBackground(palette.cardSurface)
-                } else {
-                    ForEach(filtered) { track in
-                        let checked = selectedIds.contains(track.id)
-                        Button {
-                            if checked { selectedIds.remove(track.id) } else { selectedIds.insert(track.id) }
-                        } label: {
-                            HStack(spacing: 12) {
-                                Image(systemName: checked ? "checkmark.circle.fill" : "circle")
-                                    .foregroundStyle(checked ? palette.cyanAccent : palette.textTertiary)
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(track.title).breezeFont(.titleSmall).foregroundStyle(palette.textPrimary).lineLimit(1)
-                                    Text("\(track.artist) · \(track.format.uppercased()) · \(LocalMusicQueryEngine.formatBytes(track.fileSizeBytes))")
-                                        .breezeFont(.labelSmall)
-                                        .foregroundStyle(palette.textSecondary)
-                                        .lineLimit(1)
-                                }
-                                Spacer()
-                            }
+            VStack(spacing: 10) {
+                HStack(spacing: 8) {
+                    Image(systemName: "magnifyingglass")
+                        .foregroundStyle(palette.textTertiary)
+                    TextField("搜索本地曲目", text: $query)
+                        .breezeFont(.bodySmall)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                    if !query.isEmpty {
+                        Button { query = "" } label: {
+                            Image(systemName: "xmark.circle.fill").foregroundStyle(palette.textTertiary)
                         }
-                        .listRowBackground(palette.cardSurface)
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 9)
+                .background(palette.elevatedCardSurface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .padding(.horizontal, 16)
+                .padding(.top, 6)
+
+                if !filtered.isEmpty {
+                    HStack(spacing: 8) {
+                        BreezeDragRangeSelectHintBanner(
+                            accentColor: palette.cyanAccent,
+                            selectedCount: selectedIds.count,
+                            totalCount: filtered.count
+                        )
+
+                        Button {
+                            BreezeHaptics.selection()
+                            let allIds = Set(filtered.map(\.id))
+                            selectedIds = (selectedIds == allIds) ? [] : allIds
+                        } label: {
+                            Text(selectedIds.count == filtered.count ? "清空" : "全选")
+                                .font(.system(size: 12, weight: .bold, design: .rounded))
+                                .foregroundStyle(palette.cyanAccent)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 7.5)
+                                .background(palette.cyanAccent.opacity(palette.isDark ? 0.16 : 0.11), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    .padding(.horizontal, 16)
+                }
+
+                if filtered.isEmpty {
+                    VStack(spacing: 10) {
+                        Image(systemName: "icloud.and.arrow.up")
+                            .font(.system(size: 34, weight: .light))
+                            .foregroundStyle(palette.textTertiary)
+                        Text("本地曲库暂无可上传的曲目，请先扫描本地目录或使用「从文件上传」")
+                            .breezeFont(.bodyMedium)
+                            .foregroundStyle(palette.textSecondary)
+                            .multilineTextAlignment(.center)
+                    }
+                    .padding(32)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else {
+                    ScrollViewReader { proxy in
+                        ScrollView {
+                            LazyVStack(spacing: 6) {
+                                ForEach(Array(filtered.enumerated()), id: \.element.id) { idx, track in
+                                    let checked = selectedIds.contains(track.id)
+                                    Button {
+                                        BreezeHaptics.selection()
+                                        if checked { selectedIds.remove(track.id) } else { selectedIds.insert(track.id) }
+                                    } label: {
+                                        HStack(spacing: 12) {
+                                            Image(systemName: checked ? "checkmark.circle.fill" : "circle")
+                                                .font(.system(size: 20, weight: .semibold))
+                                                .foregroundStyle(checked ? palette.cyanAccent : palette.textTertiary)
+                                                .frame(width: 28, height: 28)
+
+                                            BreezeLibraryArtworkView(
+                                                urlString: track.coverFilePath,
+                                                size: 40,
+                                                cornerRadius: 9,
+                                                fallbackSymbol: "music.note",
+                                                targetPixelSize: 120
+                                            )
+
+                                            VStack(alignment: .leading, spacing: 2) {
+                                                Text(track.title)
+                                                    .breezeFont(.titleSmall)
+                                                    .foregroundStyle(palette.textPrimary)
+                                                    .lineLimit(1)
+                                                Text("\(track.artist) · \(track.format.uppercased()) · \(LocalMusicQueryEngine.formatBytes(track.fileSizeBytes))")
+                                                    .breezeFont(.labelSmall)
+                                                    .foregroundStyle(palette.textSecondary)
+                                                    .lineLimit(1)
+                                            }
+                                            Spacer()
+                                        }
+                                        .padding(.horizontal, 12)
+                                        .padding(.vertical, 9)
+                                        .background(
+                                            checked
+                                                ? palette.cyanAccent.opacity(palette.isDark ? 0.14 : 0.09)
+                                                : palette.cardSurface,
+                                            in: RoundedRectangle(cornerRadius: 15, style: .continuous)
+                                        )
+                                    }
+                                    .buttonStyle(.plain)
+                                    .breezeDragRangeSelectRow(
+                                        key: track.id,
+                                        index: idx,
+                                        coordinateSpaceName: Self.uploadPickerDragSelectSpace,
+                                        enabled: true
+                                    )
+                                }
+                            }
+                            .padding(.horizontal, 16)
+                            .padding(.bottom, 24)
+                        }
+                        .breezeDragRangeSelectHost(
+                            isSelectionMode: true,
+                            orderedKeys: orderedKeys,
+                            selectedKeys: selectedIds,
+                            coordinateSpaceName: Self.uploadPickerDragSelectSpace,
+                            scrollProxy: proxy,
+                            onSelectionChanged: { next in
+                                selectedIds = next
+                            }
+                        )
                     }
                 }
             }
-            .searchable(text: $query, prompt: "搜索本地曲目")
-            .scrollContentBackground(.hidden)
             .background(palette.sheetSurface.ignoresSafeArea())
             .navigationTitle("选择上传曲目 (\(selectedIds.count))")
             .navigationBarTitleDisplayMode(.inline)

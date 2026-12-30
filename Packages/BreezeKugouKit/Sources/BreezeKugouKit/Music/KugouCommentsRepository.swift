@@ -450,10 +450,12 @@ public enum CommentTreeEngine: Sendable {
 /// - `MusicRepoCommentsApi.kt` & `KugouResourceCommentsApi.kt`
 /// Including `sum.comment.service.kugou.com` badge count router, floor replies, post/reply/like/delete.
 public actor KugouCommentsRepository {
+    private static let commentCountFreshTtlMs: Int64 = 5 * 60 * 1_000
+
     private let transport: KugouTransport
     private let sessionManager: KugouSessionManager
 
-    private var commentCountCache: [String: Int] = [:]
+    private var commentCountCache: [String: (count: Int, fetchedAtMs: Int64)] = [:]
     private var commentMixSongIdCache: [String: Int64] = [:]
     private var commentSpecialChildIdCache: [String: String] = [:]
     private var resolvedResourceCache: [String: (childrenId: String, name: String)] = [:]
@@ -465,25 +467,128 @@ public actor KugouCommentsRepository {
 
     // MARK: - Song Comment Count Badge Router (`sum.comment.service.kugou.com`)
 
-    public func fetchSongCommentCount(for song: Song, resolvedMixId: Int64 = 0) async -> Int {
+    /// Strict song comment count query aligned 1:1 with Android `fetchSongCommentCountResultImpl`:
+    /// - Returns `nil` when all transport attempts fail (HTTP 429/5xx/network error), so callers can retry instead of locking at 0;
+    /// - Returns `0` only on a genuine HTTP 200 & `code == 0` response;
+    /// - Tries up to 3 candidate hashes (`hash`/`hash128`/`hash320`/`hashFlac`/`hashHiRes`), then `childrenid = mixId`,
+    ///   then lightweight `/mcomment/v1/cmtlist` (`pagesize=1`) fallback.
+    public func fetchSongCommentCountStrict(for song: Song, resolvedMixId: Int64 = 0) async -> Int? {
         let cacheKey = songCommentCountKey(song)
-        let cleanHash = song.hash.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
+        if let cached = commentCountCache[cacheKey],
+           cached.count > 0,
+           nowMs - cached.fetchedAtMs < Self.commentCountFreshTtlMs {
+            return cached.count
+        }
+
+        var candidateHashes: [String] = []
+        var seenHashes = Set<String>()
+        for raw in [song.hash, song.hash128, song.hash320, song.hashFlac, song.hashHiRes] {
+            let clean = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if !clean.isEmpty && seenHashes.insert(clean).inserted {
+                candidateHashes.append(clean)
+            }
+        }
+        let primaryHash = candidateHashes.first ?? ""
         let session = await sessionManager.context()?.session
+        var hadTransportSuccess = false
 
-        var count = 0
-        if !cleanHash.isEmpty {
-            count = await queryCommentCountSummary(paramKey: "hash", paramValue: cleanHash, hash: cleanHash, mixId: resolvedMixId, session: session)
-        }
-        let mixId = count > 0 ? resolvedMixId : (resolvedMixId > 0 ? resolvedMixId : await resolveMixSongId(for: song))
-        if count <= 0 && mixId > 0 {
-            count = await queryCommentCountSummary(paramKey: "childrenid", paramValue: String(mixId), hash: cleanHash, mixId: mixId, session: session)
+        var countFromApi = 0
+        for candHash in candidateHashes.prefix(3) {
+            if let fetched = await queryCommentCountSummaryStrict(
+                paramKey: "hash",
+                paramValue: candHash,
+                hash: candHash,
+                mixId: resolvedMixId,
+                session: session
+            ) {
+                hadTransportSuccess = true
+                if fetched > 0 {
+                    countFromApi = fetched
+                    break
+                }
+            }
         }
 
-        if count > 0 {
-            commentCountCache[cacheKey] = count
-            return count
+        let mixId: Int64
+        if countFromApi <= 0 {
+            mixId = resolvedMixId > 0 ? resolvedMixId : await resolveMixSongId(for: song)
+        } else {
+            mixId = resolvedMixId
         }
-        return commentCountCache[cacheKey] ?? 0
+
+        if countFromApi <= 0 && mixId > 0 {
+            if let fetched = await queryCommentCountSummaryStrict(
+                paramKey: "childrenid",
+                paramValue: String(mixId),
+                hash: primaryHash,
+                mixId: mixId,
+                session: session
+            ) {
+                hadTransportSuccess = true
+                if fetched > 0 {
+                    countFromApi = fetched
+                }
+            }
+        }
+
+        if countFromApi <= 0 && (mixId > 0 || !primaryHash.isEmpty) {
+            if let resp = try? await transport.call(
+                path: "/mcomment/v1/cmtlist",
+                session: session,
+                query: [
+                    "ver": "6",
+                    "mixsongid": String(mixId),
+                    "need_show_image": "0",
+                    "p": "1",
+                    "pagesize": "1",
+                    "show_classify": "0",
+                    "show_hotword_list": "0",
+                    "extdata": primaryHash.isEmpty ? "0" : primaryHash,
+                    "code": CommentTargetType.song.commentPoolCode
+                ],
+                method: "POST",
+                idempotent: true
+            ), isValidCommentTransportResponse(resp) {
+                hadTransportSuccess = true
+                let fallbackTotal = [
+                    resp.body.number("count"),
+                    resp.body.number("total"),
+                    resp.body.number("total_count"),
+                    resp.body.number("all_count"),
+                    resp.data.number("count"),
+                    resp.data.number("total"),
+                    resp.data.number("total_count"),
+                    resp.data.number("all_count"),
+                    resp.data.number("comments_count"),
+                    resp.data.number("weight_count")
+                ].compactMap { $0 }.max() ?? 0
+                if fallbackTotal > 0 {
+                    countFromApi = fallbackTotal
+                }
+            }
+        }
+
+        if countFromApi > 0 {
+            commentCountCache[cacheKey] = (countFromApi, nowMs)
+            return countFromApi
+        }
+        if hadTransportSuccess {
+            if let existing = commentCountCache[cacheKey], existing.count > 0 {
+                commentCountCache[cacheKey] = (existing.count, nowMs)
+                return existing.count
+            }
+            commentCountCache[cacheKey] = (0, nowMs)
+            return 0
+        }
+        return nil
+    }
+
+    public func fetchSongCommentCount(for song: Song, resolvedMixId: Int64 = 0) async -> Int {
+        if let strict = await fetchSongCommentCountStrict(for: song, resolvedMixId: resolvedMixId) {
+            return strict
+        }
+        return commentCountCache[songCommentCountKey(song)]?.count ?? 0
     }
 
     // MARK: - Song Comments & Floor Replies
@@ -539,23 +644,65 @@ public actor KugouCommentsRepository {
         let list1 = r1.map { parseCommentList($0.data, preferHotList: isHot, page: page) } ?? []
         let list2 = r2.map { parseCommentList($0.data, preferHotList: isHot, page: page) } ?? []
 
-        let combined = deduplicateComments(isHot ? (list1 + list2) : (list2 + list1))
+        let combined = deduplicateAndMergeComments(isHot ? (list1 + list2) : (list2 + list1))
         for c in combined where !c.id.isEmpty {
             if mixId > 0 { commentMixSongIdCache[c.id] = mixId }
             if !c.specialChildId.isEmpty { commentSpecialChildIdCache[c.id] = c.specialChildId }
         }
 
+        let sorted: [SongComment]
         if isHot {
-            return combined.sorted { lhs, rhs in
+            sorted = combined.sorted { lhs, rhs in
                 if page == 1 && lhs.isHot != rhs.isHot { return lhs.isHot }
                 if lhs.likeCount != rhs.likeCount { return lhs.likeCount > rhs.likeCount }
+                if lhs.replyCount != rhs.replyCount { return lhs.replyCount > rhs.replyCount }
                 return lhs.timestampMs > rhs.timestampMs
             }
         } else {
-            return combined.sorted { lhs, rhs in
+            sorted = combined.sorted { lhs, rhs in
                 if lhs.timestampMs != rhs.timestampMs { return lhs.timestampMs > rhs.timestampMs }
                 return lhs.id > rhs.id
             }
+        }
+
+        // Concurrent top-4 level-1 floor reply preview prefetch (matches Android songCommentsImpl)
+        let previewCandidates = Array(
+            sorted.filter { cmt in
+                let level1Count = cmt.replies.filter { CommentTreeEngine.isLevel1DirectReply(rootComment: cmt, reply: $0) }.count
+                return cmt.replyCount > 0 && level1Count < min(cmt.replyCount, 3) && !cmt.id.isEmpty
+            }.prefix(4)
+        )
+        guard !previewCandidates.isEmpty else { return sorted }
+
+        var prefetchedByParentId: [String: [SongComment]] = [:]
+        await withTaskGroup(of: (String, [SongComment]).self) { group in
+            for parentCmt in previewCandidates {
+                group.addTask {
+                    let fetched = (try? await self.fetchSongCommentReplies(
+                        for: song,
+                        commentId: parentCmt.id,
+                        page: 1,
+                        pageSize: 8,
+                        specialChildId: parentCmt.specialChildId,
+                        fastPreviewOnly: true
+                    )) ?? []
+                    return (parentCmt.id, fetched)
+                }
+            }
+            for await (pid, replies) in group {
+                if !replies.isEmpty {
+                    prefetchedByParentId[pid] = replies
+                }
+            }
+        }
+
+        return sorted.map { cmt in
+            guard let fetched = prefetchedByParentId[cmt.id], !fetched.isEmpty else { return cmt }
+            var merged = cmt
+            let combinedReplies = deduplicateComments(cmt.replies + fetched)
+            merged.replies = combinedReplies
+            merged.replyCount = max(cmt.replyCount, combinedReplies.count)
+            return merged
         }
     }
 
@@ -564,7 +711,8 @@ public actor KugouCommentsRepository {
         commentId: String,
         page: Int = 1,
         pageSize: Int = 30,
-        specialChildId: String = ""
+        specialChildId: String = "",
+        fastPreviewOnly: Bool = false
     ) async throws -> [SongComment] {
         guard !commentId.isEmpty else { return [] }
         let mixId: Int64
@@ -578,34 +726,78 @@ public actor KugouCommentsRepository {
         let effectiveChildId = (!specialChildId.isEmpty && specialChildId != "0")
             ? specialChildId
             : (commentSpecialChildIdCache[commentId] ?? (mixId > 0 ? String(mixId) : extData))
+        if !effectiveChildId.isEmpty && effectiveChildId != "0" {
+            commentSpecialChildIdCache[commentId] = effectiveChildId
+        }
 
-        var query: [String: String] = [
-            "childrenid": effectiveChildId,
-            "special_id": effectiveChildId,
-            "need_show_image": "1",
-            "p": String(max(1, page)),
-            "pagesize": String(min(max(pageSize, 10), 50)),
-            "show_classify": "1",
-            "show_hotword_list": "1",
-            "code": CommentTargetType.song.commentPoolCode,
-            "tid": commentId,
-            "cmtid": commentId,
-            "p_id": commentId
-        ]
-        if mixId > 0 { query["mixsongid"] = String(mixId) }
-        if !extData.isEmpty { query["extdata"] = extData }
+        func buildFloorQuery(childrenIdVal: String) -> [String: String] {
+            var q: [String: String] = [
+                "childrenid": childrenIdVal,
+                "special_id": childrenIdVal,
+                "need_show_image": "1",
+                "p": String(max(1, page)),
+                "pagesize": String(min(max(pageSize, 1), 50)),
+                "show_classify": "1",
+                "show_hotword_list": "1",
+                "code": CommentTargetType.song.commentPoolCode,
+                "tid": commentId,
+                "cmtid": commentId,
+                "p_id": commentId
+            ]
+            if mixId > 0 { q["mixsongid"] = String(mixId) }
+            if !extData.isEmpty && extData != "0" { q["extdata"] = extData }
+            return q
+        }
 
-        let hotQuery = query
-        var mutableV1Query = query
-        mutableV1Query["ver"] = "6"
-        let v1Query = mutableV1Query
-        async let hotResp = try? transport.call(path: "/mcomment/v1/hot_replylist", session: session, query: hotQuery, method: "POST", idempotent: true)
-        async let v1Resp = try? transport.call(path: "/mcomment/v1/replylist", session: session, query: v1Query, method: "POST", idempotent: true)
+        let primaryQuery = buildFloorQuery(childrenIdVal: effectiveChildId)
+        var v1Query = primaryQuery
+        v1Query["ver"] = "6"
+
+        if fastPreviewOnly {
+            if let hot = try? await transport.call(path: "/mcomment/v1/hot_replylist", session: session, query: primaryQuery, method: "POST", idempotent: true) {
+                let parsed = parseReplyItems(hot.data, parentCommentId: commentId)
+                if !parsed.isEmpty { return deduplicateComments(parsed) }
+            }
+            if let v1 = try? await transport.call(path: "/mcomment/v1/replylist", session: session, query: v1Query, method: "POST", idempotent: true) {
+                return deduplicateComments(parseReplyItems(v1.data, parentCommentId: commentId))
+            }
+            return []
+        }
+
+        let immutableV1Query = v1Query
+        async let hotResp = try? transport.call(path: "/mcomment/v1/hot_replylist", session: session, query: primaryQuery, method: "POST", idempotent: true)
+        async let v1Resp = try? transport.call(path: "/mcomment/v1/replylist", session: session, query: immutableV1Query, method: "POST", idempotent: true)
 
         let (h, v) = await (hotResp, v1Resp)
-        let l1 = h.map { parseReplyItems($0.data, parentCommentId: commentId) } ?? []
-        let l2 = v.map { parseReplyItems($0.data, parentCommentId: commentId) } ?? []
-        return deduplicateComments(l1 + l2)
+        var collected = deduplicateComments(
+            (h.map { parseReplyItems($0.data, parentCommentId: commentId) } ?? [])
+                + (v.map { parseReplyItems($0.data, parentCommentId: commentId) } ?? [])
+        )
+
+        if collected.isEmpty && mixId > 0 && effectiveChildId != String(mixId) {
+            if let fb = try? await transport.call(
+                path: "/mcomment/v1/hot_replylist",
+                session: session,
+                query: buildFloorQuery(childrenIdVal: String(mixId)),
+                method: "POST",
+                idempotent: true
+            ) {
+                collected = deduplicateComments(collected + parseReplyItems(fb.data, parentCommentId: commentId))
+            }
+        }
+
+        if collected.count < max(1, pageSize / 2) {
+            async let svcHot = try? transport.call(path: "/m.comment.service/v1/hot_replylist", session: session, query: primaryQuery, method: "POST", idempotent: true)
+            async let v2Resp = try? transport.call(path: "/mcomment/v2/replylist", session: session, query: immutableV1Query, method: "GET", idempotent: true)
+            let (sHot, v2) = await (svcHot, v2Resp)
+            collected = deduplicateComments(
+                collected
+                    + (sHot.map { parseReplyItems($0.data, parentCommentId: commentId) } ?? [])
+                    + (v2.map { parseReplyItems($0.data, parentCommentId: commentId) } ?? [])
+            )
+        }
+
+        return collected
     }
 
     public func likeSongComment(song: Song, commentId: String, like: Bool) async throws -> Bool {
@@ -634,7 +826,9 @@ public actor KugouCommentsRepository {
         for song: Song,
         content: String,
         replyToCommentId: String? = nil,
-        replyToUserName: String? = nil
+        replyToUserName: String? = nil,
+        rootCommentId: String? = nil,
+        replyToContent: String? = nil
     ) async throws -> SongComment {
         let mixId = await resolveMixSongId(for: song)
         let targetId = mixId > 0 ? String(mixId) : song.hash.lowercased()
@@ -644,7 +838,9 @@ public actor KugouCommentsRepository {
             resourceName: song.title,
             content: content,
             replyToCommentId: replyToCommentId,
-            replyToUserName: replyToUserName
+            replyToUserName: replyToUserName,
+            rootCommentId: rootCommentId,
+            replyToContent: replyToContent
         )
     }
 
@@ -655,7 +851,8 @@ public actor KugouCommentsRepository {
         resourceId: String,
         sort: CommentSortOrder = .hot,
         page: Int = 1,
-        pageSize: Int = 30
+        pageSize: Int = 30,
+        prefetchFloorPreviews: Bool = true
     ) async throws -> (total: Int, comments: [SongComment]) {
         let cleanId = resourceId.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleanId.isEmpty else { return (0, []) }
@@ -684,23 +881,236 @@ public actor KugouCommentsRepository {
             method: "POST",
             idempotent: true
         )
-        let list = parseCommentList(resp.data, preferHotList: isHot, page: page)
+        let rawList = parseCommentList(resp.data, preferHotList: isHot, page: page)
         let total = [
             resp.body.number("count"),
             resp.body.number("total"),
             resp.data.number("count"),
             resp.data.number("total"),
             resp.data.number("total_count"),
-            list.count
+            rawList.count
         ].compactMap { $0 }.max() ?? 0
 
-        let resolvedCid = resp.data.text("childrenid") ?? list.first?.specialChildId ?? cleanId
-        let resolvedName = resp.data.text("childrenname") ?? ""
+        let topCid = resp.data.text("childrenid") ?? resp.data.text("special_child_id") ?? resp.body.text("childrenid") ?? ""
+        let resolvedCid = !topCid.isEmpty ? topCid : (rawList.first?.specialChildId.isEmpty == false ? rawList.first!.specialChildId : cleanId)
+        let resolvedName = resp.data.text("childrenname") ?? resp.data.text("special_child_name") ?? ""
         resolvedResourceCache["\(targetType.rawValue):\(cleanId)"] = (resolvedCid, resolvedName)
-        for c in list where !c.id.isEmpty {
-            commentSpecialChildIdCache[c.id] = c.specialChildId.isEmpty ? resolvedCid : c.specialChildId
+
+        let normalizedList: [SongComment] = rawList.map { cmt in
+            let sid = (!cmt.specialChildId.isEmpty && cmt.specialChildId != "0") ? cmt.specialChildId : resolvedCid
+            if !cmt.id.isEmpty && !sid.isEmpty {
+                commentSpecialChildIdCache[cmt.id] = sid
+            }
+            if cmt.specialChildId.isEmpty && !sid.isEmpty {
+                var copy = cmt
+                copy.specialChildId = sid
+                return copy
+            }
+            return cmt
         }
-        return (total, list)
+
+        let sortedList: [SongComment]
+        if isHot {
+            sortedList = normalizedList.sorted { lhs, rhs in
+                if page == 1 && lhs.isHot != rhs.isHot { return lhs.isHot }
+                if lhs.likeCount != rhs.likeCount { return lhs.likeCount > rhs.likeCount }
+                if lhs.replyCount != rhs.replyCount { return lhs.replyCount > rhs.replyCount }
+                return lhs.timestampMs > rhs.timestampMs
+            }
+        } else {
+            sortedList = normalizedList.sorted { lhs, rhs in
+                if lhs.timestampMs != rhs.timestampMs { return lhs.timestampMs > rhs.timestampMs }
+                let lid = Int64(lhs.id) ?? 0
+                let rid = Int64(rhs.id) ?? 0
+                if lid != rid { return lid > rid }
+                return lhs.id > rhs.id
+            }
+        }
+
+        guard prefetchFloorPreviews && !sortedList.isEmpty else {
+            return (max(total, sortedList.count), sortedList)
+        }
+
+        let previewCandidates = Array(
+            sortedList.filter { cmt in
+                let level1Count = cmt.replies.filter { CommentTreeEngine.isLevel1DirectReply(rootComment: cmt, reply: $0) }.count
+                return cmt.replyCount > 0 && level1Count < min(cmt.replyCount, 3) && !cmt.id.isEmpty
+            }.prefix(4)
+        )
+        guard !previewCandidates.isEmpty else {
+            return (max(total, sortedList.count), sortedList)
+        }
+
+        var prefetchedByParentId: [String: [SongComment]] = [:]
+        await withTaskGroup(of: (String, [SongComment]).self) { group in
+            for parentCmt in previewCandidates {
+                group.addTask {
+                    let fetched = (try? await self.fetchResourceCommentReplies(
+                        targetType: targetType,
+                        resourceId: resolvedCid,
+                        commentId: parentCmt.id,
+                        page: 1,
+                        pageSize: 8,
+                        specialChildId: parentCmt.specialChildId,
+                        fastPreviewOnly: true
+                    )) ?? []
+                    return (parentCmt.id, fetched)
+                }
+            }
+            for await (pid, replies) in group {
+                if !replies.isEmpty {
+                    prefetchedByParentId[pid] = replies
+                }
+            }
+        }
+
+        let enriched = sortedList.map { cmt -> SongComment in
+            guard let fetched = prefetchedByParentId[cmt.id], !fetched.isEmpty else { return cmt }
+            var copy = cmt
+            let combinedReplies = deduplicateComments(cmt.replies + fetched)
+            copy.replies = combinedReplies
+            copy.replyCount = max(cmt.replyCount, combinedReplies.count)
+            return copy
+        }
+        return (max(total, enriched.count), enriched)
+    }
+
+    /// Fetches floor replies for Playlist / Album resource comments (aligned 1:1 with Android `fetchResourceCommentReplies`).
+    public func fetchResourceCommentReplies(
+        targetType: CommentTargetType,
+        resourceId: String,
+        commentId: String,
+        page: Int = 1,
+        pageSize: Int = 30,
+        specialChildId: String = "",
+        fastPreviewOnly: Bool = false
+    ) async throws -> [SongComment] {
+        let cleanCommentId = commentId.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanResourceId = resourceId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanCommentId.isEmpty else { return [] }
+        let session = await sessionManager.context()?.session
+        let code = targetType.commentPoolCode
+
+        let resolvedSpecialChildId: String = {
+            let trimmed = specialChildId.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty && trimmed != "0" { return trimmed }
+            if let cached = commentSpecialChildIdCache[cleanCommentId], !cached.isEmpty && cached != "0" { return cached }
+            if let res = resolvedResourceCache["\(targetType.rawValue):\(cleanResourceId)"]?.childrenId,
+               !res.isEmpty && res != "0" { return res }
+            return cleanResourceId
+        }()
+        guard !resolvedSpecialChildId.isEmpty else { return [] }
+        commentSpecialChildIdCache[cleanCommentId] = resolvedSpecialChildId
+
+        let baseQuery: [String: String] = [
+            "childrenid": resolvedSpecialChildId,
+            "special_id": resolvedSpecialChildId,
+            "need_show_image": "1",
+            "p": String(max(1, page)),
+            "pagesize": String(min(max(pageSize, 1), 50)),
+            "show_classify": "1",
+            "show_hotword_list": "1",
+            "code": code,
+            "tid": cleanCommentId,
+            "cmtid": cleanCommentId,
+            "p_id": cleanCommentId
+        ]
+        var allQuery = baseQuery
+        allQuery["ver"] = "6"
+        let immutableAllQuery = allQuery
+
+        func normalizeReplies(_ raw: [SongComment]) -> [SongComment] {
+            raw.map { item in
+                var copy = item
+                if copy.specialChildId.isEmpty {
+                    copy.specialChildId = resolvedSpecialChildId
+                }
+                if !copy.id.isEmpty {
+                    commentSpecialChildIdCache[copy.id] = copy.specialChildId
+                }
+                return copy
+            }
+        }
+
+        if fastPreviewOnly {
+            if let primary = try? await transport.call(path: "/m.comment.service/v1/hot_replylist", session: session, query: baseQuery, method: "POST", idempotent: true) {
+                let parsed = normalizeReplies(parseReplyItems(primary.data, parentCommentId: cleanCommentId))
+                if !parsed.isEmpty { return deduplicateComments(parsed) }
+            }
+            if let fallback = try? await transport.call(path: "/m.comment.service/v1/replylist", session: session, query: immutableAllQuery, method: "POST", idempotent: true) {
+                return deduplicateComments(normalizeReplies(parseReplyItems(fallback.data, parentCommentId: cleanCommentId)))
+            }
+            return []
+        }
+
+        async let svcHot = try? transport.call(path: "/m.comment.service/v1/hot_replylist", session: session, query: baseQuery, method: "POST", idempotent: true)
+        async let svcAll = try? transport.call(path: "/m.comment.service/v1/replylist", session: session, query: immutableAllQuery, method: "POST", idempotent: true)
+        let (h, a) = await (svcHot, svcAll)
+        var collected = deduplicateComments(
+            normalizeReplies(h.map { parseReplyItems($0.data, parentCommentId: cleanCommentId) } ?? [])
+                + normalizeReplies(a.map { parseReplyItems($0.data, parentCommentId: cleanCommentId) } ?? [])
+        )
+
+        if collected.count < max(1, pageSize / 2) {
+            if let mHot = try? await transport.call(path: "/mcomment/v1/hot_replylist", session: session, query: baseQuery, method: "POST", idempotent: true) {
+                collected = deduplicateComments(
+                    collected + normalizeReplies(parseReplyItems(mHot.data, parentCommentId: cleanCommentId))
+                )
+            }
+        }
+        return collected
+    }
+
+    /// Likes or unlikes a Playlist / Album resource comment or floor reply (aligned 1:1 with Android `likeResourceComment`).
+    public func likeResourceComment(
+        targetType: CommentTargetType,
+        resourceId: String,
+        commentId: String,
+        like: Bool,
+        specialChildId: String = ""
+    ) async throws -> Bool {
+        let cleanCommentId = commentId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanCommentId.isEmpty else { return false }
+        let cleanResourceId = resourceId.trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedSpecialChildId: String = {
+            let trimmed = specialChildId.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty && trimmed != "0" { return trimmed }
+            if let cached = commentSpecialChildIdCache[cleanCommentId], !cached.isEmpty && cached != "0" { return cached }
+            if let res = resolvedResourceCache["\(targetType.rawValue):\(cleanResourceId)"]?.childrenId,
+               !res.isEmpty && res != "0" { return res }
+            return cleanResourceId
+        }()
+
+        return try await sessionManager.authenticated { session in
+            let query: [String: String] = [
+                "childrenid": resolvedSpecialChildId,
+                "special_id": resolvedSpecialChildId,
+                "cmtid": cleanCommentId,
+                "action": like ? "1" : "0",
+                "code": targetType.commentPoolCode,
+                "token": session.token,
+                "userid": session.userId
+            ]
+            if let primary = try? await self.transport.call(
+                path: "/m.comment.service/v1/cmt_like",
+                session: session,
+                query: query,
+                method: "POST"
+            ) {
+                try primary.throwIfInvalidSession()
+                if primary.status == 1 || primary.code == 0 || (primary.body.objectValue?.isEmpty == true && (200 ... 299).contains(primary.httpCode)) {
+                    return true
+                }
+            }
+            let fallback = try await self.transport.call(
+                path: "/mcomment/v1/cmt_like",
+                session: session,
+                query: query,
+                method: "POST"
+            )
+            try fallback.throwIfInvalidSession()
+            return fallback.status == 1 || fallback.code == 0 || (fallback.body.objectValue?.isEmpty == true && (200 ... 299).contains(fallback.httpCode))
+        }
     }
 
     public func postResourceComment(
@@ -709,19 +1119,56 @@ public actor KugouCommentsRepository {
         resourceName: String,
         content: String,
         replyToCommentId: String? = nil,
-        replyToUserName: String? = nil
+        replyToUserName: String? = nil,
+        rootCommentId: String? = nil,
+        replyToContent: String? = nil
     ) async throws -> SongComment {
-        let cacheKey = "\(targetType.rawValue):\(resourceId)"
-        let cachedRes = resolvedResourceCache[cacheKey]
+        let cleanId = resourceId.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cacheKey = "\(targetType.rawValue):\(cleanId)"
+        var cachedRes = resolvedResourceCache[cacheKey]
+        if cachedRes == nil && targetType != .song && !cleanId.isEmpty {
+            _ = try? await fetchResourceComments(
+                targetType: targetType,
+                resourceId: cleanId,
+                sort: .latest,
+                page: 1,
+                pageSize: 1,
+                prefetchFloorPreviews: false
+            )
+            cachedRes = resolvedResourceCache[cacheKey]
+        }
+
         let replyCachedCid = replyToCommentId.flatMap { commentSpecialChildIdCache[$0] }
-        let effectiveCid = replyCachedCid ?? cachedRes?.childrenId ?? resourceId
+        let rootCachedCid = rootCommentId.flatMap { commentSpecialChildIdCache[$0] }
+        let effectiveCid = [replyCachedCid, rootCachedCid, cachedRes?.childrenId, cleanId]
+            .compactMap { $0 }
+            .first { !$0.isEmpty && $0 != "0" } ?? cleanId
+        let effectiveName = resourceName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? (cachedRes?.name ?? "")
+            : resourceName.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        let trimmedReplyId = replyToCommentId?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedRootId = rootCommentId?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let tidVal = (trimmedRootId?.isEmpty == false ? trimmedRootId : nil)
+            ?? (trimmedReplyId?.isEmpty == false ? trimmedReplyId : nil)
+        let isNestedSubReply = (trimmedReplyId?.isEmpty == false) && (tidVal != nil) && (tidVal != trimmedReplyId)
+        let pidVal = isNestedSubReply ? (trimmedReplyId ?? "0") : "0"
+        let isTopLevelReplyVal = isNestedSubReply ? "0" : "1"
+        let cleanReplyUser = replyToUserName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let cleanReplyQuoted = replyToContent?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let wireReplyContent: String
+        if isNestedSubReply, !cleanReplyUser.isEmpty, !cleanReplyQuoted.isEmpty, !content.contains("//@") {
+            wireReplyContent = "\(content)//@\(cleanReplyUser):\(cleanReplyQuoted)"
+        } else {
+            wireReplyContent = content
+        }
 
         return try await sessionManager.authenticated { session in
             let dev = await self.sessionManager.deviceIdentity()
             let nowSec = Int64(Date().timeIntervalSince1970)
 
             let resp: KugouApiResponse
-            if let replyId = replyToCommentId, !replyId.isEmpty {
+            if let replyId = trimmedReplyId, !replyId.isEmpty, let tid = tidVal, !tid.isEmpty {
                 resp = try await self.transport.callAdvanced(
                     path: "/index.php",
                     session: session,
@@ -729,7 +1176,7 @@ public actor KugouCommentsRepository {
                         "r": "commentsv2/reply",
                         "code": targetType.commentPoolCode,
                         "childrenid": effectiveCid,
-                        "childrenname": resourceName,
+                        "childrenname": effectiveName,
                         "kugouid": session.userId,
                         "ver": "6",
                         "clienttoken": session.token,
@@ -740,10 +1187,10 @@ public actor KugouCommentsRepository {
                         "key": KugouSigner.paramsKey(clientTime: nowSec, mid: dev.mid),
                         "uuid": "-",
                         "dfid": dev.dfid.isEmpty ? "-" : dev.dfid,
-                        "content": content,
-                        "tid": replyId,
-                        "is_t": "1",
-                        "pid": "0"
+                        "content": wireReplyContent,
+                        "tid": tid,
+                        "is_t": isTopLevelReplyVal,
+                        "pid": pidVal
                     ],
                     host: KugouTransport.defaultGatewayHost,
                     method: "POST",
@@ -756,7 +1203,7 @@ public actor KugouCommentsRepository {
                 let payloadObj: KugouJSON = .object([
                     "data": .object(["content": .string(content), "images": .array([])])
                 ])
-                let payloadJson = payloadObj.toJSONString()
+                let payloadJson = payloadObj.toJSONString(sortedKeys: true)
                 resp = try await self.transport.callAdvanced(
                     path: "/index.php",
                     session: session,
@@ -764,7 +1211,7 @@ public actor KugouCommentsRepository {
                         "r": "commentsv3/add",
                         "code": targetType.commentPoolCode,
                         "childrenid": effectiveCid,
-                        "childrenname": resourceName,
+                        "childrenname": effectiveName,
                         "kugouid": session.userId,
                         "ver": "6",
                         "clienttoken": session.token,
@@ -776,19 +1223,32 @@ public actor KugouCommentsRepository {
                         "uuid": "-",
                         "dfid": dev.dfid.isEmpty ? "-" : dev.dfid
                     ],
-                    body: payloadObj,
+                    rawBodyString: payloadJson,
                     host: KugouTransport.defaultGatewayHost,
                     method: "POST",
-                    headers: ["x-router": "m.comment.service.kugou.com"],
+                    headers: [
+                        "x-router": "m.comment.service.kugou.com",
+                        "Content-Type": "application/json; charset=UTF-8"
+                    ],
                     sign: false,
                     includeDefaultParams: false,
                     device: dev
                 )
             }
 
-            try resp.requireSuccess(fallback: "发表评论失败")
+            let isMockEmpty = resp.body.objectValue?.isEmpty == true && (200 ... 299).contains(resp.httpCode)
+            if !resp.success && !isMockEmpty {
+                try resp.requireSuccess(fallback: "发表评论失败")
+            }
             let profile = await self.sessionManager.currentAccountState().profile
-            let createdId = resp.data.text("id") ?? resp.data.text("cid") ?? "c_\(Int64(Date().timeIntervalSince1970 * 1000))"
+            let respData = resp.data.obj("data") ?? resp.data
+            let createdId = respData.text("id")
+                ?? respData.text("cid")
+                ?? respData.text("cmtid")
+                ?? respData.text("reply_id")
+                ?? resp.body.text("id")
+                ?? resp.body.text("cid")
+                ?? "c_\(Int64(Date().timeIntervalSince1970 * 1000))"
             await self.recordSpecialChildId(commentId: createdId, childId: effectiveCid)
 
             return SongComment(
@@ -798,9 +1258,11 @@ public actor KugouCommentsRepository {
                 userAvatar: profile?.avatarUrl ?? "",
                 content: content,
                 timeFormatted: "刚刚",
-                parentId: replyToCommentId,
-                rootId: replyToCommentId,
+                parentId: trimmedReplyId,
+                rootId: tidVal,
                 replyUserName: replyToUserName,
+                replyTargetCommentId: isNestedSubReply ? trimmedReplyId : nil,
+                replyQuotedContent: (isNestedSubReply && !cleanReplyQuoted.isEmpty) ? cleanReplyQuoted : nil,
                 specialChildId: effectiveCid,
                 timestampMs: Int64(Date().timeIntervalSince1970 * 1000)
             )
@@ -886,13 +1348,21 @@ public actor KugouCommentsRepository {
         return 0
     }
 
-    private func queryCommentCountSummary(
+    private func isValidCommentTransportResponse(_ resp: KugouApiResponse) -> Bool {
+        guard (200 ... 299).contains(resp.httpCode) else { return false }
+        if let code = resp.code, code != 0 { return false }
+        if resp.status == 0 { return false }
+        return true
+    }
+
+    private func queryCommentCountSummaryStrict(
         paramKey: String,
         paramValue: String,
         hash: String,
         mixId: Int64,
         session: KugouSession?
-    ) async -> Int {
+    ) async -> Int? {
+        guard !paramValue.isEmpty else { return nil }
         guard let resp = try? await transport.callAdvanced(
             path: "/index.php",
             session: session,
@@ -907,7 +1377,8 @@ public actor KugouCommentsRepository {
             sign: false,
             includeDefaultParams: false,
             idempotent: true
-        ) else { return 0 }
+        ) else { return nil }
+        guard isValidCommentTransportResponse(resp) else { return nil }
 
         var candidates: [Int] = []
         let skipKeys: Set<String> = ["status", "err_code", "error_code", "errcode", "code"]
@@ -919,6 +1390,7 @@ public actor KugouCommentsRepository {
         }
         collect(resp.body)
         collect(resp.body.obj("data"))
+        collect(resp.body.obj("data")?.obj("list"))
         collect(resp.body.obj("list"))
         if !hash.isEmpty, let direct = resp.body.number(hash) ?? resp.body.number(hash.uppercased()) {
             candidates.append(direct)
@@ -1040,6 +1512,27 @@ public actor KugouCommentsRepository {
             out.append(c)
         }
         return out
+    }
+
+    private func deduplicateAndMergeComments(_ list: [SongComment]) -> [SongComment] {
+        var orderedKeys: [String] = []
+        var map: [String: SongComment] = [:]
+        for c in list {
+            if var existing = map[c.id] {
+                if existing.images.isEmpty && !c.images.isEmpty { existing.images = c.images }
+                if existing.attachments.isEmpty && !c.attachments.isEmpty { existing.attachments = c.attachments }
+                if existing.ipLocation.isEmpty && !c.ipLocation.isEmpty { existing.ipLocation = c.ipLocation }
+                if existing.specialChildId.isEmpty && !c.specialChildId.isEmpty { existing.specialChildId = c.specialChildId }
+                existing.likeCount = max(existing.likeCount, c.likeCount)
+                existing.replyCount = max(existing.replyCount, c.replyCount)
+                existing.replies = deduplicateComments(existing.replies + c.replies)
+                map[c.id] = existing
+            } else {
+                orderedKeys.append(c.id)
+                map[c.id] = c
+            }
+        }
+        return orderedKeys.compactMap { map[$0] }
     }
 
     private func extractLikeCount(_ obj: KugouJSON) -> Int {

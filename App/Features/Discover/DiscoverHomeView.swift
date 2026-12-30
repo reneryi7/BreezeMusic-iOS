@@ -116,7 +116,7 @@ public struct DiscoverHomeView: View {
     }
 
     private var isWideStandaloneDiscover: Bool {
-        adaptiveLayout.isLargeScreenDevice && adaptiveLayout.navigationMode != .dualPaneHome && adaptiveLayout.windowSize.width >= 680
+        adaptiveLayout.useWideStandaloneDiscover
     }
 
     private var isCurrentSongInPersonalFm: Bool {
@@ -862,7 +862,7 @@ public struct DiscoverHomeView: View {
     private var topRanksPreviewSection: some View {
         let filteredRanks: [RankItem] = viewModel.selectedHomeRankCategory == "全部"
             ? viewModel.ranks
-            : viewModel.ranks.filter { ($0.category.isEmpty ? "特色分类" : $0.category) == viewModel.selectedHomeRankCategory }
+            : viewModel.ranks.filter { ($0.category.isEmpty ? "特色热榜" : $0.category) == viewModel.selectedHomeRankCategory }
         let rankTabs: [BreezeSlidingCategoryTabItem<String>] = viewModel.rankCategories.map { cat in
             BreezeSlidingCategoryTabItem(
                 key: cat,
@@ -1831,9 +1831,10 @@ public struct PersonalFmStageCardView: View {
                     }
                 }
 
-                // 2. 主舞台：左 120×82pt 封套半露黑胶 + 右纯净双行曲目信息与贴底 3 键操控
+                // 2. 主舞台：左 120×82pt 封套半露黑胶（480ms 物理换碟仪式）+ 右纯净双行曲目信息与贴底 3 键操控
                 HStack(alignment: .center, spacing: 16) {
                     DiscoverFmSleeveVinylStage(
+                        songKey: activeSong?.id ?? "",
                         coverUrl: activeSong?.coverUrl ?? "",
                         accent: style.accent,
                         isPlaying: isPlaying && sceneIsActive && !reduceMotion
@@ -2052,17 +2053,41 @@ internal struct PersonalFmAutoRefillTogglePill: View {
     }
 }
 
-/// 方形封套 + 右侧半露旋转黑胶舞台（总尺寸 120 × 82pt，前景 82pt 圆角封套 + 后景向右半露 76pt 旋转黑胶）。
+/// 方形封套 + 右侧半露旋转黑胶舞台（1:1 复刻 Android `PersonalFmStageCard.kt`：总尺寸 120 × 82pt，
+/// 切歌触发 480ms 物理换碟仪式：0–180ms 黑胶缩回封套 → 180ms 封套滑移换图 → 180–480ms 黑胶弹簧滑出就位）。
 internal struct DiscoverFmSleeveVinylStage: View {
+    @Environment(\.accessibilityReduceMotion) private var reducedMotion
+
+    var songKey: String = ""
     var coverUrl: String
     var accent: Color
     var isPlaying: Bool
 
+    @State private var displayedSongKey: String = ""
+    @State private var displayedCoverUrl: String = ""
+    @State private var isSwappingDisc: Bool = false
+
+    private var activeCover: String {
+        displayedCoverUrl.isEmpty ? coverUrl : displayedCoverUrl
+    }
+
+    private var vinylSlideOffsetX: CGFloat {
+        isSwappingDisc ? 16 : 42
+    }
+
+    private var vinylSlideScale: CGFloat {
+        isSwappingDisc ? 0.92 : 1.0
+    }
+
+    private var vinylSlideOpacity: Double {
+        isSwappingDisc ? 0.38 : 1.0
+    }
+
     var body: some View {
         ZStack(alignment: .leading) {
-            // 后景：向右半露黑胶唱片
-            TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !isPlaying)) { timeline in
-                let angle = isPlaying
+            // 后景：向右半露 45% 的黑胶唱片圆盘（切歌时缩回封套再滑出）
+            TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !(isPlaying && !isSwappingDisc))) { timeline in
+                let angle = (isPlaying && !isSwappingDisc)
                     ? (timeline.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 9.5) / 9.5) * 360.0
                     : 0.0
                 ZStack {
@@ -2079,8 +2104,8 @@ internal struct DiscoverFmSleeveVinylStage: View {
                                 endRadius: r
                             )
                         )
-                        for idx in 0 ... 8 {
-                            let grooveR = r * (0.44 + CGFloat(idx) * 0.056)
+                        for idx in 0 ... 10 {
+                            let grooveR = r * (0.42 + CGFloat(idx) * 0.052)
                             let groove = Path(ellipseIn: CGRect(x: center.x - grooveR, y: center.y - grooveR, width: grooveR * 2, height: grooveR * 2))
                             context.stroke(
                                 groove,
@@ -2088,10 +2113,25 @@ internal struct DiscoverFmSleeveVinylStage: View {
                                 lineWidth: 0.7
                             )
                         }
+                        context.fill(
+                            Path(ellipseIn: CGRect(x: center.x - r * 0.96, y: center.y - r * 0.96, width: r * 1.92, height: r * 1.92)),
+                            with: .conicGradient(
+                                Gradient(stops: [
+                                    .init(color: .clear, location: 0.00),
+                                    .init(color: Color.white.opacity(0.14), location: 0.09),
+                                    .init(color: .clear, location: 0.22),
+                                    .init(color: Color.white.opacity(0.08), location: 0.48),
+                                    .init(color: .clear, location: 0.64),
+                                    .init(color: Color.white.opacity(0.12), location: 0.92),
+                                    .init(color: .clear, location: 1.00)
+                                ]),
+                                center: center
+                            )
+                        )
                     }
 
                     DiscoverArtworkView(
-                        urlString: coverUrl,
+                        urlString: activeCover,
                         size: 28,
                         cornerRadius: 14,
                         fallbackIcon: "music.note",
@@ -2105,15 +2145,30 @@ internal struct DiscoverFmSleeveVinylStage: View {
                 .frame(width: 76, height: 76)
                 .rotationEffect(.degrees(angle))
             }
-            .offset(x: 42)
+            .scaleEffect(vinylSlideScale)
+            .opacity(vinylSlideOpacity)
+            .offset(x: vinylSlideOffsetX)
+            .animation(
+                reducedMotion ? .easeOut(duration: 0.12) : .spring(duration: 0.34, bounce: 0.12),
+                value: isSwappingDisc
+            )
 
-            // 前景：82pt 圆角方形唱片封套
+            // 前景：82pt 圆角方形唱片封套（切歌滑移切换 + 145° 斜向光泽）
             DiscoverArtworkView(
-                urlString: coverUrl,
+                urlString: activeCover,
                 size: 82,
                 cornerRadius: 15,
                 fallbackIcon: "radio.fill",
                 fallbackTint: accent
+            )
+            .id("\(displayedSongKey)|\(activeCover)")
+            .transition(
+                reducedMotion
+                    ? .opacity
+                    : .asymmetric(
+                        insertion: .move(edge: .trailing).combined(with: .scale(scale: 0.92)).combined(with: .opacity),
+                        removal: .move(edge: .leading).combined(with: .scale(scale: 0.94)).combined(with: .opacity)
+                    )
             )
             .overlay(
                 LinearGradient(
@@ -2125,8 +2180,39 @@ internal struct DiscoverFmSleeveVinylStage: View {
                 .allowsHitTesting(false)
             )
             .shadow(color: Color.black.opacity(0.28), radius: 8, x: 0, y: 4)
+            .animation(
+                reducedMotion ? .easeOut(duration: 0.12) : .spring(duration: 0.32, bounce: 0.12),
+                value: displayedSongKey
+            )
         }
         .frame(width: 120, height: 82, alignment: .leading)
+        .onAppear {
+            displayedSongKey = songKey
+            displayedCoverUrl = coverUrl
+        }
+        .task(id: "\(songKey)|\(coverUrl)") {
+            if displayedCoverUrl.isEmpty && !coverUrl.isEmpty {
+                displayedSongKey = songKey
+                displayedCoverUrl = coverUrl
+                return
+            }
+            guard songKey != displayedSongKey || coverUrl != displayedCoverUrl else { return }
+            if reducedMotion {
+                displayedSongKey = songKey
+                displayedCoverUrl = coverUrl
+                isSwappingDisc = false
+                return
+            }
+            // 480ms physical disc swap ceremony: 180ms retract + cover swap + 300ms slide out
+            isSwappingDisc = true
+            try? await Task.sleep(for: .milliseconds(180))
+            guard !Task.isCancelled else { return }
+            displayedSongKey = songKey
+            displayedCoverUrl = coverUrl
+            try? await Task.sleep(for: .milliseconds(300))
+            guard !Task.isCancelled else { return }
+            isSwappingDisc = false
+        }
     }
 }
 

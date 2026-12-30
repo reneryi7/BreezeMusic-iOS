@@ -74,6 +74,8 @@ public struct BreezeAdaptiveLayoutInfo: Hashable, Sendable {
     public let useTwoPaneDetailLayout: Bool
     public let useMasterDetailSettings: Bool
     public let isTabletLandscapePlayer: Bool
+    /// True on iPad standalone Discover windows (e.g., portrait / wide Split View `>= 680pt` outside `dualPaneHome`).
+    public let useWideStandaloneDiscover: Bool
     /// `nil` means unconstrained full-width (iPhone); non-nil caps centered floating mini-player width on iPad.
     public let miniPlayerMaxWidth: CGFloat?
     /// `nil` means unconstrained full-width; non-nil prevents overly wide text lines in portrait/medium iPad windows.
@@ -93,6 +95,7 @@ public struct BreezeAdaptiveLayoutInfo: Hashable, Sendable {
         useTwoPaneDetailLayout: Bool,
         useMasterDetailSettings: Bool,
         isTabletLandscapePlayer: Bool,
+        useWideStandaloneDiscover: Bool = false,
         miniPlayerMaxWidth: CGFloat?,
         singleColumnMaxWidth: CGFloat?,
         horizontalContentPadding: CGFloat,
@@ -109,6 +112,7 @@ public struct BreezeAdaptiveLayoutInfo: Hashable, Sendable {
         self.useTwoPaneDetailLayout = useTwoPaneDetailLayout
         self.useMasterDetailSettings = useMasterDetailSettings
         self.isTabletLandscapePlayer = isTabletLandscapePlayer
+        self.useWideStandaloneDiscover = useWideStandaloneDiscover
         self.miniPlayerMaxWidth = miniPlayerMaxWidth
         self.singleColumnMaxWidth = singleColumnMaxWidth
         self.horizontalContentPadding = horizontalContentPadding
@@ -148,6 +152,7 @@ public struct BreezeAdaptiveLayoutInfo: Hashable, Sendable {
                 useTwoPaneDetailLayout: false,
                 useMasterDetailSettings: false,
                 isTabletLandscapePlayer: false,
+                useWideStandaloneDiscover: false,
                 miniPlayerMaxWidth: nil,
                 singleColumnMaxWidth: nil,
                 horizontalContentPadding: 16,
@@ -184,6 +189,7 @@ public struct BreezeAdaptiveLayoutInfo: Hashable, Sendable {
         let useTwoPaneDetail = isLandscape && safeWidth >= 820 && safeHeight >= 440 && !isCompactHorizontalHint
         let useMasterDetailSettings = isLandscape && safeWidth >= 760 && !isCompactHorizontalHint
         let isTabletLandscapePlayer = isLandscape && safeWidth >= 680 && safeHeight >= 440 && !isCompactHorizontalHint
+        let useWideStandaloneDiscover = navigationMode != .dualPaneHome && safeWidth >= 680 && !isCompactHorizontalHint
 
         let miniPlayerMaxWidth: CGFloat
         switch widthClass {
@@ -227,6 +233,7 @@ public struct BreezeAdaptiveLayoutInfo: Hashable, Sendable {
             useTwoPaneDetailLayout: useTwoPaneDetail,
             useMasterDetailSettings: useMasterDetailSettings,
             isTabletLandscapePlayer: isTabletLandscapePlayer,
+            useWideStandaloneDiscover: useWideStandaloneDiscover,
             miniPlayerMaxWidth: miniPlayerMaxWidth,
             singleColumnMaxWidth: singleColumnMaxWidth,
             horizontalContentPadding: horizontalPadding,

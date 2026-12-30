@@ -19,7 +19,7 @@ constexpr std::array<float, 14> kProbeFreqsHz = {
     500.0f, 1000.0f, 2750.0f, 4000.0f, 8000.0f, 12500.0f, 16000.0f
 };
 
-inline bool hasActiveEffectStage(const BreezeDspParams &p) noexcept {
+inline bool hasActiveNonConvolverEffectStage(const BreezeDspParams &p) noexcept {
     if (!p.effectEnabled) {
         return false;
     }
@@ -41,6 +41,9 @@ inline bool hasActiveEffectStage(const BreezeDspParams &p) noexcept {
     if (std::isfinite(p.preampDb) && std::abs(p.preampDb) >= 0.04f) {
         return true;
     }
+    if (p.loudnessGainMb >= 10) {
+        return true;
+    }
     if (p.bassBoost > 0 || p.bassPunch > 0 || p.transientAttack > 0) {
         return true;
     }
@@ -51,6 +54,16 @@ inline bool hasActiveEffectStage(const BreezeDspParams &p) noexcept {
         return true;
     }
     if (p.reverbMode >= 1U && p.reverbMode <= 6U && p.reverbWet > 0) {
+        return true;
+    }
+    return false;
+}
+
+inline bool hasActiveEffectStage(const BreezeDspParams &p) noexcept {
+    if (hasActiveNonConvolverEffectStage(p)) {
+        return true;
+    }
+    if (p.effectEnabled && p.convolverEnabled && p.irsWetMix > 0) {
         return true;
     }
     return false;
@@ -148,6 +161,7 @@ BreezeDspParams makeDefaultDspParams() noexcept {
     p.highPassCutoffHz = 0;
     p.lowPassCutoffHz = 20000;
     p.preampDb = 0.0f;
+    p.loudnessGainMb = 0;
     p.channelBalance = 0.0f;
     p.antiClipEnabled = true;
     p.eqLoudnessEnabled = false;
@@ -175,6 +189,9 @@ BreezeDspParams makeDefaultDspParams() noexcept {
     p.reverbPreDelayMs = 18;
     p.reverbDamp = 35;
 
+    p.convolverEnabled = false;
+    p.irsWetMix = 850;
+
     p.carCabinActive = false;
     p.carLeftItdDelayMs = 0.0f;
     p.carRightDistanceTrimDb = 0.0f;
@@ -186,8 +203,8 @@ BreezeDspParams makeDefaultDspParams() noexcept {
     return p;
 }
 
-bool isParamsPureBypass(const BreezeDspParams &p) noexcept {
-    if (hasActiveEffectStage(p)) {
+inline bool isParamsNonConvolverPureBypass(const BreezeDspParams &p) noexcept {
+    if (hasActiveNonConvolverEffectStage(p)) {
         return false;
     }
     if (hasActiveCarCabinStage(p)) {
@@ -206,6 +223,13 @@ bool isParamsPureBypass(const BreezeDspParams &p) noexcept {
         return false;
     }
     return true;
+}
+
+bool isParamsPureBypass(const BreezeDspParams &p) noexcept {
+    if (p.effectEnabled && p.convolverEnabled && p.irsWetMix > 0) {
+        return false;
+    }
+    return isParamsNonConvolverPureBypass(p);
 }
 
 void computePeqResponseDb(
@@ -309,11 +333,105 @@ BreezeDspEngine::BreezeDspEngine(double initialSampleRate) noexcept
 }
 
 void BreezeDspEngine::configure(double sampleRate) noexcept {
+    double nextSr = sampleRate_.load(std::memory_order_relaxed);
     if (sampleRate > 0.0 && std::isfinite(sampleRate)) {
-        const double sr = sanitizeSampleRate(sampleRate);
-        sampleRate_.store(sr, std::memory_order_release);
+        nextSr = sanitizeSampleRate(sampleRate);
+        sampleRate_.store(nextSr, std::memory_order_release);
+    }
+    // Control-thread only: re-precompute active IR for new sample rate if loaded
+    {
+        std::lock_guard<std::mutex> lock(irControlMutex_);
+        if (!rawIrLeft_.empty() && rawIrSampleRateHz_ >= 8000.0) {
+            const uint64_t rev = ++irRevisionCounter_;
+            auto spectra = PartitionedFftConvolver::precompute(
+                rawIrLeft_.data(),
+                rawIrRight_.empty() ? rawIrLeft_.data() : rawIrRight_.data(),
+                static_cast<uint32_t>(rawIrLeft_.size()),
+                rawIrSampleRateHz_,
+                nextSr,
+                rev
+            );
+            convolver_.publishSpectra(std::move(spectra));
+        }
     }
     reset();
+}
+
+bool BreezeDspEngine::setImpulseResponse(
+    const float *leftTaps,
+    const float *rightTaps,
+    uint32_t tapCount,
+    double irSampleRateHz
+) {
+    if (leftTaps == nullptr || tapCount == 0U || !std::isfinite(irSampleRateHz) || irSampleRateHz < 8000.0) {
+        clearImpulseResponse();
+        return false;
+    }
+    const double targetSr = sampleRate_.load(std::memory_order_acquire);
+    const float *effectiveRight = (rightTaps != nullptr) ? rightTaps : leftTaps;
+
+    std::lock_guard<std::mutex> lock(irControlMutex_);
+    const uint64_t rev = ++irRevisionCounter_;
+    auto spectra = PartitionedFftConvolver::precompute(
+        leftTaps,
+        effectiveRight,
+        tapCount,
+        irSampleRateHz,
+        targetSr,
+        rev
+    );
+    if (spectra == nullptr) {
+        rawIrLeft_.clear();
+        rawIrRight_.clear();
+        rawIrSampleRateHz_ = 0.0;
+        convolver_.publishSpectra(nullptr);
+        return false;
+    }
+    rawIrLeft_.assign(leftTaps, leftTaps + tapCount);
+    rawIrRight_.assign(effectiveRight, effectiveRight + tapCount);
+    rawIrSampleRateHz_ = irSampleRateHz;
+    convolver_.publishSpectra(std::move(spectra));
+    return true;
+}
+
+void BreezeDspEngine::clearImpulseResponse() noexcept {
+    std::lock_guard<std::mutex> lock(irControlMutex_);
+    rawIrLeft_.clear();
+    rawIrRight_.clear();
+    rawIrSampleRateHz_ = 0.0;
+    ++irRevisionCounter_;
+    convolver_.publishSpectra(nullptr);
+}
+
+bool BreezeDspEngine::hasImpulseResponse() const noexcept {
+    return convolver_.hasPublishedSpectra();
+}
+
+void BreezeDspEngine::requestAntiPopFadeIn(int32_t durationMs) noexcept {
+    const int32_t clamped = clampInt32(durationMs, 20, 160);
+    pendingAntiPopFadeMs_.store(clamped, std::memory_order_release);
+}
+
+void BreezeDspEngine::armCrossfadeGain(bool fadeIn, int32_t durationMs) noexcept {
+    const uint32_t clampedMs = static_cast<uint32_t>(clampInt32(durationMs, 50, 15000));
+    const uint64_t modeBits = fadeIn ? 2ULL : 3ULL;
+    uint64_t prev = crossfadeCommand_.load(std::memory_order_relaxed);
+    uint64_t next = 0ULL;
+    do {
+        const uint64_t nextSeq = ((prev >> 34U) + 1ULL) & 0x3FFFFFFFULL;
+        const uint64_t safeSeq = (nextSeq == 0ULL) ? 1ULL : nextSeq;
+        next = (safeSeq << 34U) | (modeBits << 32U) | static_cast<uint64_t>(clampedMs);
+    } while (!crossfadeCommand_.compare_exchange_weak(prev, next, std::memory_order_release, std::memory_order_relaxed));
+}
+
+void BreezeDspEngine::clearCrossfadeGain() noexcept {
+    uint64_t prev = crossfadeCommand_.load(std::memory_order_relaxed);
+    uint64_t next = 0ULL;
+    do {
+        const uint64_t nextSeq = ((prev >> 34U) + 1ULL) & 0x3FFFFFFFULL;
+        const uint64_t safeSeq = (nextSeq == 0ULL) ? 1ULL : nextSeq;
+        next = (safeSeq << 34U) | (1ULL << 32U);
+    } while (!crossfadeCommand_.compare_exchange_weak(prev, next, std::memory_order_release, std::memory_order_relaxed));
 }
 
 void BreezeDspEngine::reset() noexcept {
@@ -365,6 +483,9 @@ void BreezeDspEngine::resetStateInternal() noexcept {
     lastSpectralDuckCutDb_ = 0.0;
 
     stereoReverb_.resetAll();
+    convolver_.resetStateRT();
+    antiPopFadeRemainingFrames_ = 0U;
+    antiPopFadeTotalFrames_ = 0U;
 
     currentDuckEnvelope_ = sanitizeAndClampDouble(
         static_cast<double>(activeParams_.playbackDuckGain), 0.10, 1.0, 1.0
@@ -378,6 +499,8 @@ void BreezeDspEngine::resetStateInternal() noexcept {
     wetMixStepPerFrame_ = 0.0;
     lastCarCabinActiveForXfade_ = false;
     lastSpatialStageActiveForXfade_ = false;
+    lastConvolverActiveForXfade_ = false;
+    cachedIrsWetForXfade_ = 0.0;
     cachedAntiClipForXfade_ = false;
     cachedCarRightGainForXfade_ = 1.0;
     cachedPhaseStepForXfade_ = 0.0;
@@ -401,7 +524,9 @@ bool BreezeDspEngine::isBypassed() const noexcept {
 }
 
 void BreezeDspEngine::updateParams(const BreezeDspParams &params) noexcept {
-    paramsPureBypass_.store(isParamsPureBypass(params), std::memory_order_release);
+    paramsNonConvolverPureBypass_.store(isParamsNonConvolverPureBypass(params), std::memory_order_release);
+    const bool convolverReq = params.effectEnabled && params.convolverEnabled && params.irsWetMix > 0;
+    paramsConvolverRequested_.store(convolverReq, std::memory_order_release);
     paramBuffer_.publish(params);
 }
 
@@ -409,7 +534,13 @@ bool BreezeDspEngine::isPureBypass() const noexcept {
     if (bypassed_.load(std::memory_order_acquire)) {
         return true;
     }
-    return paramsPureBypass_.load(std::memory_order_acquire);
+    if (!paramsNonConvolverPureBypass_.load(std::memory_order_acquire)) {
+        return false;
+    }
+    if (paramsConvolverRequested_.load(std::memory_order_acquire) && convolver_.hasPublishedSpectra()) {
+        return false;
+    }
+    return true;
 }
 
 void BreezeDspEngine::setTelemetryEnabled(bool enabled) noexcept {
@@ -476,6 +607,9 @@ void BreezeDspEngine::clearTransientState() noexcept {
     limiterEnvelope_ = 0.0;
     smoothLeftGain_ = 1.0;
     smoothRightGain_ = 1.0;
+    convolver_.resetStateRT();
+    lastConvolverActiveForXfade_ = false;
+    cachedIrsWetForXfade_ = 0.0;
     cachedAntiClipForXfade_ = false;
     cachedCarRightGainForXfade_ = 1.0;
     cachedPhaseStepForXfade_ = 0.0;
@@ -759,12 +893,15 @@ void BreezeDspEngine::updateDspCoefficients(const BreezeDspParams &params, doubl
     const double preampDb = dspActive
         ? sanitizeAndClampDouble(static_cast<double>(params.preampDb), -12.0, 12.0, 0.0)
         : 0.0;
+    const double loudnessDb = dspActive
+        ? clampDouble(static_cast<double>(params.loudnessGainMb) / 100.0, 0.0, 15.0) * 0.45
+        : 0.0;
     const double totalBoostPeakDb = maxCascadeBoostDb + std::max(0.0, preampDb) + std::max(0.0, replayGainDb);
     const double headroomPadDb = (params.antiClipEnabled && totalBoostPeakDb > 3.2)
         ? -clampDouble((totalBoostPeakDb - 3.2) * 0.36, 0.0, 3.2)
         : 0.0;
 
-    const double netGainDb = clampDouble(preampDb + replayGainDb + headroomPadDb, -15.0, 9.0);
+    const double netGainDb = clampDouble(preampDb + loudnessDb + replayGainDb + headroomPadDb, -15.0, 9.0);
     cachedLinearPreampGain_ = std::pow(10.0, netGainDb / 20.0);
 
     // Compact active 64-bit Biquad cascade (zero wasted multiply-adds on bypassed bands)
@@ -887,10 +1024,83 @@ void BreezeDspEngine::processNonInterleavedF32(
         return;
     }
 
-    // Wait-free atomic snapshot consume
+    // Consume pending anti-pop fade-in and equal-power crossfade gain commands (lock-free)
+    const int32_t reqFadeMs = pendingAntiPopFadeMs_.exchange(0, std::memory_order_acquire);
+    if (reqFadeMs > 0) {
+        const uint32_t totalFrames = std::max<uint32_t>(
+            16U, static_cast<uint32_t>((sampleRate * static_cast<double>(reqFadeMs)) / 1000.0)
+        );
+        antiPopFadeTotalFrames_ = totalFrames;
+        antiPopFadeRemainingFrames_ = totalFrames;
+    }
+
+    const uint64_t xfCmd = crossfadeCommand_.load(std::memory_order_acquire);
+    const uint64_t xfSeq = xfCmd >> 34U;
+    if (xfSeq != 0ULL && xfSeq != lastConsumedCrossfadeSeq_) {
+        lastConsumedCrossfadeSeq_ = xfSeq;
+        const uint32_t mode = static_cast<uint32_t>((xfCmd >> 32U) & 0x3U);
+        const uint32_t durMs = static_cast<uint32_t>(xfCmd & 0xFFFFFFFFULL);
+        if (mode == 1U) {
+            crossfadeModeRT_ = 0;
+            crossfadeFrameCursor_ = 0U;
+            crossfadeTotalFrames_ = 0U;
+        } else if (mode == 2U || mode == 3U) {
+            crossfadeModeRT_ = (mode == 2U) ? 1 : 2;
+            crossfadeFrameCursor_ = 0U;
+            crossfadeTotalFrames_ = std::max<uint32_t>(
+                16U, static_cast<uint32_t>((sampleRate * static_cast<double>(durMs)) / 1000.0)
+            );
+        }
+    }
+
+    auto applyPostEnvelopesToFloatChannels = [&]() noexcept {
+        const bool doAntiPop = (antiPopFadeRemainingFrames_ > 0U && antiPopFadeTotalFrames_ > 0U);
+        const bool doCrossfade = (crossfadeModeRT_ != 0);
+        if (!doAntiPop && !doCrossfade) {
+            return;
+        }
+        for (uint32_t i = 0U; i < frameCount; ++i) {
+            double gain = 1.0;
+            if (antiPopFadeRemainingFrames_ > 0U && antiPopFadeTotalFrames_ > 0U) {
+                const uint32_t elapsed = antiPopFadeTotalFrames_ - antiPopFadeRemainingFrames_;
+                const double t = static_cast<double>(elapsed) / static_cast<double>(antiPopFadeTotalFrames_);
+                gain *= 0.5 * (1.0 - std::cos(kPi * t));
+                --antiPopFadeRemainingFrames_;
+            }
+            if (crossfadeModeRT_ == 1) {
+                if (crossfadeFrameCursor_ >= crossfadeTotalFrames_) {
+                    crossfadeModeRT_ = 0;
+                } else {
+                    const double t = static_cast<double>(crossfadeFrameCursor_) / static_cast<double>(crossfadeTotalFrames_);
+                    gain *= std::sin(t * (kPi * 0.5));
+                    ++crossfadeFrameCursor_;
+                }
+            } else if (crossfadeModeRT_ == 2) {
+                if (crossfadeFrameCursor_ >= crossfadeTotalFrames_) {
+                    crossfadeModeRT_ = 3;
+                    gain = 0.0;
+                } else {
+                    const double t = static_cast<double>(crossfadeFrameCursor_) / static_cast<double>(crossfadeTotalFrames_);
+                    gain *= std::cos(t * (kPi * 0.5));
+                    ++crossfadeFrameCursor_;
+                }
+            } else if (crossfadeModeRT_ == 3) {
+                gain = 0.0;
+            }
+            if (leftChannel != nullptr) {
+                leftChannel[i] = sanitizeSampleFloat(static_cast<float>(static_cast<double>(leftChannel[i]) * gain));
+            }
+            if (rightChannel != nullptr) {
+                rightChannel[i] = sanitizeSampleFloat(static_cast<float>(static_cast<double>(rightChannel[i]) * gain));
+            }
+        }
+    };
+
+    // Wait-free atomic snapshot consume + wait-free IR sync
     if (paramBuffer_.consumeIfUpdated(activeParams_)) {
         coeffsDirty_ = true;
     }
+    const bool convolverReady = convolver_.syncPendingSpectraRT();
 
     ensureTimeConstantsForRate(sampleRate);
 
@@ -899,7 +1109,8 @@ void BreezeDspEngine::processNonInterleavedF32(
     const double balance = sanitizeAndClampDouble(static_cast<double>(params.channelBalance), -1.0, 1.0, 0.0);
     const double replayGainDb = sanitizeAndClampDouble(static_cast<double>(params.trackReplayGainDb), -15.0, 12.0, 0.0);
     const bool hasReplayGain = std::abs(replayGainDb) >= 0.05;
-    const bool dspActive = hasActiveEffectStage(params);
+    const bool convolverStageActive = params.effectEnabled && params.convolverEnabled && convolverReady && params.irsWetMix > 0;
+    const bool dspActive = hasActiveNonConvolverEffectStage(params) || convolverStageActive;
     const bool carCabinActive = hasActiveCarCabinStage(params);
     const bool eqLoudnessComp = params.eqLoudnessEnabled;
     const bool volNorm = params.volumeNormalizationEnabled;
@@ -942,6 +1153,7 @@ void BreezeDspEngine::processNonInterleavedF32(
 
         sanitizeChannelNonFiniteOnly(leftChannel, frameCount);
         sanitizeChannelNonFiniteOnly(rightChannel, frameCount);
+        applyPostEnvelopesToFloatChannels();
         return;
     }
 
@@ -1033,6 +1245,20 @@ void BreezeDspEngine::processNonInterleavedF32(
     const bool hasReverbStage = stereoReverb_.isActive();
     const bool hasCarItdStage = isStereo && (activeCarLeftItdDelaySamples_ > 0U);
     const bool hasNavDuckFilter = !navSpectralDuckFilter_.isBypass();
+    const bool runConvolverStage = convolverStageActive ||
+        (fadingOutFromFullDsp && lastConvolverActiveForXfade_ && convolver_.isActiveRT());
+    const double irsTargetWet = convolverStageActive
+        ? clampDouble(static_cast<double>(clampInt32(params.irsWetMix, 0, 1000)) / 1000.0, 0.0, 1.0)
+        : cachedIrsWetForXfade_;
+    if (convolverStageActive) {
+        lastConvolverActiveForXfade_ = true;
+        cachedIrsWetForXfade_ = irsTargetWet;
+    } else if (!fadingOutFromFullDsp) {
+        lastConvolverActiveForXfade_ = false;
+        cachedIrsWetForXfade_ = 0.0;
+        convolver_.primeWetMixRT(0.0);
+    }
+    const double irsWetRampStep = 1.0 / std::max(1.0, sampleRate * 0.032);
 
     const double rotCosStep = hasRotationStage ? std::cos(phaseStep) : 1.0;
     const double rotSinStep = hasRotationStage ? std::sin(phaseStep) : 0.0;
@@ -1229,6 +1455,17 @@ void BreezeDspEngine::processNonInterleavedF32(
                 }
             }
 
+            // 6.5 513-bin Hermitian half-spectrum UPOLS stereo FFT convolver (.irs/.wav)
+            if (runConvolverStage) {
+                convolver_.processBlockStereoRT(
+                    blockL_.data(),
+                    blockR_.data(),
+                    n,
+                    irsTargetWet,
+                    irsWetRampStep
+                );
+            }
+
             // 7. Stereo Schroeder Reverb
             if (hasReverbStage) {
                 stereoReverb_.processBlockStereo(blockL_.data(), blockR_.data(), n);
@@ -1309,6 +1546,8 @@ void BreezeDspEngine::processNonInterleavedF32(
         offset += n;
         remaining -= n;
     }
+
+    applyPostEnvelopesToFloatChannels();
 
     if (fadingOutFromFullDsp && currentWetMix_ <= 1e-6) {
         clearTransientState();

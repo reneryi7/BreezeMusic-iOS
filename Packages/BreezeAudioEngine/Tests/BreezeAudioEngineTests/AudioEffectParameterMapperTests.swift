@@ -156,4 +156,18 @@ final class AudioEffectParameterMapperTests: XCTestCase {
         let standaloneParams = AudioEffectParameterMapper.mapAmbientParams(state: standaloneState, isMusicPlaying: false)
         XCTAssertTrue(standaloneParams.masterEnabled, "Standalone mode must keep ambient running when music is paused")
     }
+
+    func testLoudnessGainMbMappingClampingAndPureBypass() {
+        var config = AudioEffectConfig(isEnabled: true, loudnessGainMb: 0)
+        XCTAssertTrue(AudioEffectParameterMapper.isPureBypass(config: config))
+
+        config.loudnessGainMb = 800
+        let mapped = AudioEffectParameterMapper.mapDspParams(config: config)
+        XCTAssertEqual(mapped.loudnessGainMb, 800)
+        XCTAssertFalse(AudioEffectParameterMapper.isPureBypass(config: config))
+
+        config.loudnessGainMb = 9_999
+        let clamped = AudioEffectParameterMapper.mapDspParams(config: config)
+        XCTAssertEqual(clamped.loudnessGainMb, 1_500)
+    }
 }

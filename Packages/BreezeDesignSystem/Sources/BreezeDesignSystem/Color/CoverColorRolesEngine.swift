@@ -28,23 +28,20 @@ private enum TonalLuminanceMath {
         }
         return min(max(903.296 * clamped, 0.0), 100.0)
     }
-
-    static func hsvRelativeLuminance(hue: Double, saturation: Double, value: Double) -> Double {
-        let color = SRGBColor(hue: hue, saturation: saturation, value: value)
-        return OKLabColorMath.relativeLuminance(of: color)
-    }
 }
 
 // MARK: - CoverTonalPalette (13-Level CIE L* Tone 0..100)
 
-/// 13-level tonal palette (`Tone 0 ... 100`) preserving the cover seed's hue (`ΔHue = 0°`)
-/// while aligning each tone to CIE L* relative perceptual luminance.
+/// 13-level constant-hue OKLCH tonal palette (`Tone 0 ... 100`) preserving the cover seed's perceived
+/// OKLCH hue (`ΔH_oklch = 0°`), keeping achromatic/low-chroma covers faithful via C1 continuous curve,
+/// and aligning each tone to CIE L* relative perceptual luminance.
 public struct CoverTonalPalette: Hashable, Sendable {
     public static let standardTones: [Int] = [0, 10, 20, 30, 40, 50, 60, 70, 80, 90, 95, 99, 100]
 
     public let seedSRGB: SRGBColor
     public let hue: Double
     public let seedSaturation: Double
+    public let seedOklch: OKLCHColor
 
     // Pre-resolved canonical 13 tones
     public let tone0SRGB: SRGBColor
@@ -84,26 +81,28 @@ public struct CoverTonalPalette: Hashable, Sendable {
     public init(seed: SRGBColor, hue: Double, seedSaturation: Double) {
         let cleanH = ((hue.truncatingRemainder(dividingBy: 360.0)) + 360.0).truncatingRemainder(dividingBy: 360.0)
         let cleanS = OKLabColorMath.clamp01(seedSaturation)
+        let oklch = OKLabColorMath.srgbToOklch(seed)
         self.seedSRGB = seed
         self.hue = cleanH
         self.seedSaturation = cleanS
+        self.seedOklch = oklch
 
         self.tone0SRGB = .black
-        self.tone10SRGB = Self.computeTone(10, hue: cleanH, seedSaturation: cleanS)
-        self.tone20SRGB = Self.computeTone(20, hue: cleanH, seedSaturation: cleanS)
-        self.tone30SRGB = Self.computeTone(30, hue: cleanH, seedSaturation: cleanS)
-        self.tone40SRGB = Self.computeTone(40, hue: cleanH, seedSaturation: cleanS)
-        self.tone50SRGB = Self.computeTone(50, hue: cleanH, seedSaturation: cleanS)
-        self.tone60SRGB = Self.computeTone(60, hue: cleanH, seedSaturation: cleanS)
-        self.tone70SRGB = Self.computeTone(70, hue: cleanH, seedSaturation: cleanS)
-        self.tone80SRGB = Self.computeTone(80, hue: cleanH, seedSaturation: cleanS)
-        self.tone90SRGB = Self.computeTone(90, hue: cleanH, seedSaturation: cleanS)
-        self.tone95SRGB = Self.computeTone(95, hue: cleanH, seedSaturation: cleanS)
-        self.tone99SRGB = Self.computeTone(99, hue: cleanH, seedSaturation: cleanS)
+        self.tone10SRGB = Self.computeToneOklch(10, seedOklch: oklch)
+        self.tone20SRGB = Self.computeToneOklch(20, seedOklch: oklch)
+        self.tone30SRGB = Self.computeToneOklch(30, seedOklch: oklch)
+        self.tone40SRGB = Self.computeToneOklch(40, seedOklch: oklch)
+        self.tone50SRGB = Self.computeToneOklch(50, seedOklch: oklch)
+        self.tone60SRGB = Self.computeToneOklch(60, seedOklch: oklch)
+        self.tone70SRGB = Self.computeToneOklch(70, seedOklch: oklch)
+        self.tone80SRGB = Self.computeToneOklch(80, seedOklch: oklch)
+        self.tone90SRGB = Self.computeToneOklch(90, seedOklch: oklch)
+        self.tone95SRGB = Self.computeToneOklch(95, seedOklch: oklch)
+        self.tone99SRGB = Self.computeToneOklch(99, seedOklch: oklch)
         self.tone100SRGB = .white
     }
 
-    /// Computes any tone `0 ... 100` preserving the locked seed hue and aligning perceptual luminance.
+    /// Computes any tone `0 ... 100` preserving constant OKLCH perceived hue (`ΔH_oklch = 0°`).
     public func toneSRGB(_ targetTone: Int) -> SRGBColor {
         switch targetTone {
         case ...0: return tone0SRGB
@@ -120,7 +119,7 @@ public struct CoverTonalPalette: Hashable, Sendable {
         case 99: return tone99SRGB
         case 100...: return tone100SRGB
         default:
-            return Self.computeTone(targetTone, hue: hue, seedSaturation: seedSaturation)
+            return Self.computeToneOklch(targetTone, seedOklch: seedOklch)
         }
     }
 
@@ -128,81 +127,60 @@ public struct CoverTonalPalette: Hashable, Sendable {
         toneSRGB(targetTone).swiftUIColor
     }
 
-    private static func computeTone(_ targetTone: Int, hue cleanH: Double, seedSaturation: Double) -> SRGBColor {
+    private static func computeToneOklch(_ targetTone: Int, seedOklch: OKLCHColor) -> SRGBColor {
         let clampedTone = min(max(targetTone, 0), 100)
         if clampedTone <= 0 { return .black }
         if clampedTone >= 100 { return .white }
 
         let targetY = TonalLuminanceMath.toneToRelativeLuminance(clampedTone)
+        let c0 = seedOklch.c
 
-        // Achromatic / near-neutral covers stay neutral without saturation jumps
-        if seedSaturation <= 0.04 {
-            let cleanS = OKLabColorMath.clamp01(seedSaturation)
-            var lowV = 0.0
-            var highV = 1.0
-            for _ in 0 ..< 14 {
-                let midV = (lowV + highV) * 0.5
-                if TonalLuminanceMath.hsvRelativeLuminance(hue: cleanH, saturation: cleanS, value: midV) < targetY {
-                    lowV = midV
-                } else {
-                    highV = midV
-                }
-            }
-            return SRGBColor(hue: cleanH, saturation: cleanS, value: (lowV + highV) * 0.5)
+        // Pure neutral grayscale: exact a = b = 0 analytic cube root, zero hue drift
+        if c0 <= 1e-4 {
+            let neutralL = OKLabColorMath.clamp01(cbrt(targetY))
+            return OKLabColorMath.oklabToSrgb(OKLabColor(l: neutralL, a: 0.0, b: 0.0))
         }
 
-        // Smooth low-chroma fidelity curve below 0.42 avoids saturation cliff at 0.04,
-        // while vibrant seeds anchor into [0.48, 0.88] with soda-water dilution at high tones.
-        let baseSat: Double
-        if seedSaturation < 0.42 {
-            let t = (seedSaturation - 0.04) / (0.42 - 0.04)
-            baseSat = 0.04 + (0.48 - 0.04) * t
+        let hRad = seedOklch.hDeg * (.pi / 180.0)
+        let cosH = cos(hRad)
+        let sinH = sin(hRad)
+
+        let targetChroma: Double
+        if c0 <= 0.014 {
+            // Ultra-low-chroma silver/warm-cool monochrome cover: stay faithfully neutral
+            targetChroma = c0
         } else {
-            baseSat = min(max(seedSaturation, 0.48), 0.88)
-        }
-
-        let maxSatForTone: Double
-        if clampedTone >= 99 {
-            maxSatForTone = min(baseSat, 0.08)
-        } else if clampedTone >= 95 {
-            maxSatForTone = min(baseSat, 0.22)
-        } else if clampedTone >= 90 {
-            maxSatForTone = min(baseSat, 0.42)
-        } else if clampedTone >= 80 {
-            maxSatForTone = min(baseSat, 0.66)
-        } else {
-            maxSatForTone = baseSat
-        }
-
-        let fullValY = TonalLuminanceMath.hsvRelativeLuminance(hue: cleanH, saturation: maxSatForTone, value: 1.0)
-
-        if targetY <= fullValY {
-            var lowV = 0.0
-            var highV = 1.0
-            for _ in 0 ..< 14 {
-                let midV = (lowV + highV) * 0.5
-                let y = TonalLuminanceMath.hsvRelativeLuminance(hue: cleanH, saturation: maxSatForTone, value: midV)
-                if y < targetY {
-                    lowV = midV
-                } else {
-                    highV = midV
-                }
+            // C1 continuous low-chroma curve (0.014 -> 0.095) eliminating any saturation cliff
+            let t = OKLabColorMath.smoothstep(0.014, 0.095, c0)
+            let baseC = min(c0 * (1.0 + 0.14 * t), 0.195)
+            if clampedTone >= 99 {
+                targetChroma = min(baseC, 0.018)
+            } else if clampedTone >= 95 {
+                targetChroma = min(baseC, 0.045)
+            } else if clampedTone >= 90 {
+                targetChroma = min(baseC, 0.088)
+            } else if clampedTone >= 80 {
+                targetChroma = min(baseC, 0.145)
+            } else {
+                targetChroma = baseC
             }
-            return SRGBColor(hue: cleanH, saturation: maxSatForTone, value: (lowV + highV) * 0.5)
-        } else {
-            var lowS = 0.0
-            var highS = maxSatForTone
-            for _ in 0 ..< 14 {
-                let midS = (lowS + highS) * 0.5
-                let y = TonalLuminanceMath.hsvRelativeLuminance(hue: cleanH, saturation: midS, value: 1.0)
-                if y < targetY {
-                    highS = midS
-                } else {
-                    lowS = midS
-                }
-            }
-            return SRGBColor(hue: cleanH, saturation: (lowS + highS) * 0.5, value: 1.0)
         }
+
+        var loL = 0.0
+        var hiL = 1.0
+        for _ in 0 ..< 13 {
+            let midL = (loL + hiL) * 0.5
+            let clampedC = min(targetChroma, OKLabColorMath.maxSrgbChromaAtOklabL(l: midL, cosH: cosH, sinH: sinH) * 0.96)
+            let y = OKLabColorMath.oklabRelativeLuminanceFast(l: midL, a: clampedC * cosH, b: clampedC * sinH)
+            if y < targetY {
+                loL = midL
+            } else {
+                hiL = midL
+            }
+        }
+        let finalL = (loL + hiL) * 0.5
+        let finalC = min(targetChroma, OKLabColorMath.maxSrgbChromaAtOklabL(l: finalL, cosH: cosH, sinH: sinH) * 0.96)
+        return OKLabColorMath.oklabToSrgb(OKLabColor(l: finalL, a: finalC * cosH, b: finalC * sinH))
     }
 }
 

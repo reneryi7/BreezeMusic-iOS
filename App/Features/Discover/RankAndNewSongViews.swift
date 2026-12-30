@@ -7,6 +7,7 @@ import SwiftUI
 /// 65 席官方巅峰榜 5 大分类广场 + 榜单详情页（6 年历史期数回溯 · 排名升降趋势 / NEW 徽章 · 无上限增量分页 · 全部播放）。
 public struct RankSquareAndDetailView: View {
     @Environment(\.breezeThemePalette) private var palette
+    @Environment(\.breezeIsEnglishUI) private var isEnglish
     @Environment(\.breezeAdaptiveLayout) private var adaptiveLayout
     @Environment(\.breezeBottomContentInset) private var bottomContentInset
     @Environment(\.accessibilityReduceMotion) private var reducedMotion
@@ -38,6 +39,13 @@ public struct RankSquareAndDetailView: View {
     @State private var detailLoadingMore: Bool = false
     @State private var detailSearchText: String = ""
     @State private var detailIntroExpanded: Bool = false
+    @State private var showRankIntroPopup: Bool = false
+    @State private var detailScrollOffsetPt: CGFloat = 0
+    @State private var detailCoverPalette = BreezeDetailCoverPaletteModel(
+        fallbackDominant: SRGBColor(rgbHex: 0xF59E0B),
+        fallbackSecondary: SRGBColor(rgbHex: 0xFF6B6B),
+        fallbackTertiary: SRGBColor(rgbHex: 0x6C8CFF)
+    )
     @State private var detailLoadGeneration: Int = 0
 
     // 6-Year Volume Archive State
@@ -48,7 +56,24 @@ public struct RankSquareAndDetailView: View {
     @State private var showAllRanksPickerSheet: Bool = false
 
     private static let topAnchorId = "rank_screen_top_anchor"
+    private static let detailScrollSpaceName = "rank_detail_scroll_space"
     private static let detailPageSize = 100
+
+    private var activeDetailCoverURL: String {
+        guard let rank = currentRank else { return "" }
+        return rank.coverUrl.isEmpty ? (detailSongs.first?.coverUrl ?? "") : rank.coverUrl
+    }
+
+    private var isDetailTopBarScrolled: Bool {
+        currentRank != nil && detailScrollOffsetPt > 130
+    }
+
+    private var showDetailCollapsedPlayPill: Bool {
+        currentRank != nil
+            && !adaptiveLayout.useTwoPaneDetailLayout
+            && detailScrollOffsetPt > 220
+            && !filteredDetailSongs.isEmpty
+    }
 
     public init(
         viewModel: DiscoverViewModel,
@@ -85,7 +110,7 @@ public struct RankSquareAndDetailView: View {
             byCategory = viewModel.ranks
         } else {
             byCategory = viewModel.ranks.filter {
-                ($0.category.isEmpty ? "特色分类" : $0.category) == selectedSquareCategory
+                ($0.category.isEmpty ? "特色热榜" : $0.category) == selectedSquareCategory
             }
         }
         let q = squareSearchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -131,35 +156,66 @@ public struct RankSquareAndDetailView: View {
 
     public var body: some View {
         BreezeStageBackground {
-            ZStack {
-                VStack(spacing: 0) {
-                    topNavigationBar
-                    if let rank = currentRank {
-                        rankDetailContent(rank: rank)
-                    } else {
-                        rankSquareContent
+            ZStack(alignment: .top) {
+                if currentRank != nil {
+                    BreezeDetailAmbientHeaderWash(
+                        dominant: detailCoverPalette.dominant,
+                        secondary: detailCoverPalette.secondary,
+                        tertiary: detailCoverPalette.tertiary,
+                        isDark: palette.isDark,
+                        maxHeight: 420
+                    )
+                }
+
+                ZStack {
+                    VStack(spacing: 0) {
+                        topNavigationBar
+                        if let rank = currentRank {
+                            rankDetailContent(rank: rank)
+                        } else {
+                            rankSquareContent
+                        }
+                    }
+
+                    if let toast = viewModel.toastMessage {
+                        VStack {
+                            Spacer()
+                            Text(toast)
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 16)
+                                .padding(.vertical, 10)
+                                .background(Color.black.opacity(0.76), in: Capsule())
+                                .padding(.bottom, max(24, bottomContentInset + 4))
+                        }
+                        .allowsHitTesting(false)
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
                     }
                 }
 
-                if let toast = viewModel.toastMessage {
-                    VStack {
-                        Spacer()
-                        Text(toast)
-                            .font(.system(size: 13, weight: .semibold))
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 16)
-                            .padding(.vertical, 10)
-                            .background(Color.black.opacity(0.76), in: Capsule())
-                            .padding(.bottom, max(24, bottomContentInset + 4))
-                    }
-                    .allowsHitTesting(false)
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                if let rank = currentRank {
+                    BreezeDetailIntroAnchoredOverlay(
+                        isPresented: $showRankIntroPopup,
+                        title: rank.rankName,
+                        subtitle: [rank.category.isEmpty ? "官方热榜" : rank.category, rank.updateFrequency].filter { !$0.isEmpty }.joined(separator: " · "),
+                        introText: rank.intro,
+                        accentColor: detailCoverPalette.readableAccent(isDark: palette.isDark)
+                    )
                 }
             }
         }
         .toolbar(.hidden, for: .navigationBar)
         .task {
             await bootstrapRanks()
+        }
+        .task(id: activeDetailCoverURL) {
+            guard currentRank != nil else { return }
+            await detailCoverPalette.loadIfNeeded(
+                coverURL: activeDetailCoverURL,
+                fallbackDominant: SRGBColor(rgbHex: 0xF59E0B),
+                fallbackSecondary: palette.coralAccentSRGB,
+                fallbackTertiary: palette.brandPrimarySRGB
+            )
         }
         .sheet(isPresented: $showVolumeArchiveSheet) {
             rankVolumeArchiveSheet
@@ -173,106 +229,130 @@ public struct RankSquareAndDetailView: View {
         }
     }
 
-    // MARK: - Top Navigation Bar
+    // MARK: - Top Navigation Bar (Seamless Stage TopBar + Width-Decoupled Marquee + Collapsed Play Pill)
 
     private var topNavigationBar: some View {
         let isDetail = currentRank != nil
-        let accent = isDetail ? activeDetailAccent : palette.amberAccent
+        let accent = isDetail ? detailCoverPalette.readableAccent(isDark: palette.isDark) : palette.amberAccent
 
-        return HStack(spacing: 10) {
-            Button {
-                BreezeHaptics.selection()
-                if isDetail && enteredFromSquare {
-                    withAnimation(BreezeMotion.resolved(BreezeMotion.categoryContent, reducedMotion: reducedMotion)) {
-                        activeRankId = nil
-                        enteredFromSquare = false
-                    }
-                } else if let onBack {
-                    onBack()
-                } else {
-                    dismiss()
-                }
-            } label: {
-                Image(systemName: "chevron.left")
-                    .font(.system(size: 19, weight: .semibold))
-                    .foregroundStyle(palette.textPrimary)
-                    .frame(width: 44, height: 44, alignment: .leading)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.88))
-            .accessibilityLabel("返回")
-            .accessibilityIdentifier("breeze.rank.back")
-
-            Text(isDetail ? (currentRank?.rankName ?? "巅峰榜单") : "巅峰榜单")
-                .font(.system(size: 19, weight: .heavy, design: .rounded))
-                .foregroundStyle(palette.textPrimary)
-                .lineLimit(1)
-
-            Spacer(minLength: 6)
-
-            if isDetail {
-                Button {
-                    BreezeHaptics.lightImpact()
-                    if let rank = currentRank {
-                        Task { await loadRankDetail(rank: rank, volume: selectedVolume, forceRefresh: true) }
-                    }
-                } label: {
-                    BreezeFluidRefreshIcon(
-                        tint: accent,
-                        isRefreshing: detailLoading,
-                        spinTrigger: detailLoadGeneration,
-                        size: 18
-                    )
-                    .frame(width: 34, height: 34)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.88))
-                .disabled(detailLoading)
-                .accessibilityLabel("刷新榜单")
-
+        return BreezeSeamlessTopBar(
+            isScrolled: isDetailTopBarScrolled && !adaptiveLayout.useTwoPaneDetailLayout,
+            matchStageBackdrop: true,
+            showScrolledDivider: true
+        ) {
+            HStack(spacing: 8) {
                 Button {
                     BreezeHaptics.selection()
-                    showAllRanksPickerSheet = true
-                } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: "square.grid.2x2")
-                            .font(.system(size: 12, weight: .bold))
-                        Text("全部榜单")
-                            .font(.system(size: 12, weight: .bold))
-                    }
-                    .foregroundStyle(accent)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 7)
-                    .background(accent.opacity(palette.isDark ? 0.16 : 0.11), in: Capsule())
-                }
-                .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.93))
-            } else {
-                Button {
-                    BreezeHaptics.lightImpact()
-                    squareRefreshGeneration &+= 1
-                    Task {
-                        squareRefreshing = true
-                        await viewModel.loadRankList(forceRefresh: true)
-                        squareRefreshing = false
+                    if isDetail && enteredFromSquare {
+                        withAnimation(BreezeMotion.resolved(BreezeMotion.categoryContent, reducedMotion: reducedMotion)) {
+                            activeRankId = nil
+                            enteredFromSquare = false
+                            detailScrollOffsetPt = 0
+                        }
+                    } else if let onBack {
+                        onBack()
+                    } else {
+                        dismiss()
                     }
                 } label: {
-                    BreezeFluidRefreshIcon(
-                        tint: palette.amberAccent,
-                        isRefreshing: squareRefreshing,
-                        spinTrigger: squareRefreshGeneration,
-                        size: 18
-                    )
-                    .frame(width: 36, height: 36)
-                    .contentShape(Rectangle())
+                    Image(systemName: "chevron.left")
+                        .font(.system(size: 19, weight: .semibold))
+                        .foregroundStyle(palette.textPrimary)
+                        .frame(width: 40, height: 42, alignment: .leading)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.88))
-                .disabled(squareRefreshing)
-                .accessibilityLabel("刷新榜单广场")
+                .accessibilityLabel(breezeText("返回", "Back", isEnglish: isEnglish))
+                .accessibilityIdentifier("breeze.rank.back")
+
+                if isDetail {
+                    BreezeDetailScrollRevealedMarqueeTitle(
+                        title: currentRank?.rankName ?? breezeText("巅峰榜单", "Top Charts", isEnglish: isEnglish),
+                        isVisible: adaptiveLayout.useTwoPaneDetailLayout || isDetailTopBarScrolled,
+                        color: palette.textPrimary,
+                        fontSize: 18
+                    )
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                } else {
+                    Text(breezeText("巅峰榜单", "Top Charts", isEnglish: isEnglish))
+                        .font(.system(size: 19, weight: .heavy, design: .rounded))
+                        .foregroundStyle(palette.textPrimary)
+                        .lineLimit(1)
+                    Spacer(minLength: 6)
+                }
+
+                if isDetail {
+                    BreezeDetailTopBarCollapsedPlayPill(
+                        isVisible: showDetailCollapsedPlayPill,
+                        accentSRGB: detailCoverPalette.dominantSRGB
+                    ) {
+                        playAllDetailSongs()
+                    }
+
+                    Button {
+                        BreezeHaptics.lightImpact()
+                        if let rank = currentRank {
+                            Task { await loadRankDetail(rank: rank, volume: selectedVolume, forceRefresh: true) }
+                        }
+                    } label: {
+                        BreezeFluidRefreshIcon(
+                            tint: accent,
+                            isRefreshing: detailLoading,
+                            spinTrigger: detailLoadGeneration,
+                            size: 18
+                        )
+                        .frame(width: 34, height: 34)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.88))
+                    .disabled(detailLoading)
+                    .accessibilityLabel("刷新榜单")
+
+                    Button {
+                        BreezeHaptics.selection()
+                        showAllRanksPickerSheet = true
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "square.grid.2x2")
+                                .font(.system(size: 12, weight: .bold))
+                            Text("全部榜单")
+                                .font(.system(size: 12, weight: .bold))
+                        }
+                        .foregroundStyle(accent)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 7)
+                        .background(accent.opacity(palette.isDark ? 0.16 : 0.11), in: Capsule())
+                    }
+                    .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.93))
+                } else {
+                    Button {
+                        BreezeHaptics.lightImpact()
+                        squareRefreshGeneration &+= 1
+                        Task {
+                            squareRefreshing = true
+                            await viewModel.loadRankList(forceRefresh: true)
+                            squareRefreshing = false
+                        }
+                    } label: {
+                        BreezeFluidRefreshIcon(
+                            tint: palette.amberAccent,
+                            isRefreshing: squareRefreshing,
+                            spinTrigger: squareRefreshGeneration,
+                            size: 18
+                        )
+                        .frame(width: 36, height: 36)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.88))
+                    .disabled(squareRefreshing)
+                    .accessibilityLabel("刷新榜单广场")
+                }
             }
+            .padding(.horizontal, adaptiveLayout.horizontalContentPadding)
+            .padding(.top, 8)
+            .padding(.bottom, 8)
+            .animation(.spring(duration: 0.28, bounce: 0.10), value: showDetailCollapsedPlayPill)
         }
-        .padding(.horizontal, adaptiveLayout.horizontalContentPadding)
-        .padding(.top, 8)
-        .padding(.bottom, 8)
     }
 
     // MARK: - Mode A: 65-Chart 5-Category Rank Square
@@ -518,13 +598,18 @@ public struct RankSquareAndDetailView: View {
     }
 
     private func rankDetailSinglePaneLayout(rank: RankItem) -> some View {
-        let accent = activeDetailAccent
+        let accent = detailCoverPalette.readableAccent(isDark: palette.isDark)
         return ScrollViewReader { proxy in
             ScrollView(.vertical, showsIndicators: false) {
                 LazyVStack(alignment: .leading, spacing: 14) {
-                    Color.clear
-                        .frame(height: 1)
-                        .id(Self.topAnchorId)
+                    GeometryReader { geo in
+                        let offset = max(0, -geo.frame(in: .named(Self.detailScrollSpaceName)).minY)
+                        Color.clear.onChange(of: offset) { _, next in
+                            detailScrollOffsetPt = next
+                        }
+                    }
+                    .frame(height: 1)
+                    .id(Self.topAnchorId)
 
                     if quickSwitchSiblingRanks.count > 1 {
                         siblingRanksHorizontalStrip(
@@ -552,12 +637,14 @@ public struct RankSquareAndDetailView: View {
                 .padding(.top, 4)
                 .padding(.bottom, bottomContentInset + 16)
             }
+            .coordinateSpace(name: Self.detailScrollSpaceName)
             .breezeSoftBottomScrollEdge()
             .scrollDismissesKeyboard(.interactively)
             .refreshable {
                 await loadRankDetail(rank: rank, volume: selectedVolume, forceRefresh: true)
             }
             .onChange(of: rank.rankId) { _, _ in
+                detailScrollOffsetPt = 0
                 withAnimation(BreezeMotion.resolved(BreezeMotion.categoryContent, reducedMotion: reducedMotion)) {
                     proxy.scrollTo(Self.topAnchorId, anchor: .top)
                 }
@@ -567,60 +654,96 @@ public struct RankSquareAndDetailView: View {
 
     private func compactRankHeroHeader(rank: RankItem, accent: Color) -> some View {
         let cover = rank.coverUrl.isEmpty ? (detailSongs.first?.coverUrl ?? "") : rank.coverUrl
-        return VStack(alignment: .leading, spacing: 12) {
-            HStack(alignment: .center, spacing: 15) {
+        return VStack(alignment: .center, spacing: 13) {
+            ZStack {
+                Circle()
+                    .fill(
+                        RadialGradient(
+                            colors: [
+                                detailCoverPalette.dominant.opacity(palette.isDark ? 0.34 : 0.22),
+                                detailCoverPalette.secondary.opacity(palette.isDark ? 0.14 : 0.08),
+                                .clear
+                            ],
+                            center: .center,
+                            startRadius: 8,
+                            endRadius: 112
+                        )
+                    )
+                    .frame(width: 204, height: 204)
+                    .allowsHitTesting(false)
+
                 DiscoverArtworkView(
                     urlString: cover,
-                    size: 92,
-                    cornerRadius: 20,
+                    size: 158,
+                    cornerRadius: 24,
                     fallbackIcon: "chart.bar.fill",
                     fallbackTint: accent
                 )
-                .shadow(color: accent.opacity(0.24), radius: 10, x: 0, y: 4)
+                .shadow(color: detailCoverPalette.dominant.opacity(0.32), radius: 16, x: 0, y: 8)
+            }
 
-                VStack(alignment: .leading, spacing: 6) {
-                    Text(rank.rankName)
-                        .font(.system(size: 19, weight: .heavy))
-                        .foregroundStyle(palette.textPrimary)
-                        .lineLimit(2)
+            VStack(spacing: 6) {
+                Text(rank.rankName)
+                    .font(.system(size: 21, weight: .heavy, design: .rounded))
+                    .foregroundStyle(palette.textPrimary)
+                    .multilineTextAlignment(.center)
+                    .lineLimit(2)
 
-                    rankMetaBadgesRow(rank: rank, accent: accent)
+                rankMetaBadgesRow(rank: rank, accent: accent)
 
-                    HStack(spacing: 8) {
-                        Button {
-                            playAllDetailSongs()
-                        } label: {
-                            HStack(spacing: 5) {
-                                Image(systemName: "play.fill")
-                                    .font(.system(size: 12, weight: .bold))
-                                Text("播放全部")
-                                    .font(.system(size: 13, weight: .heavy))
-                            }
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 14)
-                            .padding(.vertical, 8.5)
-                            .background(accent, in: Capsule())
+                if !rank.intro.isEmpty {
+                    BreezeDetailIntroTeaserRow(
+                        introText: rank.intro,
+                        accentColor: accent
+                    ) {
+                        withAnimation(.spring(duration: 0.28, bounce: 0.12)) {
+                            showRankIntroPopup = true
                         }
-                        .buttonStyle(.plain)
-                        .disabled(filteredDetailSongs.isEmpty)
-
-                        volumeArchiveTriggerButton(rank: rank, accent: accent, fullWidth: false)
                     }
                     .padding(.top, 2)
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
             }
 
-            if !rank.intro.isEmpty {
-                Text(rank.intro)
-                    .font(.system(size: 12))
-                    .foregroundStyle(palette.textSecondary)
-                    .lineLimit(detailIntroExpanded ? nil : 2)
-                    .onTapGesture {
-                        withAnimation { detailIntroExpanded.toggle() }
-                    }
+            // Centered 64pt Play Orb + Archive & Shuffle Flanks
+            HStack(spacing: 14) {
+                BreezeDetailSoftFlankPillButton(
+                    icon: "clock.arrow.circlepath",
+                    label: selectedVolume != nil ? "\(selectedVolume!.year)期" : (rank.isVol ? "6年往期" : "往期"),
+                    tint: accent,
+                    isActive: selectedVolume != nil
+                ) {
+                    openVolumeArchivePicker(for: rank)
+                }
+
+                BreezeDetailCenterPlayOrbButton(
+                    dominantSRGB: detailCoverPalette.dominantSRGB,
+                    secondarySRGB: detailCoverPalette.secondarySRGB,
+                    isEnabled: !filteredDetailSongs.isEmpty,
+                    size: 64
+                ) {
+                    playAllDetailSongs()
+                }
+
+                BreezeDetailSoftFlankPillButton(
+                    icon: "shuffle",
+                    label: "随机",
+                    tint: accent,
+                    isEnabled: !filteredDetailSongs.isEmpty
+                ) {
+                    let shuffled = filteredDetailSongs.shuffled()
+                    guard let first = shuffled.first else { return }
+                    BreezeHaptics.mediumImpact()
+                    onPlaySongs(first, shuffled, detailSourceKey)
+                }
             }
+            .padding(.top, 2)
+
+            Rectangle()
+                .fill(palette.divider.opacity(0.45))
+                .frame(height: 0.5)
+                .padding(.top, 4)
         }
+        .frame(maxWidth: .infinity)
     }
 
     private func rankMetaBadgesRow(rank: RankItem, accent: Color) -> some View {
@@ -1249,7 +1372,7 @@ public struct RankSquareAndDetailView: View {
     private func groupRanksByCategory(_ items: [RankItem]) -> [(category: String, ranks: [RankItem])] {
         var map: [String: [RankItem]] = [:]
         for item in items {
-            let cat = item.category.isEmpty ? "特色分类" : item.category
+            let cat = item.category.isEmpty ? "特色热榜" : item.category
             map[cat, default: []].append(item)
         }
         let orderedCats = DiscoverViewModel.officialRankCategoryOrder.filter { map[$0] != nil }
@@ -1263,6 +1386,7 @@ public struct RankSquareAndDetailView: View {
 /// 「新歌速递」（华语 / 欧美 / 日语 / 韩语四大精准语种切换 · `LazyVStack(pinnedViews: [.sectionHeaders])` 原生吸顶日期时间轴 · 一键全部展开/折叠柔顺卷帘动效）。
 public struct NewSongExpressView: View {
     @Environment(\.breezeThemePalette) private var palette
+    @Environment(\.breezeIsEnglishUI) private var isEnglish
     @Environment(\.breezeAdaptiveLayout) private var adaptiveLayout
     @Environment(\.breezeBottomContentInset) private var bottomContentInset
     @Environment(\.accessibilityReduceMotion) private var reducedMotion
@@ -1278,6 +1402,8 @@ public struct NewSongExpressView: View {
     @State private var hasAppliedInitialLanguage: Bool = false
     @State private var refreshSpinCount: Int = 0
     @State private var isScrolled: Bool = false
+    @State private var activeLanguagePagerId: NewSongLanguage?
+    @State private var languagePagerProgress: CGFloat? = nil
 
     private static let topAnchorId = "new_song_express_top_anchor"
     private static let scrollSpaceName = "new_song_express_scroll_space"
@@ -1316,99 +1442,56 @@ public struct NewSongExpressView: View {
     }
 
     public var body: some View {
+        let allLanguages = NewSongLanguage.allCases
         BreezeStageBackground {
             VStack(spacing: 0) {
-                topNavigationBar
-                languageTabsBar
+                BreezeSeamlessTopBar(
+                    isScrolled: isScrolled,
+                    matchStageBackdrop: true,
+                    showScrolledDivider: false
+                ) {
+                    VStack(spacing: 0) {
+                        topNavigationBar
+                        languageTabsBar
+                    }
+                }
                 summaryAndCurtainControlBar
 
-                ScrollViewReader { proxy in
-                    ZStack(alignment: .bottomTrailing) {
-                        ScrollView(.vertical, showsIndicators: false) {
-                            LazyVStack(alignment: .leading, spacing: 0, pinnedViews: [.sectionHeaders]) {
-                                BreezeScrollTopAnchorReporter(coordinateSpaceName: Self.scrollSpaceName)
-                                    .id(Self.topAnchorId)
-
-                                if viewModel.newSongsLoading && viewModel.currentNewSongs.isEmpty {
-                                    loadingPlaceholder
-                                } else if viewModel.currentNewSongGroups.isEmpty {
-                                    emptyPlaceholder
-                                } else {
-                                    ForEach(indexedGroups, id: \.group.id) { item in
-                                        let group = item.group
-                                        let isCollapsed = viewModel.collapsedNewSongDateKeys.contains(group.key)
-
-                                        Section {
-                                            if !isCollapsed {
-                                                groupSongsContainer(group: group, startOrder: item.startOrder)
-                                                    .transition(
-                                                        .asymmetric(
-                                                            insertion: .opacity.combined(with: .move(edge: .top)),
-                                                            removal: .opacity
-                                                        )
-                                                    )
-                                            }
-                                        } header: {
-                                            stickyDateTimelineHeader(group: group, isCollapsed: isCollapsed)
+                // 1:1 Interactive Horizontal Language Pager syncing BreezeSlidingCategoryTabs
+                ScrollView(.horizontal, showsIndicators: false) {
+                    LazyHStack(spacing: 0) {
+                        ForEach(Array(allLanguages.enumerated()), id: \.element) { langIdx, lang in
+                            newSongLanguagePage(for: lang)
+                                .containerRelativeFrame(.horizontal)
+                                .background {
+                                    if langIdx == 0 {
+                                        GeometryReader { geo in
+                                            let minX = geo.frame(in: .scrollView(axis: .horizontal)).minX
+                                            let pageW = max(geo.size.width, 1)
+                                            let progress = BreezeSlidingCategoryTabsMath.clampedProgress(
+                                                -minX / pageW,
+                                                tabCount: allLanguages.count
+                                            )
+                                            Color.clear
+                                                .onChange(of: progress) { _, next in
+                                                    languagePagerProgress = next
+                                                }
                                         }
                                     }
                                 }
-                            }
-                            .frame(maxWidth: adaptiveLayout.singleColumnMaxWidth ?? .infinity, alignment: .leading)
-                            .frame(maxWidth: .infinity)
-                            .padding(.bottom, bottomContentInset + 16)
+                                .id(lang)
                         }
-                        .breezeSoftBottomScrollEdge()
-                        .simultaneousGesture(
-                            DragGesture(minimumDistance: 36)
-                                .onEnded { value in
-                                    guard value.startLocation.x > 32 else { return }
-                                    let dx = value.translation.width
-                                    let dy = value.translation.height
-                                    guard abs(dx) > 54, abs(dx) > abs(dy) * 1.45 else { return }
-                                    let langs = NewSongLanguage.allCases
-                                    guard let idx = langs.firstIndex(of: viewModel.selectedNewSongLanguage) else { return }
-                                    let nextIdx = dx < 0 ? min(idx + 1, langs.count - 1) : max(idx - 1, 0)
-                                    guard nextIdx != idx else { return }
-                                    let nextLang = langs[nextIdx]
-                                    BreezeHaptics.selection()
-                                    withAnimation(BreezeMotion.resolved(BreezeMotion.categoryContent, reducedMotion: reducedMotion)) {
-                                        viewModel.selectedNewSongLanguage = nextLang
-                                    }
-                                    Task { await viewModel.selectNewSongLanguage(nextLang, forceRefresh: false) }
-                                }
-                        )
-                        .breezeTrackScrollThreshold(
-                            isScrolled: $isScrolled,
-                            threshold: 180,
-                            coordinateSpaceName: Self.scrollSpaceName
-                        )
-                        .refreshable {
-                            await viewModel.selectNewSongLanguage(
-                                viewModel.selectedNewSongLanguage,
-                                forceRefresh: true
-                            )
-                        }
-                        .onChange(of: viewModel.selectedNewSongLanguage) { _, _ in
-                            isScrolled = false
-                            withAnimation(BreezeMotion.resolved(BreezeMotion.categoryContent, reducedMotion: reducedMotion)) {
-                                proxy.scrollTo(Self.topAnchorId, anchor: .top)
-                            }
-                        }
-
-                        BreezeFloatingScrollToTopButton(
-                            isVisible: isScrolled,
-                            accentColor: violetAccent
-                        ) {
-                            BreezeHaptics.selection()
-                            withAnimation(BreezeMotion.resolved(BreezeMotion.categoryContent, reducedMotion: reducedMotion)) {
-                                proxy.scrollTo(Self.topAnchorId, anchor: .top)
-                            }
-                        }
-                        .accessibilityIdentifier("breeze.newsong.scrollToTop")
-                        .padding(.trailing, 18)
-                        .padding(.bottom, 102)
                     }
+                    .scrollTargetLayout()
+                }
+                .scrollTargetBehavior(.paging)
+                .scrollPosition(id: $activeLanguagePagerId)
+                .onChange(of: activeLanguagePagerId) { _, nextLang in
+                    guard let nextLang, nextLang != viewModel.selectedNewSongLanguage else { return }
+                    BreezeHaptics.selection()
+                    isScrolled = false
+                    viewModel.selectedNewSongLanguage = nextLang
+                    Task { await viewModel.selectNewSongLanguage(nextLang, forceRefresh: false) }
                 }
             }
         }
@@ -1418,9 +1501,87 @@ public struct NewSongExpressView: View {
             if !hasAppliedInitialLanguage {
                 hasAppliedInitialLanguage = true
                 let targetLang = initialLanguage ?? viewModel.selectedNewSongLanguage
+                activeLanguagePagerId = targetLang
                 await viewModel.selectNewSongLanguage(targetLang, forceRefresh: false)
-            } else if viewModel.currentNewSongs.isEmpty {
-                await viewModel.selectNewSongLanguage(viewModel.selectedNewSongLanguage, forceRefresh: false)
+            } else {
+                activeLanguagePagerId = viewModel.selectedNewSongLanguage
+                if viewModel.currentNewSongs.isEmpty {
+                    await viewModel.selectNewSongLanguage(viewModel.selectedNewSongLanguage, forceRefresh: false)
+                }
+            }
+        }
+    }
+
+    private func newSongLanguagePage(for lang: NewSongLanguage) -> some View {
+        let isCurrentLang = (lang == viewModel.selectedNewSongLanguage)
+        let groups = isCurrentLang ? indexedGroups : []
+        return ScrollViewReader { proxy in
+            ZStack(alignment: .bottomTrailing) {
+                ScrollView(.vertical, showsIndicators: false) {
+                    LazyVStack(alignment: .leading, spacing: 0, pinnedViews: [.sectionHeaders]) {
+                        BreezeScrollTopAnchorReporter(coordinateSpaceName: Self.scrollSpaceName)
+                            .id(Self.topAnchorId)
+
+                        if !isCurrentLang || (viewModel.newSongsLoading && viewModel.currentNewSongs.isEmpty) {
+                            loadingPlaceholder
+                        } else if groups.isEmpty {
+                            emptyPlaceholder
+                        } else {
+                            ForEach(groups, id: \.group.id) { item in
+                                let group = item.group
+                                let isCollapsed = viewModel.collapsedNewSongDateKeys.contains(group.key)
+
+                                Section {
+                                    // Single-measurement zero-jitter smooth curtain collapse
+                                    BreezeSmoothCollapsible(
+                                        isExpanded: !isCollapsed,
+                                        slideDistance: 10,
+                                        unmountWhenCollapsed: false
+                                    ) {
+                                        groupSongsContainer(group: group, startOrder: item.startOrder)
+                                    }
+                                } header: {
+                                    stickyDateTimelineHeader(group: group, isCollapsed: isCollapsed)
+                                }
+                            }
+                        }
+                    }
+                    .frame(maxWidth: adaptiveLayout.singleColumnMaxWidth ?? .infinity, alignment: .leading)
+                    .frame(maxWidth: .infinity)
+                    .padding(.bottom, bottomContentInset + 16)
+                }
+                .breezeSoftBottomScrollEdge()
+                .breezeTrackScrollThreshold(
+                    isScrolled: $isScrolled,
+                    threshold: 180,
+                    coordinateSpaceName: Self.scrollSpaceName
+                )
+                .refreshable {
+                    await viewModel.selectNewSongLanguage(
+                        lang,
+                        forceRefresh: true
+                    )
+                }
+                .onChange(of: viewModel.selectedNewSongLanguage) { _, next in
+                    guard next == lang else { return }
+                    isScrolled = false
+                    withAnimation(BreezeMotion.resolved(BreezeMotion.categoryContent, reducedMotion: reducedMotion)) {
+                        proxy.scrollTo(Self.topAnchorId, anchor: .top)
+                    }
+                }
+
+                BreezeFloatingScrollToTopButton(
+                    isVisible: isScrolled && isCurrentLang,
+                    accentColor: violetAccent
+                ) {
+                    BreezeHaptics.selection()
+                    withAnimation(BreezeMotion.resolved(BreezeMotion.categoryContent, reducedMotion: reducedMotion)) {
+                        proxy.scrollTo(Self.topAnchorId, anchor: .top)
+                    }
+                }
+                .accessibilityIdentifier("breeze.newsong.scrollToTop")
+                .padding(.trailing, 18)
+                .padding(.bottom, 102)
             }
         }
     }
@@ -1444,11 +1605,11 @@ public struct NewSongExpressView: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.88))
-            .accessibilityLabel("返回")
+            .accessibilityLabel(breezeText("返回", "Back", isEnglish: isEnglish))
             .accessibilityIdentifier("breeze.newsong.back")
 
             HStack(alignment: .firstTextBaseline, spacing: 6) {
-                Text("新歌速递")
+                Text(breezeText("新歌速递", "New Releases", isEnglish: isEnglish))
                     .font(.system(size: 19, weight: .heavy, design: .rounded))
                     .foregroundStyle(palette.textPrimary)
                 Text("/ \(DiscoverFormatters.recentSevenDayRangeText())")
@@ -1499,6 +1660,7 @@ public struct NewSongExpressView: View {
             BreezeSlidingCategoryTabs(
                 tabs: tabs,
                 selectedKey: viewModel.selectedNewSongLanguage,
+                scrollProgress: languagePagerProgress,
                 itemSpacing: 24,
                 fontSize: 14.5,
                 indicatorWidth: 20,
@@ -1506,6 +1668,7 @@ public struct NewSongExpressView: View {
                 onSelectTab: { lang in
                     withAnimation(BreezeMotion.resolved(BreezeMotion.categoryContent, reducedMotion: reducedMotion)) {
                         viewModel.selectedNewSongLanguage = lang
+                        activeLanguagePagerId = lang
                     }
                     Task {
                         await viewModel.selectNewSongLanguage(lang, forceRefresh: false)

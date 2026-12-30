@@ -354,7 +354,8 @@ public actor LocalMusicLibraryService {
             coverFilePath: coverPath,
             embeddedLyric: parsed.embeddedLyric,
             sidecarLyricUri: findSiblingSidecarLyric(forAudioURL: targetURL),
-            manualLyricUri: existing?.manualLyricUri ?? ""
+            manualLyricUri: existing?.manualLyricUri ?? "",
+            replayGainDb: parsed.replayGainDb
         )
 
         tracks.removeAll { $0.id == trackId }
@@ -654,7 +655,8 @@ public actor LocalMusicLibraryService {
                     coverFilePath: coverPath,
                     embeddedLyric: parsed.embeddedLyric,
                     sidecarLyricUri: sidecarUri,
-                    manualLyricUri: existing?.manualLyricUri ?? ""
+                    manualLyricUri: existing?.manualLyricUri ?? "",
+                    replayGainDb: parsed.replayGainDb
                 )
                 folderTracks.append(track)
             }

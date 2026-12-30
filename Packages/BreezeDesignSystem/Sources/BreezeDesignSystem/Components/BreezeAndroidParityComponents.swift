@@ -90,10 +90,55 @@ public struct BreezeSlidingCategoryTabItem<Key: Hashable & Sendable>: Identifiab
     }
 }
 
+/// Pure math helpers for 1:1 continuous pager indicator tracking & centered pre-bias scrolling.
+public enum BreezeSlidingCategoryTabsMath: Sendable {
+    public static func clampedProgress(_ raw: CGFloat, tabCount: Int) -> CGFloat {
+        guard tabCount > 1 else { return 0 }
+        return min(max(raw, 0), CGFloat(tabCount - 1))
+    }
+
+    /// Interpolates continuous horizontal center X between adjacent tab frame centers.
+    public static func interpolatedCenterX(centers: [CGFloat], progress: CGFloat) -> CGFloat {
+        guard !centers.isEmpty else { return 0 }
+        guard centers.count > 1 else { return centers[0] }
+        let p = clampedProgress(progress, tabCount: centers.count)
+        let low = Int(floor(p))
+        let high = min(low + 1, centers.count - 1)
+        let frac = p - CGFloat(low)
+        return centers[low] + (centers[high] - centers[low]) * frac
+    }
+
+    /// Computes subtle rubber-stretch width expansion mid-swipe (peaking +35% at fractional progress 0.5).
+    public static func fluidIndicatorWidth(baseWidth: CGFloat, progress: CGFloat) -> CGFloat {
+        let frac = progress - floor(progress)
+        let stretch = sin(Double(frac) * .pi)
+        return baseWidth * (1.0 + 0.35 * CGFloat(stretch))
+    }
+
+    /// Computes centered pre-bias `UnitPoint` so edge tabs avoid awkward jump-back while middle tabs stay comfortably centered.
+    public static func centeredPreBiasAnchor(index: Int, totalCount: Int) -> UnitPoint {
+        guard totalCount > 2 else {
+            return index == 0 ? .leading : .trailing
+        }
+        let ratio = CGFloat(index) / CGFloat(totalCount - 1)
+        let biasedX = 0.24 + 0.52 * ratio
+        return UnitPoint(x: biasedX, y: 0.5)
+    }
+}
+
+private struct BreezeTabFramePreferenceKey: PreferenceKey {
+    static let defaultValue: [Int: CGRect] = [:]
+    static func reduce(value: inout [Int: CGRect], nextValue: () -> [Int: CGRect]) {
+        value.merge(nextValue()) { _, newer in newer }
+    }
+}
+
 /// Borderless open-typography sliding category tab strip aligned with Android `ConceptSlidingCategoryTabs`.
 /// - Zero capsule outline or background frame.
 /// - Selected tab uses high-contrast heavy typography with subtle bottom-anchored scale; unselected tabs stay soft.
-/// - Smooth `3pt` rounded colored underline slides via `@Namespace` + `.matchedGeometryEffect`.
+/// - Smooth `3pt` rounded colored underline slides via `@Namespace` + `.matchedGeometryEffect`, OR tracks interactive
+///   horizontal pager dragging 1:1 with fluid mid-swipe stretch when `scrollProgress` is supplied.
+/// - Scrollable strips use centered pre-bias scrolling so adjacent tabs remain visible ahead of swipe direction.
 public struct BreezeSlidingCategoryTabs<Key: Hashable & Sendable, TrailingContent: View>: View {
     @Environment(\.breezeThemePalette) private var palette
     @Environment(\.accessibilityReduceMotion) private var reducedMotion
@@ -101,9 +146,11 @@ public struct BreezeSlidingCategoryTabs<Key: Hashable & Sendable, TrailingConten
     @ScaledMetric(relativeTo: .caption2) private var scaledBadgeFontSize: CGFloat = 11
 
     @Namespace private var indicatorNamespace
+    @State private var tabFrames: [Int: CGRect] = [:]
 
     private let tabs: [BreezeSlidingCategoryTabItem<Key>]
     private let selectedKey: Key
+    private let scrollProgress: CGFloat?
     private let itemSpacing: CGFloat
     private let fontSize: CGFloat
     private let indicatorWidth: CGFloat
@@ -112,9 +159,12 @@ public struct BreezeSlidingCategoryTabs<Key: Hashable & Sendable, TrailingConten
     private let hasTrailingContent: Bool
     private let trailingContent: () -> TrailingContent
 
+    private let rowCoordSpace = "breezeSlidingCategoryTabsRowSpace"
+
     public init(
         tabs: [BreezeSlidingCategoryTabItem<Key>],
         selectedKey: Key,
+        scrollProgress: CGFloat? = nil,
         itemSpacing: CGFloat = 20,
         fontSize: CGFloat = 14.5,
         indicatorWidth: CGFloat = 20,
@@ -124,6 +174,7 @@ public struct BreezeSlidingCategoryTabs<Key: Hashable & Sendable, TrailingConten
     ) {
         self.tabs = tabs
         self.selectedKey = selectedKey
+        self.scrollProgress = scrollProgress
         self.itemSpacing = itemSpacing
         self.fontSize = fontSize
         self.indicatorWidth = indicatorWidth
@@ -140,6 +191,14 @@ public struct BreezeSlidingCategoryTabs<Key: Hashable & Sendable, TrailingConten
         return tabs.first?.key
     }
 
+    private var effectiveSelectedIndex: Int {
+        guard let key = effectiveSelectedKey,
+              let idx = tabs.firstIndex(where: { $0.key == key }) else {
+            return 0
+        }
+        return idx
+    }
+
     private var isMultiColor: Bool {
         Set(tabs.map(\.accentColor)).count > 1
     }
@@ -151,6 +210,11 @@ public struct BreezeSlidingCategoryTabs<Key: Hashable & Sendable, TrailingConten
     private var resolvedScaledFontSize: CGFloat {
         let ratio = min(max(dynamicTypeScaleProbe / 17.0, 0.92), 1.32)
         return fontSize * ratio
+    }
+
+    private var usesContinuousIndicator: Bool {
+        guard scrollProgress != nil, tabs.count > 1 else { return false }
+        return tabFrames.count >= tabs.count
     }
 
     public var body: some View {
@@ -169,7 +233,7 @@ public struct BreezeSlidingCategoryTabs<Key: Hashable & Sendable, TrailingConten
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .dynamicTypeSize(...DynamicTypeSize.accessibility1)
-            .animation(activeAnimation, value: selectedKey)
+            .animation(scrollProgress == nil ? activeAnimation : nil, value: selectedKey)
         }
     }
 
@@ -195,8 +259,13 @@ public struct BreezeSlidingCategoryTabs<Key: Hashable & Sendable, TrailingConten
             }
             .padding(.leading, -4)
             .onChange(of: selectedKey) { _, newKey in
+                let idx = tabs.firstIndex(where: { $0.key == newKey }) ?? 0
+                let preBiasAnchor = BreezeSlidingCategoryTabsMath.centeredPreBiasAnchor(
+                    index: idx,
+                    totalCount: tabs.count
+                )
                 withAnimation(activeAnimation) {
-                    proxy.scrollTo(newKey, anchor: .center)
+                    proxy.scrollTo(newKey, anchor: preBiasAnchor)
                 }
             }
         }
@@ -207,12 +276,57 @@ public struct BreezeSlidingCategoryTabs<Key: Hashable & Sendable, TrailingConten
             ForEach(Array(tabs.enumerated()), id: \.element.id) { index, item in
                 tabButton(item: item, index: index)
                     .id(item.key)
+                    .background {
+                        GeometryReader { geo in
+                            Color.clear.preference(
+                                key: BreezeTabFramePreferenceKey.self,
+                                value: [index: geo.frame(in: .named(rowCoordSpace))]
+                            )
+                        }
+                    }
+            }
+        }
+        .coordinateSpace(name: rowCoordSpace)
+        .onPreferenceChange(BreezeTabFramePreferenceKey.self) { next in
+            tabFrames = next
+        }
+        .overlay(alignment: .bottomLeading) {
+            if usesContinuousIndicator, let rawProgress = scrollProgress {
+                let p = BreezeSlidingCategoryTabsMath.clampedProgress(rawProgress, tabCount: tabs.count)
+                let centers = (0..<tabs.count).map { tabFrames[$0]?.midX ?? 0 }
+                let centerX = BreezeSlidingCategoryTabsMath.interpolatedCenterX(centers: centers, progress: p)
+                let dynamicW = BreezeSlidingCategoryTabsMath.fluidIndicatorWidth(baseWidth: indicatorWidth, progress: p)
+                let lowIdx = Int(floor(p))
+                let highIdx = min(lowIdx + 1, tabs.count - 1)
+                let lowColor = tabs[lowIdx].accentColor
+                let highColor = tabs[highIdx].accentColor
+
+                Capsule(style: .continuous)
+                    .fill(
+                        LinearGradient(
+                            colors: [lowColor, highColor],
+                            startPoint: .leading,
+                            endPoint: .trailing
+                        )
+                    )
+                    .frame(width: dynamicW, height: 3)
+                    .offset(x: centerX - dynamicW * 0.5)
+                    .allowsHitTesting(false)
             }
         }
     }
 
+    private func tabFocusWeight(for index: Int) -> CGFloat {
+        if let raw = scrollProgress, tabs.count > 1 {
+            let p = BreezeSlidingCategoryTabsMath.clampedProgress(raw, tabCount: tabs.count)
+            return max(0, 1 - abs(CGFloat(index) - p))
+        }
+        return index == effectiveSelectedIndex ? 1 : 0
+    }
+
     private func tabButton(item: BreezeSlidingCategoryTabItem<Key>, index: Int) -> some View {
-        let isSelected = effectiveSelectedKey == item.key
+        let focus = tabFocusWeight(for: index)
+        let isSelected = focus >= 0.5
         let scaleAnchor: UnitPoint = {
             if tabs.count <= 1 { return .bottom }
             if index == 0 { return .bottomLeading }
@@ -230,7 +344,7 @@ public struct BreezeSlidingCategoryTabs<Key: Hashable & Sendable, TrailingConten
                 HStack(alignment: .firstTextBaseline, spacing: 3) {
                     Text(item.label)
                         .font(.system(size: resolvedScaledFontSize, weight: isSelected ? .bold : .medium))
-                        .foregroundStyle(isSelected ? palette.textPrimary : palette.textSecondary.opacity(0.78))
+                        .foregroundStyle(isSelected ? palette.textPrimary : palette.textSecondary.opacity(0.78 + 0.22 * Double(focus)))
                         .lineLimit(1)
                         .fixedSize(horizontal: true, vertical: true)
 
@@ -242,14 +356,14 @@ public struct BreezeSlidingCategoryTabs<Key: Hashable & Sendable, TrailingConten
                             .fixedSize(horizontal: true, vertical: true)
                     }
                 }
-                .scaleEffect(isSelected && !reducedMotion ? 1.06 : 1.0, anchor: scaleAnchor)
+                .scaleEffect(reducedMotion ? 1.0 : (1.0 + 0.06 * focus), anchor: scaleAnchor)
                 .padding(.top, 4)
 
                 ZStack {
                     Color.clear
                         .frame(width: indicatorWidth, height: 3)
 
-                    if isSelected {
+                    if !usesContinuousIndicator && effectiveSelectedKey == item.key {
                         Capsule(style: .continuous)
                             .fill(indicatorFill(for: item, index: index))
                             .frame(width: indicatorWidth, height: 3)
@@ -298,6 +412,7 @@ public extension BreezeSlidingCategoryTabs where TrailingContent == EmptyView {
     init(
         tabs: [BreezeSlidingCategoryTabItem<Key>],
         selectedKey: Key,
+        scrollProgress: CGFloat? = nil,
         itemSpacing: CGFloat = 20,
         fontSize: CGFloat = 14.5,
         indicatorWidth: CGFloat = 20,
@@ -307,6 +422,7 @@ public extension BreezeSlidingCategoryTabs where TrailingContent == EmptyView {
         self.init(
             tabs: tabs,
             selectedKey: selectedKey,
+            scrollProgress: scrollProgress,
             itemSpacing: itemSpacing,
             fontSize: fontSize,
             indicatorWidth: indicatorWidth,
@@ -1861,19 +1977,36 @@ public struct BreezeCompactToggleStyle: ToggleStyle {
 
 // MARK: - 13. Native iOS-Polished Borderless Settings Components
 
+private struct BreezeHighlightedSettingsSectionIdKey: EnvironmentKey {
+    static let defaultValue: String? = nil
+}
+
+public extension EnvironmentValues {
+    var breezeHighlightedSettingsSectionId: String? {
+        get { self[BreezeHighlightedSettingsSectionIdKey.self] }
+        set { self[BreezeHighlightedSettingsSectionIdKey.self] = newValue }
+    }
+}
+
 /// Full-canvas settings page scaffold backed by `BreezeStageBackground` with a borderless back header.
 /// Automatically omits the back button when embedded inside iPad Landscape Master-Detail split view.
+/// Supports `ScrollViewReader` auto-scrolling and pulse-highlighting a target `sectionId` jumped to from search.
 public struct BreezeSettingsPageContainer<Trailing: View, Content: View>: View {
     @Environment(\.breezeThemePalette) private var palette
     @Environment(\.breezeIsEnglishUI) private var isEnglish
+    @Environment(\.accessibilityReduceMotion) private var reducedMotion
     @Environment(\.dismiss) private var dismiss
     @ScaledMetric(relativeTo: .title3) private var titleFontSize: CGFloat = 20
     @ScaledMetric(relativeTo: .caption) private var subtitleFontSize: CGFloat = 12
+
+    @State private var activeHighlightSectionId: String? = nil
 
     private let title: String
     private let subtitle: String?
     private let showsBackButton: Bool
     private let backAccessibilityIdentifier: String?
+    private let targetSectionId: String?
+    private let onDidScrollToTargetSection: (() -> Void)?
     private let onBack: (() -> Void)?
     private let trailing: () -> Trailing
     private let content: () -> Content
@@ -1883,6 +2016,8 @@ public struct BreezeSettingsPageContainer<Trailing: View, Content: View>: View {
         subtitle: String? = nil,
         showsBackButton: Bool = true,
         backAccessibilityIdentifier: String? = nil,
+        targetSectionId: String? = nil,
+        onDidScrollToTargetSection: (() -> Void)? = nil,
         onBack: (() -> Void)? = nil,
         @ViewBuilder trailing: @escaping () -> Trailing,
         @ViewBuilder content: @escaping () -> Content
@@ -1891,6 +2026,8 @@ public struct BreezeSettingsPageContainer<Trailing: View, Content: View>: View {
         self.subtitle = subtitle
         self.showsBackButton = showsBackButton
         self.backAccessibilityIdentifier = backAccessibilityIdentifier
+        self.targetSectionId = targetSectionId
+        self.onDidScrollToTargetSection = onDidScrollToTargetSection
         self.onBack = onBack
         self.trailing = trailing
         self.content = content
@@ -1940,15 +2077,45 @@ public struct BreezeSettingsPageContainer<Trailing: View, Content: View>: View {
                 .padding(.top, 8)
                 .padding(.bottom, 10)
 
-                ScrollView(.vertical, showsIndicators: false) {
-                    VStack(alignment: .leading, spacing: 14) {
-                        content()
+                ScrollViewReader { proxy in
+                    ScrollView(.vertical, showsIndicators: false) {
+                        VStack(alignment: .leading, spacing: 14) {
+                            content()
+                        }
+                        .environment(\.breezeHighlightedSettingsSectionId, activeHighlightSectionId)
+                        .padding(.horizontal, 16)
+                        .padding(.top, 4)
+                        .padding(.bottom, 34)
                     }
-                    .padding(.horizontal, 16)
-                    .padding(.top, 4)
-                    .padding(.bottom, 34)
+                    .scrollDismissesKeyboard(.interactively)
+                    .task(id: targetSectionId) {
+                        guard let rawTarget = targetSectionId?.trimmingCharacters(in: .whitespacesAndNewlines),
+                              !rawTarget.isEmpty else {
+                            return
+                        }
+                        // Allow one layout pass so ScrollViewReader resolves card anchors cleanly.
+                        try? await Task.sleep(nanoseconds: 90_000_000)
+                        guard !Task.isCancelled else { return }
+                        if reducedMotion {
+                            proxy.scrollTo(rawTarget, anchor: .top)
+                        } else {
+                            withAnimation(BreezeMotion.emphasizedDecelerate) {
+                                proxy.scrollTo(rawTarget, anchor: .top)
+                            }
+                        }
+                        withAnimation(BreezeMotion.resolved(BreezeMotion.expressiveMicro, reducedMotion: reducedMotion)) {
+                            activeHighlightSectionId = rawTarget
+                        }
+                        onDidScrollToTargetSection?()
+                        try? await Task.sleep(nanoseconds: 1_550_000_000)
+                        guard !Task.isCancelled else { return }
+                        if activeHighlightSectionId == rawTarget {
+                            withAnimation(.easeOut(duration: 0.35)) {
+                                activeHighlightSectionId = nil
+                            }
+                        }
+                    }
                 }
-                .scrollDismissesKeyboard(.interactively)
             }
         }
         .toolbar(.hidden, for: .navigationBar)
@@ -1961,6 +2128,8 @@ public extension BreezeSettingsPageContainer where Trailing == EmptyView {
         subtitle: String? = nil,
         showsBackButton: Bool = true,
         backAccessibilityIdentifier: String? = nil,
+        targetSectionId: String? = nil,
+        onDidScrollToTargetSection: (() -> Void)? = nil,
         onBack: (() -> Void)? = nil,
         @ViewBuilder content: @escaping () -> Content
     ) {
@@ -1969,6 +2138,8 @@ public extension BreezeSettingsPageContainer where Trailing == EmptyView {
             subtitle: subtitle,
             showsBackButton: showsBackButton,
             backAccessibilityIdentifier: backAccessibilityIdentifier,
+            targetSectionId: targetSectionId,
+            onDidScrollToTargetSection: onDidScrollToTargetSection,
             onBack: onBack,
             trailing: { EmptyView() },
             content: content
@@ -1991,6 +2162,7 @@ private struct OptionalAccessibilityIdentifierModifier: ViewModifier {
 public struct BreezeSettingsSectionCard<Content: View>: View {
     @Environment(\.breezeThemePalette) private var palette
     @Environment(\.breezeIsDarkTheme) private var isDark
+    @Environment(\.breezeHighlightedSettingsSectionId) private var highlightedSectionId
     @ScaledMetric(relativeTo: .headline) private var headerFontSize: CGFloat = 15.5
     @ScaledMetric(relativeTo: .caption) private var footerFontSize: CGFloat = 11.5
 
@@ -1998,6 +2170,7 @@ public struct BreezeSettingsSectionCard<Content: View>: View {
     private let symbolName: String
     private let accentColor: Color
     private let footerNote: String?
+    private let sectionId: String?
     private let content: () -> Content
 
     public init(
@@ -2005,17 +2178,21 @@ public struct BreezeSettingsSectionCard<Content: View>: View {
         symbolName: String,
         accentColor: Color,
         footerNote: String? = nil,
+        sectionId: String? = nil,
         @ViewBuilder content: @escaping () -> Content
     ) {
         self.title = title
         self.symbolName = symbolName
         self.accentColor = accentColor
         self.footerNote = footerNote
+        self.sectionId = sectionId
         self.content = content
     }
 
     public var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        let isHighlighted = sectionId != nil && sectionId == highlightedSectionId
+
+        let card = VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 8) {
                 Capsule(style: .continuous)
                     .fill(accentColor)
@@ -2051,12 +2228,27 @@ public struct BreezeSettingsSectionCard<Content: View>: View {
             RoundedRectangle(cornerRadius: 22, style: .continuous)
                 .fill(palette.cardSurface)
         )
+        .overlay(
+            RoundedRectangle(cornerRadius: 22, style: .continuous)
+                .strokeBorder(
+                    isHighlighted ? accentColor.opacity(isDark ? 0.85 : 0.72) : Color.clear,
+                    lineWidth: isHighlighted ? 1.8 : 0
+                )
+        )
         .shadow(
-            color: isDark ? Color.clear : Color(rgbHex: 0x0F1D33, alpha: 0.045),
-            radius: 12,
+            color: isHighlighted
+                ? accentColor.opacity(isDark ? 0.28 : 0.20)
+                : (isDark ? Color.clear : Color(rgbHex: 0x0F1D33, alpha: 0.045)),
+            radius: isHighlighted ? 16 : 12,
             x: 0,
             y: 4
         )
+
+        if let sectionId, !sectionId.isEmpty {
+            card.id(sectionId)
+        } else {
+            card
+        }
     }
 }
 

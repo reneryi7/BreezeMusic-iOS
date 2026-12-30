@@ -3,7 +3,12 @@
 <plist version="1.0">
 <dict>
     <key>CFBundleDevelopmentRegion</key>
-    <string>zh_CN</string>
+    <string>zh-Hans</string>
+    <key>CFBundleLocalizations</key>
+    <array>
+        <string>zh-Hans</string>
+        <string>en</string>
+    </array>
     <key>CFBundleDisplayName</key>
     <string>微风音乐</string>
     <key>CFBundleExecutable</key>
@@ -135,6 +140,34 @@
                 <key>NSExceptionAllowsInsecureHTTPLoads</key>
                 <true/>
             </dict>
+            <key>mobilecdngz.kugou.com</key>
+            <dict>
+                <key>NSIncludesSubdomains</key>
+                <true/>
+                <key>NSExceptionAllowsInsecureHTTPLoads</key>
+                <true/>
+            </dict>
+            <key>fx1.kugou.com</key>
+            <dict>
+                <key>NSIncludesSubdomains</key>
+                <true/>
+                <key>NSExceptionAllowsInsecureHTTPLoads</key>
+                <true/>
+            </dict>
+            <key>downmini.kugou.com</key>
+            <dict>
+                <key>NSIncludesSubdomains</key>
+                <true/>
+                <key>NSExceptionAllowsInsecureHTTPLoads</key>
+                <true/>
+            </dict>
+            <key>viper.kugou.com</key>
+            <dict>
+                <key>NSIncludesSubdomains</key>
+                <true/>
+                <key>NSExceptionAllowsInsecureHTTPLoads</key>
+                <true/>
+            </dict>
         </dict>
     </dict>
 
@@ -240,9 +273,9 @@
             <key>UIApplicationShortcutItemIconSymbolName</key>
             <string>waveform</string>
             <key>UIApplicationShortcutItemTitle</key>
-            <string>听歌识曲</string>
+            <string>BreezeRecognizeShortcutTitle</string>
             <key>UIApplicationShortcutItemSubtitle</key>
-            <string>免登录即时识别环境音乐</string>
+            <string>BreezeRecognizeShortcutSubtitle</string>
             <key>UIApplicationShortcutItemType</key>
             <string>com.concept.music.ios.shortcut.recognize</string>
         </dict>

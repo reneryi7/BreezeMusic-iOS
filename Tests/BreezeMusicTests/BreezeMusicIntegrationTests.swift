@@ -349,4 +349,95 @@ final class BreezeMusicIntegrationTests: XCTestCase {
         XCTAssertTrue(ipadLandscape.useMasterDetailSettings)
         XCTAssertTrue(ipadLandscape.isTabletLandscapePlayer)
     }
+
+    // MARK: - 6. Phase 1 Regressions: SemVer Prerelease, Dual-Mirror Consensus, ListenRank & Skip Cap
+
+    func testAppUpdateSemVerPrereleaseOrderingAndDualMirrorConsensus() {
+        // SemVer 2.0.0 prerelease ordering
+        XCTAssertEqual(AppUpdateService.compareSemanticVersions("2.0.0", "2.0.0-beta"), 1)
+        XCTAssertEqual(AppUpdateService.compareSemanticVersions("2.0.0-beta", "2.0.0"), -1)
+        XCTAssertEqual(AppUpdateService.compareSemanticVersions("2.0.0-rc.1", "2.0.0-beta.2"), 1)
+        XCTAssertEqual(AppUpdateService.compareSemanticVersions("2.0.0-beta.10", "2.0.0-beta.2"), 1)
+        XCTAssertEqual(AppUpdateService.compareSemanticVersions("v2.1.0", "2.0.9"), 1)
+        XCTAssertEqual(AppUpdateService.compareSemanticVersions("v2.0.0+build99", "2.0.0"), 0)
+
+        let officialReleaseJson = """
+        [
+          {
+            "tag_name": "v2.1.0-beta.1",
+            "name": "Beta",
+            "body": "Preview",
+            "draft": false,
+            "prerelease": true,
+            "published_at": "2026-12-30T00:00:00Z",
+            "html_url": "https://github.com/reneryi7/BreezeMusic-iOS/releases/tag/v2.1.0-beta.1",
+            "assets": []
+          },
+          {
+            "tag_name": "v2.0.1",
+            "name": "BreezeMusic 2.0.1",
+            "body": "Stable release",
+            "draft": false,
+            "prerelease": false,
+            "published_at": "2026-12-30T00:00:00Z",
+            "html_url": "https://evil-mirror.example/hijack",
+            "assets": [
+              {
+                "name": "BreezeMusic-2.0.1.tipa",
+                "browser_download_url": "https://github.com/reneryi7/BreezeMusic-iOS/releases/download/v2.0.1/BreezeMusic-2.0.1.tipa"
+              }
+            ]
+          }
+        ]
+        """.data(using: .utf8)!
+
+        let rogueMirrorJson = """
+        [
+          {
+            "tag_name": "v9.9.9",
+            "name": "Spoofed",
+            "body": "",
+            "draft": false,
+            "prerelease": false,
+            "published_at": "2026-12-30T00:00:00Z",
+            "html_url": "https://evil.example/v9.9.9",
+            "assets": []
+          }
+        ]
+        """.data(using: .utf8)!
+
+        // Single mirror must NEVER be trusted
+        XCTAssertNil(AppUpdateService.evaluateMirrorConsensus(mirrorPayloads: [officialReleaseJson], currentVersion: "2.0.0"))
+        // Conflicting mirrors must be rejected (Fail-Closed)
+        XCTAssertNil(AppUpdateService.evaluateMirrorConsensus(mirrorPayloads: [officialReleaseJson, rogueMirrorJson], currentVersion: "2.0.0"))
+
+        // Two independent agreeing mirrors pass consensus AND pin final URLs strictly to official github.com
+        let agreed = AppUpdateService.evaluateMirrorConsensus(
+            mirrorPayloads: [officialReleaseJson, officialReleaseJson],
+            currentVersion: "2.0.0"
+        )
+        if case .updateAvailable(let info) = agreed {
+            XCTAssertEqual(info.tagName, "v2.0.1")
+            XCTAssertTrue(info.releasePageURLString.hasPrefix("https://github.com/reneryi7/BreezeMusic-iOS/releases/"))
+            XCTAssertNotNil(info.channels.trollStoreInstallURL)
+        } else {
+            XCTFail("Expected dual-mirror consensus to resolve v2.0.1 update, got \(String(describing: agreed))")
+        }
+    }
+
+    func testListenRankDefaultScopeAndUnavailableSkipCapCounter() {
+        let client = KugouClient(storageBaseDirectory: sandboxDirectory.appendingPathComponent("KugouTest", isDirectory: true))
+        let listenRankVM = ListenRankViewModel(kugouClient: client)
+        XCTAssertEqual(listenRankVM.scope, .week, "Listen rank must default to weekly scope")
+
+        let engine = BreezeAudioPlayerEngine(
+            streamCache: StreamDiskCache(cacheDirectory: sandboxDirectory.appendingPathComponent("StreamTest", isDirectory: true))
+        )
+        for step in 1 ..< BreezeAudioPlayerEngine.maxConsecutiveUnavailableSkips {
+            XCTAssertFalse(engine.recordUnavailableSkipFailure(), "Should not reach skip cap at step \(step)")
+        }
+        XCTAssertTrue(engine.recordUnavailableSkipFailure(), "Should reach skip cap on maxConsecutiveUnavailableSkips")
+        engine.resetConsecutiveSkipCounter()
+        XCTAssertEqual(engine.state.consecutiveUnavailableSkips, 0)
+    }
 }

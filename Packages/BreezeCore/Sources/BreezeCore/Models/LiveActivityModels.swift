@@ -414,6 +414,19 @@ public final class BreezeAppGroupBridge: @unchecked Sendable {
         return command
     }
 
+    public func hasPendingWidgetCommand(id: String) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        let existing = store.readCodable(
+            [BreezeWidgetControlCommand].self,
+            fromRelativePath: Self.commandQueueFileName
+        ) ?? []
+        let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
+        return existing.contains { cmd in
+            cmd.id == id && (nowMs - cmd.createdAtEpochMs <= Self.commandExpirationMs)
+        }
+    }
+
     public func drainWidgetCommands() -> [BreezeWidgetControlCommand] {
         lock.lock()
         defer { lock.unlock() }

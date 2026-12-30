@@ -303,7 +303,7 @@ private struct KaraokeLyricLineView: View {
     }
 }
 
-/// 原子词簇：将 KRC 连续拉丁字母/数字拆字重新聚类，防止英文单词被拆断在两行。
+/// 原子词簇：基于 `BreezeLyricSweepMath.shouldKeepTogether` 聚合连续拉丁词片、避头尾 CJK 标点与引号括号。
 private struct LyricWordCluster: Identifiable {
     let id: Int
     let text: String
@@ -319,85 +319,75 @@ private struct LyricWordCluster: Identifiable {
     }
 
     static func build(from words: [LyricWord]) -> [LyricWordCluster] {
-        guard !words.isEmpty else { return [] }
+        let nonEmpty = words.filter { !$0.text.isEmpty }
+        guard !nonEmpty.isEmpty else { return [] }
         var result: [LyricWordCluster] = []
-        var bufferText = ""
-        var bufferStart: Int64 = 0
-        var bufferEnd: Int64 = 0
+        var bufferText = nonEmpty[0].text
+        var bufferStart = nonEmpty[0].startTimeMs
+        var bufferEnd = nonEmpty[0].endTimeMs
         var nextId = 0
 
-        func flush() {
-            guard !bufferText.isEmpty else { return }
-            result.append(LyricWordCluster(id: nextId, text: bufferText, startTimeMs: bufferStart, endTimeMs: bufferEnd))
-            nextId += 1
-            bufferText = ""
-        }
-
-        for word in words {
-            let text = word.text
-            guard !text.isEmpty else { continue }
-            let isLatinPiece = text.unicodeScalars.allSatisfy { scalar in
-                let v = scalar.value
-                return (v >= 0x0041 && v <= 0x005A)
-                    || (v >= 0x0061 && v <= 0x007A)
-                    || (v >= 0x0030 && v <= 0x0039)
-                    || v == 0x0027 || v == 0x002D
-            }
-            if isLatinPiece {
-                if bufferText.isEmpty {
-                    bufferText = text
-                    bufferStart = word.startTimeMs
-                    bufferEnd = word.endTimeMs
-                } else {
-                    bufferText += text
-                    bufferEnd = max(bufferEnd, word.endTimeMs)
-                }
+        for idx in 1 ..< nonEmpty.count {
+            let word = nonEmpty[idx]
+            if BreezeLyricSweepMath.shouldKeepTogether(prevText: bufferText, nextText: word.text) {
+                bufferText += word.text
+                bufferEnd = max(bufferEnd, word.endTimeMs)
             } else {
-                flush()
-                result.append(LyricWordCluster(id: nextId, text: text, startTimeMs: word.startTimeMs, endTimeMs: word.endTimeMs))
+                result.append(LyricWordCluster(id: nextId, text: bufferText, startTimeMs: bufferStart, endTimeMs: bufferEnd))
                 nextId += 1
+                bufferText = word.text
+                bufferStart = word.startTimeMs
+                bufferEnd = word.endTimeMs
             }
         }
-        flush()
+        result.append(LyricWordCluster(id: nextId, text: bufferText, startTimeMs: bufferStart, endTimeMs: bufferEnd))
         return result
     }
 }
 
-/// 单个原子词簇的逐字流光扫光 + Smoothstep 物理微抬 + 微缩放 + 柔光渲染单元。
+/// 单个原子词簇的逐字流光扫光 + `BreezeLyricSweepMath` 零残留辉光渲染单元（全屏歌词/横屏/封面预览共用）。
 private struct KaraokeWordClusterToken: View {
     let cluster: LyricWordCluster
     let positionMs: Int64
     let fontSize: CGFloat
+    var fontWeight: Font.Weight = .bold
+    var spec: BreezeLyricSweepMath.Spec = .dedicatedPage
     let themeColors: LyricThemeColorPair
 
     var body: some View {
         let p = cluster.progress(at: positionMs)
-        let isSinging = p > 0.001 && p < 0.999
         let isSung = p >= 0.999
-
-        // Smoothstep 攻入与优雅释放曲线（模拟 LyricMotionEngine 的轻抬物理感）
-        let liftProfile: Double = {
-            if p <= 0.001 { return 0 }
-            if p >= 0.999 { return 0.16 }
-            let attack = min(p / 0.28, 1.0)
-            let smoothAttack = attack * attack * (3.0 - 2.0 * attack)
-            let sustain = 1.0 - 0.35 * max(0, (p - 0.65) / 0.35)
-            return smoothAttack * sustain
-        }()
-
-        let yLift = -CGFloat(liftProfile) * 2.8
-        let wordScale = 1.0 + CGFloat(liftProfile) * 0.045
-        let glowStrength = isSinging ? (0.42 + 0.58 * liftProfile) : (isSung ? 0.24 : 0.0)
+        let kinetic = BreezeLyricSweepMath.evaluateWordKinetic(
+            text: cluster.text,
+            startTimeMs: cluster.startTimeMs,
+            endTimeMs: cluster.endTimeMs,
+            positionMs: positionMs,
+            fontSize: fontSize,
+            spec: spec,
+            reducedMotion: false
+        )
 
         let baseText = Text(cluster.text)
-            .font(.system(size: fontSize, weight: .bold, design: .rounded))
+            .font(.system(size: fontSize, weight: fontWeight, design: .rounded))
 
         ZStack {
             // 底层未唱态柔白基字
             baseText
                 .foregroundStyle(themeColors.unplayed)
 
-            // 顶层已唱高亮渐进扫光遮罩
+            // Pass 1: 活跃单字独立主题光晕（严格限定在唱诵窗口内，唱完瞬间精确归 0，绝无永久残留阴影）
+            if kinetic.glowAlpha > 0.015 {
+                baseText
+                    .foregroundStyle(themeColors.primary.opacity(0.06))
+                    .shadow(
+                        color: themeColors.glow.opacity(kinetic.glowAlpha),
+                        radius: kinetic.glowRadius,
+                        x: 0,
+                        y: 0
+                    )
+            }
+
+            // Pass 2: 顶层已唱高亮渐进扫光锐利本体（零阴影残留）
             if p > 0.001 {
                 baseText
                     .foregroundStyle(
@@ -409,7 +399,7 @@ private struct KaraokeWordClusterToken: View {
                     )
                     .mask {
                         GeometryReader { geo in
-                            let softFeather = min(max(geo.size.width * 0.18, 4), 14)
+                            let softFeather = min(max(geo.size.width * 0.22, 5), 16)
                             let revealWidth = geo.size.width * CGFloat(p) + softFeather * (isSung ? 1.0 : 0.5)
                             HStack(spacing: 0) {
                                 Rectangle()
@@ -425,16 +415,10 @@ private struct KaraokeWordClusterToken: View {
                             }
                         }
                     }
-                    .shadow(
-                        color: themeColors.glow.opacity(glowStrength),
-                        radius: isSinging ? 9 : 4,
-                        x: 0,
-                        y: 0
-                    )
             }
         }
-        .scaleEffect(wordScale)
-        .offset(y: yLift)
+        .scaleEffect(kinetic.scale)
+        .offset(y: kinetic.liftOffsetY)
     }
 }
 
@@ -691,16 +675,38 @@ public struct PortraitLyricPreviewStrip: View {
                             secondaryLine: secondaryInk
                         )
 
-                        LrcLineSweepText(
-                            text: line.text,
-                            progress: prefs.wordByWord && !reduceMotion ? lineProg : 1.0,
-                            fontSize: primaryFontSize,
-                            fontWeight: .heavy,
-                            lineLimit: 2,
-                            textAlignment: .leading,
-                            frameAlignment: .leading,
-                            themeColors: previewColors
-                        )
+                        if prefs.wordByWord && !reduceMotion && line.hasWordTiming {
+                            let clusters = LyricWordCluster.build(from: line.words)
+                            LyricFlowWordLayout(
+                                alignment: .leading,
+                                horizontalSpacing: 0,
+                                verticalSpacing: 3
+                            ) {
+                                ForEach(clusters) { cluster in
+                                    KaraokeWordClusterToken(
+                                        cluster: cluster,
+                                        positionMs: effectivePos,
+                                        fontSize: primaryFontSize,
+                                        fontWeight: .heavy,
+                                        spec: .compactPreview,
+                                        themeColors: previewColors
+                                    )
+                                }
+                            }
+                            .frame(maxWidth: .infinity, maxHeight: primaryFontSize * 2.55, alignment: .topLeading)
+                            .clipped()
+                        } else {
+                            LrcLineSweepText(
+                                text: line.text,
+                                progress: prefs.wordByWord && !reduceMotion ? lineProg : 1.0,
+                                fontSize: primaryFontSize,
+                                fontWeight: .heavy,
+                                lineLimit: 2,
+                                textAlignment: .leading,
+                                frameAlignment: .leading,
+                                themeColors: previewColors
+                            )
+                        }
 
                         let trimmedTrans = line.translation?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
                         if prefs.showTranslation && !trimmedTrans.isEmpty {
@@ -1036,7 +1042,10 @@ public struct DedicatedLyricView: View {
             if !isLandscapeCompactPane {
                 LyricPageMinimalBottomBar(
                     bindings: bindings,
-                    accentColor: themeColors.primary
+                    accentColor: themeColors.primary,
+                    accentSRGB: themeColors.primarySRGB,
+                    secondaryAccent: themeColors.secondary,
+                    secondaryAccentSRGB: meshColors.secondaryAccentSRGB
                 )
             }
         }
@@ -1808,201 +1817,67 @@ private struct LyricSettingsSliderGlyph: View {
     }
 }
 
-/// 竖屏全屏歌词页底部极简单行播控栏（无边框柔光圆钮 + 丝滑可拖进度轨，1:1 对齐 Android `LyricPageMinimalBottomBar`）。
+/// 竖屏全屏歌词页底部极简单行播控栏（无边框柔光圆钮 + 无圆点凝光彗星进度条，1:1 对齐 Android `LyricPageMinimalBottomBar`）。
 private struct LyricPageMinimalBottomBar: View {
     let bindings: PlayerStageBindings
     let accentColor: Color
+    let accentSRGB: SRGBColor
+    let secondaryAccent: Color
+    let secondaryAccentSRGB: SRGBColor
 
-    @Environment(\.scenePhase) private var scenePhase
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.breezeAdaptiveLayout) private var adaptiveLayout
     @Environment(\.breezeIsEnglishUI) private var isEnglish
 
-    @State private var isDragging: Bool = false
-    @State private var dragFraction: Double = 0
-    @State private var settledSeekTargetMs: Int64?
-    @State private var settledSeekDeadline: Date = .distantPast
-
     var body: some View {
         let state = bindings.state
-        let durationMs = max(state.durationMs, state.currentSong?.durationMs ?? 0)
-        let shouldTick = state.isPlaying && !isDragging && scenePhase == .active
         let playButtonSize: CGFloat = adaptiveLayout.isLargeScreenDevice ? 52 : 46
         let playGlyphSize: CGFloat = adaptiveLayout.isLargeScreenDevice ? 22 : 19
 
-        TimelineView(.animation(minimumInterval: 1.0 / 15.0, paused: !shouldTick)) { _ in
-            let rawPos = state.isPlaying ? bindings.actions.livePositionMsProvider() : state.positionMs
-            let displayPosMs = resolvedDisplayPositionMs(rawPos: rawPos, durationMs: durationMs)
-            let effectiveFraction: Double = {
-                if isDragging {
-                    return min(max(dragFraction, 0), 1)
-                }
-                guard durationMs > 0 else { return 0 }
-                return min(max(Double(displayPosMs) / Double(durationMs), 0), 1)
-            }()
-
-            HStack(spacing: 14) {
-                Button {
-                    BreezeHaptics.mediumImpact(intensity: 0.80)
-                    bindings.actions.onTogglePlayPause()
-                } label: {
-                    ZStack {
-                        Circle()
-                            .fill(accentColor.opacity(0.26))
-                            .frame(width: playButtonSize, height: playButtonSize)
-                        PlayerPlayPauseMorphGlyph(
-                            isPlaying: state.isPlaying,
-                            color: .white,
-                            size: playGlyphSize
-                        )
-                    }
-                }
-                .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.86))
-                .accessibilityLabel(
-                    breezeText(
-                        state.isPlaying ? "暂停" : "播放",
-                        state.isPlaying ? "Pause" : "Play",
-                        isEnglish: isEnglish
+        HStack(spacing: 14) {
+            Button {
+                BreezeHaptics.mediumImpact(intensity: 0.80)
+                bindings.actions.onTogglePlayPause()
+            } label: {
+                ZStack {
+                    Circle()
+                        .fill(accentColor.opacity(0.26))
+                        .frame(width: playButtonSize, height: playButtonSize)
+                    PlayerPlayPauseMorphGlyph(
+                        isPlaying: state.isPlaying,
+                        color: .white,
+                        size: playGlyphSize
                     )
+                }
+            }
+            .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.86))
+            .accessibilityLabel(
+                breezeText(
+                    state.isPlaying ? "暂停" : "播放",
+                    state.isPlaying ? "Pause" : "Play",
+                    isEnglish: isEnglish
                 )
+            )
 
-                VStack(spacing: 3) {
-                    let elapsedSecBucket = Int(displayPosMs / 1000)
-                    let numAnim: Animation? = reduceMotion ? nil : .snappy(duration: 0.16)
-                    HStack {
-                        Text(PlayerFormatting.formatDuration(displayPosMs))
-                            .font(.system(size: 10.5, weight: isDragging ? .bold : .medium, design: .rounded))
-                            .foregroundStyle(isDragging ? accentColor : Color.white.opacity(0.58))
-                            .monospacedDigit()
-                            .contentTransition(.numericText())
-                            .animation(numAnim, value: elapsedSecBucket)
-
-                        Spacer(minLength: 8)
-
-                        Text(PlayerFormatting.formatDuration(durationMs))
-                            .font(.system(size: 10.5, weight: .medium, design: .rounded))
-                            .foregroundStyle(Color.white.opacity(0.44))
-                            .monospacedDigit()
-                    }
-                    .padding(.horizontal, 2)
-
-                    GeometryReader { railGeo in
-                        let trackWidth = max(railGeo.size.width, 1)
-                        let activeWidth = trackWidth * CGFloat(effectiveFraction)
-                        let railHeight: CGFloat = isDragging ? 7.0 : 3.6
-                        let thumbDiameter: CGFloat = isDragging ? 12.5 : 7.5
-                        let cursorX = min(max(activeWidth - thumbDiameter * 0.5, 0), max(0, trackWidth - thumbDiameter))
-                        let railAnimation: Animation? = reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.74)
-
-                        ZStack(alignment: .leading) {
-                            Capsule(style: .continuous)
-                                .fill(Color.white.opacity(0.16))
-                                .frame(width: trackWidth, height: railHeight)
-
-                            if activeWidth > 0.5 {
-                                Capsule(style: .continuous)
-                                    .fill(
-                                        LinearGradient(
-                                            colors: [
-                                                accentColor.opacity(0.64),
-                                                accentColor,
-                                                Color.white
-                                            ],
-                                            startPoint: .leading,
-                                            endPoint: .trailing
-                                        )
-                                    )
-                                    .frame(width: min(trackWidth, max(railHeight, activeWidth)), height: railHeight)
-                            }
-
-                            if durationMs > 0 {
-                                Circle()
-                                    .fill(Color.white)
-                                    .frame(width: thumbDiameter, height: thumbDiameter)
-                                    .shadow(
-                                        color: Color.white.opacity(isDragging ? 0.75 : 0.45),
-                                        radius: isDragging ? 6 : 3.5,
-                                        x: 0,
-                                        y: 0
-                                    )
-                                    .offset(x: cursorX)
-                            }
-                        }
-                        .frame(width: trackWidth, height: railGeo.size.height, alignment: .leading)
-                        .animation(railAnimation, value: isDragging)
-                        .contentShape(Rectangle())
-                        .gesture(
-                            DragGesture(minimumDistance: 0, coordinateSpace: .local)
-                                .onChanged { value in
-                                    guard durationMs > 0 else { return }
-                                    if !isDragging {
-                                        BreezeHaptics.selection()
-                                        isDragging = true
-                                    }
-                                    dragFraction = min(max(Double(value.location.x / trackWidth), 0), 1)
-                                }
-                                .onEnded { value in
-                                    guard durationMs > 0 else {
-                                        isDragging = false
-                                        return
-                                    }
-                                    let f = min(max(Double(value.location.x / trackWidth), 0), 1)
-                                    dragFraction = f
-                                    let targetMs = min(max(Int64((f * Double(durationMs)).rounded()), 0), durationMs)
-                                    settledSeekTargetMs = targetMs
-                                    settledSeekDeadline = Date().addingTimeInterval(0.55)
-                                    bindings.actions.onSeekToMs(targetMs)
-                                    isDragging = false
-                                }
-                        )
-                    }
-                    .frame(height: 26)
-                    .accessibilityElement(children: .ignore)
-                    .accessibilityLabel(breezeText("播放进度", "Playback progress", isEnglish: isEnglish))
-                    .accessibilityValue(
-                        "\(PlayerFormatting.formatDuration(displayPosMs)) / \(PlayerFormatting.formatDuration(durationMs))"
-                    )
-                    .accessibilityAdjustableAction { direction in
-                        guard durationMs > 0 else { return }
-                        let stepMs: Int64 = 10_000
-                        let nextMs: Int64
-                        switch direction {
-                        case .increment:
-                            nextMs = min(durationMs, displayPosMs + stepMs)
-                        case .decrement:
-                            nextMs = max(0, displayPosMs - stepMs)
-                        @unknown default:
-                            return
-                        }
-                        settledSeekTargetMs = nextMs
-                        settledSeekDeadline = Date().addingTimeInterval(0.55)
-                        bindings.actions.onSeekToMs(nextMs)
-                    }
-                }
-            }
-            .frame(maxWidth: adaptiveLayout.isLargeScreenDevice ? 580 : .infinity)
-            .frame(maxWidth: .infinity)
-            .padding(.horizontal, 20)
-            .padding(.top, 6)
-            .padding(.bottom, 10)
+            BreezeCometProgressBar(
+                song: state.currentSong,
+                state: state,
+                livePositionMsProvider: bindings.actions.livePositionMsProvider,
+                accentColor: accentColor,
+                secondaryAccent: secondaryAccent,
+                accentSRGB: accentSRGB,
+                secondaryAccentSRGB: secondaryAccentSRGB,
+                trackColor: Color.white.opacity(0.16),
+                textColor: Color.white.opacity(0.56),
+                inlineTimestamps: false,
+                isCompact: true,
+                showFloatingTimePill: true,
+                onSeekToMs: bindings.actions.onSeekToMs
+            )
         }
-        .onChange(of: state.currentSong?.id) { _, _ in
-            isDragging = false
-            settledSeekTargetMs = nil
-            settledSeekDeadline = .distantPast
-        }
-    }
-
-    private func resolvedDisplayPositionMs(rawPos: Int64, durationMs: Int64) -> Int64 {
-        if isDragging {
-            return min(max(Int64((dragFraction * Double(max(0, durationMs))).rounded()), 0), max(0, durationMs))
-        }
-        if let target = settledSeekTargetMs, Date() < settledSeekDeadline {
-            if abs(rawPos - target) <= 800 {
-                return max(0, rawPos)
-            }
-            return target
-        }
-        return max(0, rawPos)
+        .frame(maxWidth: adaptiveLayout.isLargeScreenDevice ? 580 : .infinity)
+        .frame(maxWidth: .infinity)
+        .padding(.horizontal, 20)
+        .padding(.top, 6)
+        .padding(.bottom, 10)
     }
 }

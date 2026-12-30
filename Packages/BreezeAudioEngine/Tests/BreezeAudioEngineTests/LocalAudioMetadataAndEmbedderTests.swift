@@ -249,6 +249,75 @@ final class LocalAudioMetadataAndEmbedderTests: XCTestCase {
         }
     }
 
+    // MARK: - ReplayGain Parsing (FLAC Vorbis Comment & MP3 ID3 TXXX)
+
+    func testReplayGainTagParsingForFlacAndId3Txxx() {
+        // 1. FLAC with VORBIS_COMMENT REPLAYGAIN_TRACK_GAIN=-7.25 dB
+        var vc = Data()
+        let vendor = Data("breeze".utf8)
+        appendLE32(&vc, UInt32(vendor.count))
+        vc.append(vendor)
+        let comments = ["TITLE=RG Flac", "REPLAYGAIN_TRACK_GAIN=-7.25 dB"]
+        appendLE32(&vc, UInt32(comments.count))
+        for c in comments {
+            let b = Data(c.utf8)
+            appendLE32(&vc, UInt32(b.count))
+            vc.append(b)
+        }
+
+        var flac = Data("fLaC".utf8)
+        // Non-last STREAMINFO (type 0, length 34)
+        flac.append(contentsOf: [0x00, 0x00, 0x00, 34])
+        var info = [UInt8](repeating: 0, count: 34)
+        let packed: UInt64 = (UInt64(44_100) << 44) | (UInt64(1) << 41) | (UInt64(15) << 36) | UInt64(44_100 * 60)
+        for i in 0 ..< 8 {
+            info[10 + i] = UInt8((packed >> UInt64((7 - i) * 8)) & 0xFF)
+        }
+        flac.append(contentsOf: info)
+        // Last VORBIS_COMMENT block (type 4, isLast = 0x84)
+        let vcLen = UInt32(vc.count)
+        flac.append(contentsOf: [
+            0x84,
+            UInt8((vcLen >> 16) & 0xFF),
+            UInt8((vcLen >> 8) & 0xFF),
+            UInt8(vcLen & 0xFF)
+        ])
+        flac.append(vc)
+        flac.append(Data([0xFF, 0xF8, 0x69, 0x04]))
+
+        let parsedFlac = LocalAudioMetadataParser.parse(data: flac, fileName: "rg.flac")
+        XCTAssertEqual(parsedFlac.title, "RG Flac")
+        XCTAssertNotNil(parsedFlac.replayGainDb)
+        XCTAssertEqual(parsedFlac.replayGainDb ?? 0, -7.25, accuracy: 0.01)
+
+        // 2. MP3 with ID3v2.3 TXXX replaygain_track_gain = +1.50 dB
+        var txxxBody = Data([0x03]) // UTF-8
+        txxxBody.append(Data("replaygain_track_gain".utf8))
+        txxxBody.append(0x00)
+        txxxBody.append(Data("+1.50 dB".utf8))
+        var txxxFrame = Data("TXXX".utf8)
+        appendBE32(&txxxFrame, UInt32(txxxBody.count))
+        txxxFrame.append(contentsOf: [0, 0])
+        txxxFrame.append(txxxBody)
+
+        var mp3 = Data("ID3".utf8)
+        mp3.append(contentsOf: [0x03, 0x00, 0x00])
+        let sz = UInt32(txxxFrame.count)
+        mp3.append(contentsOf: [
+            UInt8((sz >> 21) & 0x7F),
+            UInt8((sz >> 14) & 0x7F),
+            UInt8((sz >> 7) & 0x7F),
+            UInt8(sz & 0x7F)
+        ])
+        mp3.append(txxxFrame)
+        mp3.append(contentsOf: [0xFF, 0xFB, 0x90, 0x00])
+        mp3.append(Data(repeating: 0, count: 128))
+
+        let parsedMp3 = LocalAudioMetadataParser.parse(data: mp3, fileName: "rg.mp3")
+        XCTAssertNotNil(parsedMp3.replayGainDb)
+        XCTAssertEqual(parsedMp3.replayGainDb ?? 0, 1.50, accuracy: 0.01)
+    }
+
     // MARK: - Binary Fixture Builders
 
     private func buildMinimalFlac(sampleRate: Int, bitDepth: Int, totalSamples: Int64, audioFrames: Data) -> Data {

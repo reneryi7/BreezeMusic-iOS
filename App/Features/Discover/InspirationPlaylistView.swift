@@ -5,6 +5,7 @@ import SwiftUI
 /// 独立「灵感歌单」分栏页（精选 / 场景 / 音效三大分栏 · 全出血场景抽屉 · 分组子标签浮层 · 0ms 场景本地重排 · 无限游标分页）。
 public struct InspirationPlaylistView: View {
     @Environment(\.breezeThemePalette) private var palette
+    @Environment(\.breezeIsEnglishUI) private var isEnglish
     @Environment(\.breezeAdaptiveLayout) private var adaptiveLayout
     @Environment(\.breezeBottomContentInset) private var bottomContentInset
     @Environment(\.accessibilityReduceMotion) private var reducedMotion
@@ -228,16 +229,16 @@ public struct InspirationPlaylistView: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.88))
-            .accessibilityLabel("返回")
+            .accessibilityLabel(breezeText("返回", "Back", isEnglish: isEnglish))
             .accessibilityIdentifier("breeze.inspiration.back")
 
             HStack(alignment: .firstTextBaseline, spacing: 6) {
-                Text("灵感歌单")
+                Text(breezeText("灵感歌单", "Curated Playlists", isEnglish: isEnglish))
                     .font(.system(size: 19, weight: .heavy, design: .rounded))
                     .foregroundStyle(palette.textPrimary)
                     .lineLimit(1)
 
-                Text("/ \(showSoundEffectsInsideFeatured && primarySelectedTab == .featured ? "高品音效" : dynamicTopSubtitle)")
+                Text("/ \(showSoundEffectsInsideFeatured && primarySelectedTab == .featured ? breezeText("高品音效", "Hi-Fi Effects", isEnglish: isEnglish) : dynamicTopSubtitle)")
                     .font(.system(size: 12.5, weight: .bold))
                     .foregroundStyle(activeTabAccent)
                     .lineLimit(1)

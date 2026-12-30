@@ -50,6 +50,8 @@ public struct Playlist: Codable, Hashable, Identifiable, Sendable {
     public var specialId: String
     public var isLocalOnly: Bool
     public var hasCustomCover: Bool
+    public var listVersion: Int64
+    public var updateTimeSec: Int64
 
     public init(
         id: String,
@@ -70,7 +72,9 @@ public struct Playlist: Codable, Hashable, Identifiable, Sendable {
         listCreateGid: String = "",
         specialId: String = "",
         isLocalOnly: Bool = false,
-        hasCustomCover: Bool = false
+        hasCustomCover: Bool = false,
+        listVersion: Int64 = 0,
+        updateTimeSec: Int64 = 0
     ) {
         self.id = id
         self.title = title
@@ -91,6 +95,40 @@ public struct Playlist: Codable, Hashable, Identifiable, Sendable {
         self.specialId = specialId
         self.isLocalOnly = isLocalOnly
         self.hasCustomCover = hasCustomCover
+        self.listVersion = listVersion
+        self.updateTimeSec = updateTimeSec
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, title, coverUrl, trackCount, playCount, description, creatorName
+        case isCreatedByMe, isFavorite, isLiked, listId, globalCollectionId, totalVersion
+        case listCreateUserid, listCreateListid, listCreateGid, specialId, isLocalOnly, hasCustomCover
+        case listVersion, updateTimeSec
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = try c.decodeIfPresent(String.self, forKey: .id) ?? ""
+        self.title = try c.decodeIfPresent(String.self, forKey: .title) ?? ""
+        self.coverUrl = try c.decodeIfPresent(String.self, forKey: .coverUrl) ?? ""
+        self.trackCount = try c.decodeIfPresent(Int.self, forKey: .trackCount) ?? 0
+        self.playCount = try c.decodeIfPresent(String.self, forKey: .playCount) ?? ""
+        self.description = try c.decodeIfPresent(String.self, forKey: .description) ?? ""
+        self.creatorName = try c.decodeIfPresent(String.self, forKey: .creatorName) ?? ""
+        self.isCreatedByMe = try c.decodeIfPresent(Bool.self, forKey: .isCreatedByMe) ?? true
+        self.isFavorite = try c.decodeIfPresent(Bool.self, forKey: .isFavorite) ?? false
+        self.isLiked = try c.decodeIfPresent(Bool.self, forKey: .isLiked) ?? false
+        self.listId = try c.decodeIfPresent(Int64.self, forKey: .listId) ?? 0
+        self.globalCollectionId = try c.decodeIfPresent(String.self, forKey: .globalCollectionId) ?? ""
+        self.totalVersion = try c.decodeIfPresent(Int64.self, forKey: .totalVersion) ?? 0
+        self.listCreateUserid = try c.decodeIfPresent(String.self, forKey: .listCreateUserid) ?? ""
+        self.listCreateListid = try c.decodeIfPresent(String.self, forKey: .listCreateListid) ?? ""
+        self.listCreateGid = try c.decodeIfPresent(String.self, forKey: .listCreateGid) ?? ""
+        self.specialId = try c.decodeIfPresent(String.self, forKey: .specialId) ?? ""
+        self.isLocalOnly = try c.decodeIfPresent(Bool.self, forKey: .isLocalOnly) ?? false
+        self.hasCustomCover = try c.decodeIfPresent(Bool.self, forKey: .hasCustomCover) ?? false
+        self.listVersion = try c.decodeIfPresent(Int64.self, forKey: .listVersion) ?? 0
+        self.updateTimeSec = try c.decodeIfPresent(Int64.self, forKey: .updateTimeSec) ?? 0
     }
 
     public var songCount: Int { trackCount }
@@ -327,6 +365,8 @@ public struct Playlist: Codable, Hashable, Identifiable, Sendable {
     public func sanitized() -> Playlist {
         var copy = self
         copy.trackCount = max(0, trackCount)
+        copy.listVersion = max(0, listVersion)
+        copy.updateTimeSec = max(0, updateTimeSec)
         copy.isLocalOnly = isLocalOnly || id.hasPrefix("local_pl_")
         copy.hasCustomCover = hasCustomCover || Self.isCustomPlaylistCoverUrl(coverUrl)
         return copy
@@ -376,6 +416,56 @@ public struct Playlist: Codable, Hashable, Identifiable, Sendable {
         if lower.hasPrefix("userpic/") || lower.contains("/userpic/") { return true }
         if lower.hasPrefix("ugc/") || lower.contains("/ugc/") { return true }
         return false
+    }
+}
+
+// MARK: - Playlist Version Fingerprint Sync Stamp (Android v1.6.3 Parity)
+
+/// Lightweight persisted sync fingerprint used to skip redundant full playlist fetches when
+/// cloud `listVersion`, `updateTimeSec`, and track count are unchanged.
+public struct PlaylistSyncStamp: Codable, Hashable, Sendable {
+    public var listVersion: Int64
+    public var updateTimeSec: Int64
+    public var reportedTrackCount: Int
+    public var syncedTrackCount: Int
+    public var hasHiddenSlots: Bool
+    public var syncedAtMs: Int64
+
+    public init(
+        listVersion: Int64 = 0,
+        updateTimeSec: Int64 = 0,
+        reportedTrackCount: Int = 0,
+        syncedTrackCount: Int = 0,
+        hasHiddenSlots: Bool = false,
+        syncedAtMs: Int64 = 0
+    ) {
+        self.listVersion = max(0, listVersion)
+        self.updateTimeSec = max(0, updateTimeSec)
+        self.reportedTrackCount = max(0, reportedTrackCount)
+        self.syncedTrackCount = max(0, syncedTrackCount)
+        self.hasHiddenSlots = hasHiddenSlots
+        self.syncedAtMs = max(0, syncedAtMs)
+    }
+
+    /// Evaluates whether cached tracks for `playlist` are already up to date with cloud metadata.
+    public func matchesCloudPlaylist(_ playlist: Playlist, cachedTrackCount: Int) -> Bool {
+        guard cachedTrackCount > 0 else { return false }
+        let hasVersionSignal = listVersion > 0 && playlist.listVersion > 0
+        let hasUpdateSignal = updateTimeSec > 0 && playlist.updateTimeSec > 0
+        guard hasVersionSignal || hasUpdateSignal else { return false }
+        if hasVersionSignal && listVersion != playlist.listVersion {
+            return false
+        }
+        if hasUpdateSignal && updateTimeSec != playlist.updateTimeSec {
+            return false
+        }
+        if playlist.trackCount > 0 && reportedTrackCount > 0 && playlist.trackCount != reportedTrackCount {
+            return false
+        }
+        if hasHiddenSlots {
+            return cachedTrackCount == syncedTrackCount
+        }
+        return playlist.trackCount <= 0 || cachedTrackCount == playlist.trackCount || cachedTrackCount == syncedTrackCount
     }
 }
 

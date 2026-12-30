@@ -12,26 +12,28 @@ struct BreezeMusicWidgetEntry: TimelineEntry {
     let snapshot: WidgetPlaybackSnapshot
     let config: BreezeWidgetConfig
     let appThemeMode: BreezeThemeMode
+    let isEnglish: Bool
     let primaryCoverData: Data?
     let nextCover1Data: Data?
     let nextCover2Data: Data?
 
     static func placeholder(config: BreezeWidgetConfig = BreezeWidgetConfig()) -> BreezeMusicWidgetEntry {
-        BreezeMusicWidgetEntry(
+        let isEnglish = BreezeLanguageManager.readSharedLanguageMode().resolveIsEnglish()
+        return BreezeMusicWidgetEntry(
             date: Date(),
             snapshot: WidgetPlaybackSnapshot(
                 songId: "preview_placeholder",
-                title: "起风了",
-                artist: "买辣椒也用券",
-                album: "起风了",
+                title: isEnglish ? "The Wind Rises" : "起风了",
+                artist: isEnglish ? "BreezeMusic" : "买辣椒也用券",
+                album: isEnglish ? "Breeze Sessions" : "起风了",
                 qualityBadge: "Hi-Res",
                 isPlaying: true,
                 isFavorite: true,
                 playMode: .repeatAll,
-                prevLyric: "这一路上走走停停",
-                currentLyric: "顺着少年漂流的痕迹",
-                nextLyric: "迈出车站的前一刻",
-                lyricTranslation: "Along this road stopping and going",
+                prevLyric: isEnglish ? "Along the quiet road at dusk" : "这一路上走走停停",
+                currentLyric: isEnglish ? "Following the drifting summer breeze" : "顺着少年漂流的痕迹",
+                nextLyric: isEnglish ? "Before stepping out of the station" : "迈出车站的前一刻",
+                lyricTranslation: isEnglish ? "A timeless melody carried by the breeze" : "Along this road stopping and going",
                 positionMs: 82_000,
                 durationMs: 325_000,
                 coverPrimaryHex: 0xFF3898FF,
@@ -39,6 +41,7 @@ struct BreezeMusicWidgetEntry: TimelineEntry {
             ),
             config: config,
             appThemeMode: .darkAbyss,
+            isEnglish: isEnglish,
             primaryCoverData: nil,
             nextCover1Data: nil,
             nextCover2Data: nil
@@ -51,6 +54,7 @@ struct BreezeMusicWidgetEntry: TimelineEntry {
         let baseConfig = bridge.loadWidgetConfig()
         let effectiveConfig = configuration?.resolveEffectiveConfig(baseConfig: baseConfig) ?? baseConfig
         let appTheme = BreezeThemeManager.readSharedThemeMode()
+        let isEnglish = BreezeLanguageManager.readSharedLanguageMode().resolveIsEnglish()
 
         let primaryData: Data?
         if !snapshot.cachedCoverRelativePath.isEmpty {
@@ -67,6 +71,7 @@ struct BreezeMusicWidgetEntry: TimelineEntry {
             snapshot: snapshot,
             config: effectiveConfig,
             appThemeMode: appTheme,
+            isEnglish: isEnglish,
             primaryCoverData: primaryData,
             nextCover1Data: next1Data,
             nextCover2Data: next2Data
@@ -425,10 +430,10 @@ private struct BreezeLockScreenWidgetRootView: View {
         Group {
             switch family {
             case .accessoryCircular:
-                BreezeLockScreenRecognizeCircularView()
+                BreezeLockScreenRecognizeCircularView(isEnglish: entry.isEnglish)
                     .widgetURL(URL(string: "breezemusic://recognize"))
             default:
-                BreezeLockScreenRectangularNowPlayingView(snapshot: entry.snapshot)
+                BreezeLockScreenRectangularNowPlayingView(snapshot: entry.snapshot, isEnglish: entry.isEnglish)
                     .widgetURL(URL(string: "breezemusic://player"))
             }
         }
@@ -988,13 +993,13 @@ private struct BreezeMedium4x2WidgetView: View {
                 if isIdle {
                     HStack(spacing: 8) {
                         BreezeWidgetIdleActionPill(
-                            label: "▶ 继续播放",
+                            label: breezeText("▶ 继续播放", "▶ Resume", isEnglish: entry.isEnglish),
                             urlString: "breezemusic://player",
                             isPrimary: true,
                             palette: palette
                         )
                         BreezeWidgetIdleActionPill(
-                            label: "每日推荐",
+                            label: breezeText("每日推荐", "Daily Picks", isEnglish: entry.isEnglish),
                             urlString: "breezemusic://daily",
                             isPrimary: false,
                             palette: palette
@@ -1194,7 +1199,12 @@ private struct BreezeLarge4x4WidgetView: View {
                         }
 
                         VStack(alignment: .leading, spacing: 3) {
-                            Text(cleanCurrentLyric.isEmpty ? WidgetPlaybackSnapshot.defaultIdleLyric : cleanCurrentLyric)
+                            let idleLyricFallback = breezeText(
+                                WidgetPlaybackSnapshot.defaultIdleLyric,
+                                "BreezeMusic · Tap to Listen",
+                                isEnglish: entry.isEnglish
+                            )
+                            Text(cleanCurrentLyric.isEmpty ? idleLyricFallback : cleanCurrentLyric)
                                 .font(
                                     isEditorial
                                         ? .system(size: 17.5, weight: .bold)
@@ -1226,19 +1236,19 @@ private struct BreezeLarge4x4WidgetView: View {
             if isIdle {
                 HStack(spacing: 8) {
                     BreezeWidgetIdleActionPill(
-                        label: "▶ 继续播放",
+                        label: breezeText("▶ 继续播放", "▶ Resume", isEnglish: entry.isEnglish),
                         urlString: "breezemusic://player",
                         isPrimary: true,
                         palette: palette
                     )
                     BreezeWidgetIdleActionPill(
-                        label: "每日推荐",
+                        label: breezeText("每日推荐", "Daily Picks", isEnglish: entry.isEnglish),
                         urlString: "breezemusic://daily",
                         isPrimary: false,
                         palette: palette
                     )
                     BreezeWidgetIdleActionPill(
-                        label: "私人漫游",
+                        label: breezeText("私人漫游", "Personal FM", isEnglish: entry.isEnglish),
                         urlString: "breezemusic://fm",
                         isPrimary: false,
                         palette: palette
@@ -1315,17 +1325,27 @@ private struct BreezeLarge4x4WidgetView: View {
 
 private struct BreezeLockScreenRectangularNowPlayingView: View {
     let snapshot: WidgetPlaybackSnapshot
+    let isEnglish: Bool
 
     var body: some View {
         let lyric = snapshot.currentLyric.trimmingCharacters(in: .whitespacesAndNewlines)
-        let secondaryLine = lyric.isEmpty ? snapshot.artist : lyric
+        let titleText = snapshot.hasActiveSong
+            ? snapshot.title
+            : breezeText("微风音乐", "BreezeMusic", isEnglish: isEnglish)
+        let secondaryLine: String = {
+            if !lyric.isEmpty { return lyric }
+            if !snapshot.artist.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                return snapshot.artist
+            }
+            return breezeText("轻点继续聆听", "Tap to listen", isEnglish: isEnglish)
+        }()
 
         VStack(alignment: .leading, spacing: 3) {
             HStack(spacing: 5) {
                 Image(systemName: snapshot.isPlaying ? "waveform" : "music.note")
                     .font(.system(size: 11, weight: .bold))
                     .widgetAccentable()
-                Text(snapshot.title)
+                Text(titleText)
                     .font(.system(size: 13.5, weight: .bold))
                     .lineLimit(1)
             }
@@ -1339,6 +1359,8 @@ private struct BreezeLockScreenRectangularNowPlayingView: View {
 }
 
 private struct BreezeLockScreenRecognizeCircularView: View {
+    let isEnglish: Bool
+
     var body: some View {
         ZStack {
             AccessoryWidgetBackground()
@@ -1346,7 +1368,7 @@ private struct BreezeLockScreenRecognizeCircularView: View {
                 Image(systemName: "waveform.and.magnifyingglass")
                     .font(.system(size: 20, weight: .bold))
                     .widgetAccentable()
-                Text("识曲")
+                Text(breezeText("识曲", "ID", isEnglish: isEnglish))
                     .font(.system(size: 9, weight: .bold))
             }
         }

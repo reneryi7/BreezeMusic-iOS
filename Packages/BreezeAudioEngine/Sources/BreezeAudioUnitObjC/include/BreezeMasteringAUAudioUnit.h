@@ -39,6 +39,30 @@ NS_ASSUME_NONNULL_BEGIN
 /// Resets internal filter delay lines and reverb buffers without releasing allocated memory.
 - (void)resetDspState;
 
+/// Precomputes and lock-free publishes a stereo/mono impulse response (.irs/.wav) off the audio thread.
+- (BOOL)setImpulseResponseLeft:(const float *)leftTaps
+                         right:(const float * _Nullable)rightTaps
+                         count:(uint32_t)tapCount
+                    sampleRate:(double)irSampleRateHz
+    NS_SWIFT_NAME(setImpulseResponse(left:right:count:sampleRate:));
+
+/// Clears the active impulse response without blocking the real-time audio thread.
+- (void)clearImpulseResponse;
+
+/// Lock-free query indicating whether a valid impulse response is currently loaded.
+@property (nonatomic, readonly) BOOL hasImpulseResponse;
+
+/// Requests a sample-accurate raised-cosine anti-pop fade-in (20..160 ms) on the audio thread.
+- (void)requestAntiPopFadeInMs:(int32_t)durationMs
+    NS_SWIFT_NAME(requestAntiPopFadeIn(durationMs:));
+
+/// Arms a sample-accurate 64-bit equal-power crossfade envelope on the audio thread.
+- (void)armCrossfadeGainFadeIn:(BOOL)fadeIn durationMs:(int32_t)durationMs
+    NS_SWIFT_NAME(armCrossfadeGain(fadeIn:durationMs:));
+
+/// Immediately restores unity gain on the crossfade envelope.
+- (void)clearCrossfadeGain;
+
 /// Computes the analytical 10-band PEQ + HPF/LPF magnitude response curve (in dB) for UI rendering.
 + (void)computePeqResponseWithParams:(BreezeDspParams)params
                           sampleRate:(double)sampleRate

@@ -151,6 +151,11 @@ public enum AppUpdateCheckState: Equatable, Sendable {
 
 private final class SafeGitHubUpdateRedirectDelegate: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
     private let maxRedirects = 3
+    private let allowedExtraHosts: Set<String>
+
+    init(allowedExtraHosts: Set<String> = []) {
+        self.allowedExtraHosts = allowedExtraHosts
+    }
 
     func urlSession(
         _ session: URLSession,
@@ -163,10 +168,18 @@ private final class SafeGitHubUpdateRedirectDelegate: NSObject, URLSessionTaskDe
             completionHandler(nil)
             return
         }
-        guard SecurityGuards.isSafeUpdateProbeHopUrl(
+        let targetHost = (targetURL.host ?? "").lowercased()
+        let allowedOfficial = SecurityGuards.isSafeUpdateProbeHopUrl(
             targetURL.absoluteString,
             requireGitHubOfficialHost: true
-        ) else {
+        )
+        let allowedMirror = !allowedExtraHosts.isEmpty
+            && allowedExtraHosts.contains(targetHost)
+            && SecurityGuards.isSafeUpdateProbeHopUrl(
+                targetURL.absoluteString,
+                requireGitHubOfficialHost: false
+            )
+        guard allowedOfficial || allowedMirror else {
             completionHandler(nil)
             return
         }
@@ -235,13 +248,28 @@ private struct GitHubReleaseDTO: Decodable {
 public final class AppUpdateService: Sendable {
     public static let shared = AppUpdateService()
 
+    /// Independent mirror proxy prefixes consulted ONLY when direct GitHub API fails;
+    /// requires >= 2 agreeing independent mirrors (quorum consensus), while final download URLs
+    /// remain strictly pinned to `https://github.com/reneryi7/BreezeMusic-iOS/releases/...`.
+    public static let consensusMirrorHosts: [String] = [
+        "ghfast.top",
+        "gh-proxy.com"
+    ]
+
     private let urlSession: URLSession
+    private let mirrorUrlSession: URLSession
     private let redirectDelegate: SafeGitHubUpdateRedirectDelegate
+    private let mirrorRedirectDelegate: SafeGitHubUpdateRedirectDelegate
 
     public init(sessionConfiguration: URLSessionConfiguration? = nil) {
         let delegate = SafeGitHubUpdateRedirectDelegate()
+        let mirrorDelegate = SafeGitHubUpdateRedirectDelegate(allowedExtraHosts: Set(Self.consensusMirrorHosts))
         self.redirectDelegate = delegate
-        let config = sessionConfiguration ?? {
+        self.mirrorRedirectDelegate = mirrorDelegate
+        let makeConfig: () -> URLSessionConfiguration = {
+            if let provided = sessionConfiguration {
+                return provided
+            }
             let c = URLSessionConfiguration.ephemeral
             c.timeoutIntervalForRequest = 12
             c.timeoutIntervalForResource = 20
@@ -252,11 +280,12 @@ public final class AppUpdateService: Sendable {
                 "User-Agent": "BreezeMusic-iOS/\(BreezeBuildInfo.appVersion)"
             ]
             return c
-        }()
-        self.urlSession = URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
+        }
+        self.urlSession = URLSession(configuration: makeConfig(), delegate: delegate, delegateQueue: nil)
+        self.mirrorUrlSession = URLSession(configuration: makeConfig(), delegate: mirrorDelegate, delegateQueue: nil)
     }
 
-    /// 异步检查 GitHub 官方正式版更新。
+    /// 异步检查 GitHub 官方正式版更新（直连优先，失败时自动启用双独立镜像共识兜底）。
     public func checkForUpdate(
         currentVersion: String = BreezeBuildInfo.appVersion,
         networkPermissionEnabled: Bool = true
@@ -276,6 +305,7 @@ public final class AppUpdateService: Sendable {
         request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
         request.setValue("BreezeMusic-iOS/\(currentVersion)", forHTTPHeaderField: "User-Agent")
 
+        var directFailureMessage = "无法连接 GitHub 官方更新源，请检查网络环境后重试。"
         do {
             let (data, response) = try await urlSession.data(for: request)
             guard let http = response as? HTTPURLResponse else {
@@ -285,25 +315,115 @@ public final class AppUpdateService: Sendable {
                !SecurityGuards.isSafeUpdateProbeHopUrl(finalURL.absoluteString, requireGitHubOfficialHost: true) {
                 return .failed(message: "检测到非官方域名跳转，已自动中止更新探测。")
             }
-            guard (200 ... 299).contains(http.statusCode) else {
-                if http.statusCode == 403 || http.statusCode == 429 {
-                    return .failed(message: "GitHub API 访问频次受限（HTTP \(http.statusCode)），请稍后再试或直接打开 Releases 页面查看。")
+            if (200 ... 299).contains(http.statusCode) {
+                guard data.count <= SecurityGuards.maxUpdateMetadataBytes else {
+                    return .failed(message: "更新元数据体积超出安全上限，已拒绝解析。")
                 }
-                if http.statusCode == 404 {
-                    return .upToDate(currentVersion: currentVersion, latestTag: nil)
-                }
-                return .failed(message: "检查更新失败（HTTP \(http.statusCode)），请稍后重试。")
+                return Self.evaluateReleasesPayload(data: data, currentVersion: currentVersion)
             }
-            guard data.count <= SecurityGuards.maxUpdateMetadataBytes else {
-                return .failed(message: "更新元数据体积超出安全上限，已拒绝解析。")
+            if http.statusCode == 404 {
+                return .upToDate(currentVersion: currentVersion, latestTag: nil)
             }
-
-            return Self.evaluateReleasesPayload(data: data, currentVersion: currentVersion)
+            if http.statusCode == 403 || http.statusCode == 429 {
+                directFailureMessage = "GitHub API 访问频次受限（HTTP \(http.statusCode)），请稍后再试或直接打开 Releases 页面查看。"
+            } else {
+                directFailureMessage = "检查更新失败（HTTP \(http.statusCode)），请稍后重试。"
+            }
         } catch is CancellationError {
             return .idle
         } catch {
-            return .failed(message: "无法连接 GitHub 官方更新源，请检查网络环境后重试。")
+            directFailureMessage = "无法连接 GitHub 官方更新源，请检查网络环境后重试。"
         }
+
+        // Direct official probe failed -> consult independent mirrors with strict >=2 quorum consensus
+        if let consensus = await probeDualMirrorConsensus(
+            officialEndpoint: endpointString,
+            currentVersion: currentVersion
+        ) {
+            return consensus
+        }
+        return .failed(message: directFailureMessage)
+    }
+
+    private func probeDualMirrorConsensus(
+        officialEndpoint: String,
+        currentVersion: String
+    ) async -> AppUpdateCheckState? {
+        let session = mirrorUrlSession
+        let mirrorURLs: [(host: String, url: URL)] = Self.consensusMirrorHosts.compactMap { host in
+            let raw = "https://\(host)/\(officialEndpoint)"
+            guard SecurityGuards.isSafeUpdateProbeHopUrl(raw, requireGitHubOfficialHost: false),
+                  let url = URL(string: raw) else {
+                return nil
+            }
+            return (host, url)
+        }
+        guard mirrorURLs.count >= 2 else { return nil }
+
+        let payloads: [Data] = await withTaskGroup(of: Data?.self) { group in
+            for entry in mirrorURLs {
+                group.addTask {
+                    var req = URLRequest(url: entry.url)
+                    req.httpMethod = "GET"
+                    req.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+                    req.setValue("BreezeMusic-iOS/\(currentVersion)", forHTTPHeaderField: "User-Agent")
+                    guard let (data, response) = try? await session.data(for: req),
+                          let http = response as? HTTPURLResponse,
+                          (200 ... 299).contains(http.statusCode),
+                          data.count <= SecurityGuards.maxUpdateMetadataBytes else {
+                        return nil
+                    }
+                    if let finalHost = http.url?.host?.lowercased(),
+                       finalHost != entry.host && !SecurityGuards.isSafeUpdateProbeHopUrl(http.url!.absoluteString, requireGitHubOfficialHost: true) {
+                        return nil
+                    }
+                    return data
+                }
+            }
+            var collected: [Data] = []
+            for await item in group {
+                if let item { collected.append(item) }
+            }
+            return collected
+        }
+        return Self.evaluateMirrorConsensus(mirrorPayloads: payloads, currentVersion: currentVersion)
+    }
+
+    /// Evaluates payloads from independent mirrors and accepts an outcome ONLY when >= 2 mirrors
+    /// reach exact consensus on the same latest stable release tag (or both confirm up-to-date).
+    /// All resulting download/install URLs remain strictly pinned to official `github.com`.
+    public static func evaluateMirrorConsensus(
+        mirrorPayloads: [Data],
+        currentVersion: String
+    ) -> AppUpdateCheckState? {
+        guard mirrorPayloads.count >= 2 else { return nil }
+        let evaluated = mirrorPayloads.map { evaluateReleasesPayload(data: $0, currentVersion: currentVersion) }
+
+        var updateBuckets: [String: [AppReleaseUpdateInfo]] = [:]
+        var upToDateBuckets: [String: Int] = [:]
+
+        for state in evaluated {
+            switch state {
+            case .updateAvailable(let info):
+                let key = "\(info.tagName.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())|\(info.normalizedVersion)"
+                updateBuckets[key, default: []].append(info)
+            case .upToDate(_, let latestTag):
+                let key = (latestTag ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                upToDateBuckets[key, default: 0] += 1
+            case .idle, .checking, .failed:
+                continue
+            }
+        }
+
+        if let quorumInfos = updateBuckets.values.first(where: { $0.count >= 2 }),
+           let agreed = quorumInfos.first {
+            return .updateAvailable(agreed)
+        }
+        if let agreedUpToDate = upToDateBuckets.first(where: { $0.value >= 2 }) {
+            let tag = agreedUpToDate.key.isEmpty ? nil : agreedUpToDate.key
+            return .upToDate(currentVersion: currentVersion, latestTag: tag)
+        }
+        return nil
     }
 
     // MARK: - Pure Static Release Evaluator & SemVer Comparator (Unit-Testable)
@@ -336,7 +456,7 @@ public final class AppUpdateService: Sendable {
         }
 
         let normalizedLatest = normalizeVersionString(latest.tagName)
-        let hasUpdate = compareSemanticVersions(normalizedLatest, currentVersion) > 0
+        let hasUpdate = compareSemanticVersions(latest.tagName, currentVersion) > 0
         guard hasUpdate else {
             return .upToDate(currentVersion: currentVersion, latestTag: latest.tagName)
         }
@@ -416,29 +536,82 @@ public final class AppUpdateService: Sendable {
         return clean.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    /// 语义化版本大小比较：lhs > rhs 返回 1，相等返回 0，lhs < rhs 返回 -1。
+    /// 语义化版本大小比较（符合 SemVer 2.0.0，正确区分预发布后缀，如 `2.0.0-beta` < `2.0.0`）：
+    /// lhs > rhs 返回 1，相等返回 0，lhs < rhs 返回 -1。
     public static func compareSemanticVersions(_ lhs: String, _ rhs: String) -> Int {
-        let a = parseVersionComponents(lhs)
-        let b = parseVersionComponents(rhs)
-        let count = max(a.count, b.count)
+        let parsedA = parseSemVer(lhs)
+        let parsedB = parseSemVer(rhs)
+        let count = max(parsedA.core.count, parsedB.core.count)
         for i in 0 ..< count {
-            let va = i < a.count ? a[i] : 0
-            let vb = i < b.count ? b[i] : 0
+            let va = i < parsedA.core.count ? parsedA.core[i] : 0
+            let vb = i < parsedB.core.count ? parsedB.core[i] : 0
             if va != vb {
                 return va > vb ? 1 : -1
             }
         }
+        // Core versions equal -> stable release (empty prerelease) beats prerelease
+        let preA = parsedA.prerelease
+        let preB = parsedB.prerelease
+        if preA.isEmpty && preB.isEmpty { return 0 }
+        if preA.isEmpty { return 1 }
+        if preB.isEmpty { return -1 }
+
+        let preCount = min(preA.count, preB.count)
+        for i in 0 ..< preCount {
+            let idA = preA[i]
+            let idB = preB[i]
+            if idA == idB { continue }
+            let numA = Int(idA)
+            let numB = Int(idB)
+            switch (numA, numB) {
+            case (let na?, let nb?):
+                if na != nb { return na > nb ? 1 : -1 }
+            case (_?, nil):
+                // SemVer 2.0.0 §11.4.3: numeric identifiers always have lower precedence than non-numeric
+                return -1
+            case (nil, _?):
+                return 1
+            case (nil, nil):
+                let cmp = idA.lowercased().compare(idB.lowercased())
+                if cmp != .orderedSame {
+                    return cmp == .orderedDescending ? 1 : -1
+                }
+            }
+        }
+        if preA.count != preB.count {
+            return preA.count > preB.count ? 1 : -1
+        }
         return 0
     }
 
-    private static func parseVersionComponents(_ raw: String) -> [Int] {
-        let normalized = normalizeVersionString(raw)
-        return normalized
+    private static func parseSemVer(_ raw: String) -> (core: [Int], prerelease: [String]) {
+        var clean = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        while clean.hasPrefix("v") || clean.hasPrefix("V") {
+            clean.removeFirst()
+        }
+        if let plusIdx = clean.firstIndex(of: "+") {
+            clean = String(clean[..<plusIdx])
+        }
+        let corePart: String
+        let preIdentifiers: [String]
+        if let dashIdx = clean.firstIndex(of: "-") {
+            corePart = String(clean[..<dashIdx])
+            let preRaw = String(clean[clean.index(after: dashIdx)...])
+            preIdentifiers = preRaw
+                .split(separator: ".")
+                .map { String($0).trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+        } else {
+            corePart = clean
+            preIdentifiers = []
+        }
+        let core = corePart
             .split(separator: ".")
             .map { segment in
                 let digits = segment.prefix(while: { $0.isNumber })
                 return Int(digits) ?? 0
             }
+        return (core, preIdentifiers)
     }
 
     private static func extractDigestHex(fromAsset asset: GitHubReleaseAssetDTO?) -> String? {

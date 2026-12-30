@@ -4,12 +4,15 @@ import BreezeDesignSystem
 import Foundation
 import SwiftUI
 
-// MARK: - AudioEffectWorkbenchView (1:1 Android Viper Sound Effect & 10-Band PEQ Workbench)
+// MARK: - AudioEffectWorkbenchView (1:1 Android Official Sound Effects, 513-bin Convolution & 10-Band PEQ Workbench)
 
-/// 64-bit Pure LTI 蝰蛇音效与调音台 & 专业 10 段参量均衡器 (PEQ)。
+/// 64-bit Pure LTI 官方音效中心与声学调音工作台：
+/// - 顶部 USB DAC 直连旁路横幅（支持直达控制面板）+ 退出自动清除 A/B 对比旁路；
+/// - 一级可左右滑切 3 栏控制台：音效库（5 子栏：精选/内置/社区/耳机/我的）/ 非破坏性声场调音（含 513-bin 卷积浓度、音色冷暖、一键重置与进阶折叠）/ 参量均衡（点击曲线选段、Q 值快捷预设、12 槽命名自制均衡）。
 public struct AudioEffectWorkbenchView: View {
     public let bindings: PlayerStageBindings
     public let roles: CoverColorRoles
+    public let onOpenUsbDirectControl: (() -> Void)?
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.breezeThemePalette) private var palette
@@ -19,18 +22,28 @@ public struct AudioEffectWorkbenchView: View {
 
     @Namespace private var tabCapsuleNamespace
 
-    @State private var selectedMainTab: WorkbenchTab = .presets
+    @State private var selectedMainTab: WorkbenchTab = .library
+    @State private var selectedLibrarySubTab: LibrarySubTab = .featured
     @State private var selectedPresetCategory: ViperEffectCategory = .all
+    @State private var selectedCommunityTag: String = "全部"
     @State private var selectedBandIndex: Int = 0
+    @State private var showAdvancedSoundField: Bool = false
+    @State private var showLocalUsbSheet: Bool = false
+
+    // 12 槽命名自制均衡保存/重命名弹窗状态
+    @State private var showSaveCustomAlert: Bool = false
+    @State private var saveCustomNameDraft: String = ""
+    @State private var renamingCustomEffect: SavedCustomSoundEffect?
+    @State private var renameCustomNameDraft: String = ""
 
     private enum WorkbenchTab: Int, CaseIterable, Hashable, Sendable {
-        case presets = 0
+        case library = 0
         case spatial = 1
         case eq = 2
 
         var icon: String {
             switch self {
-            case .presets: return "waveform"
+            case .library: return "waveform"
             case .spatial: return "dot.radiowaves.left.and.right"
             case .eq: return "slider.vertical.3"
             }
@@ -38,22 +51,56 @@ public struct AudioEffectWorkbenchView: View {
 
         func title(isEnglish: Bool) -> String {
             switch self {
-            case .presets: return breezeText("蝰蛇声效", "Presets", isEnglish: isEnglish)
+            case .library: return breezeText("音效库", "Library", isEnglish: isEnglish)
             case .spatial: return breezeText("声场调音", "Spatial", isEnglish: isEnglish)
             case .eq: return breezeText("参量均衡", "EQ", isEnglish: isEnglish)
             }
         }
     }
 
-    private let bassCutoffs: [Int] = [40, 55, 60, 75, 95, 120]
+    private enum LibrarySubTab: Int, CaseIterable, Hashable, Sendable {
+        case featured = 0
+        case builtin = 1
+        case community = 2
+        case earphone = 3
+        case mine = 4
 
-    public init(bindings: PlayerStageBindings, roles: CoverColorRoles) {
+        func title(isEnglish: Bool) -> String {
+            switch self {
+            case .featured: return breezeText("精选", "Featured", isEnglish: isEnglish)
+            case .builtin: return breezeText("内置", "Built-in", isEnglish: isEnglish)
+            case .community: return breezeText("社区", "Community", isEnglish: isEnglish)
+            case .earphone: return breezeText("耳机", "Earphones", isEnglish: isEnglish)
+            case .mine: return breezeText("我的", "Mine", isEnglish: isEnglish)
+            }
+        }
+    }
+
+    private let bassCutoffs: [Int] = [40, 55, 60, 75, 95, 120]
+    private let communityTags: [String] = ["全部", "重低音", "环绕", "设备模拟", "人声", "趣味", "其他"]
+    private let qFactorPresets: [(label: String, enLabel: String, q: Float)] = [
+        ("宽 0.7", "Wide 0.7", 0.70),
+        ("标准 1.2", "Std 1.2", 1.20),
+        ("精准 2.4", "Fine 2.4", 2.40),
+        ("窄带 5.0", "Notch 5.0", 5.00)
+    ]
+    private let featuredPresets: [EffectPreset] = [
+        .viperHiFi, .viper3D, .viperVocal, .viperBass, .viperVinyl, .viperLivehouse
+    ]
+
+    public init(
+        bindings: PlayerStageBindings,
+        roles: CoverColorRoles,
+        onOpenUsbDirectControl: (() -> Void)? = nil
+    ) {
         self.bindings = bindings
         self.roles = roles
+        self.onOpenUsbDirectControl = onOpenUsbDirectControl
     }
 
     public var body: some View {
         let config = bindings.state.audioEffectConfig
+        let usbState = bindings.state.usbDirectState
         let primaryInk = palette.textPrimary
         let secondaryInk = palette.textSecondary
         let accent = palette.brandPrimary
@@ -64,7 +111,7 @@ public struct AudioEffectWorkbenchView: View {
         ZStack {
             BreezeStageBackground {
                 VStack(spacing: 0) {
-                    // 1. 统一左标题 + 右操作/关闭无边框顶栏（与队列、更多、心流舱、车载座舱保持一致）
+                    // 1. 顶栏（当前生效音效名 + A/B 对比 + 主开关 + 关闭）
                     topHeaderBar(
                         config: config,
                         primaryInk: primaryInk,
@@ -76,7 +123,17 @@ public struct AudioEffectWorkbenchView: View {
                     .padding(.trailing, 14)
                     .padding(.bottom, 8)
 
-                    // 2. 四维声学进度条总览卡片 (1:1 Android CompactAcousticSummaryStrip)
+                    // 1.5 USB DAC 直连自动旁路提示横幅
+                    if usbState.isDirectActive {
+                        usbDirectBypassBanner(
+                            usbState: usbState,
+                            primaryInk: primaryInk
+                        )
+                        .padding(.horizontal, 16)
+                        .padding(.bottom, 8)
+                    }
+
+                    // 2. 四维声学进度条总览卡片
                     CompactAcousticSummaryStrip(
                         config: config,
                         primaryInk: primaryInk,
@@ -87,7 +144,7 @@ public struct AudioEffectWorkbenchView: View {
                     )
                     .padding(.horizontal, 16)
 
-                    // 3. 三大声学分区弹性滑动胶囊栏 (1:1 Android AudioEffectDialog.kt L165-256)
+                    // 3. 三大声学分区弹性滑动胶囊栏
                     elasticTabBar(
                         secondaryInk: secondaryInk,
                         accent: accent,
@@ -95,39 +152,41 @@ public struct AudioEffectWorkbenchView: View {
                     )
                     .padding(.horizontal, 16)
                     .padding(.top, 10)
-                    .padding(.bottom, 8)
+                    .padding(.bottom, 6)
 
-                    // 4. 分区内容主体
-                    Group {
-                        switch selectedMainTab {
-                        case .presets:
-                            presetsTab(
-                                config: config,
-                                primaryInk: primaryInk,
-                                secondaryInk: secondaryInk,
-                                accent: accent,
-                                cardFill: cardFill
-                            )
-                        case .spatial:
-                            spatialTab(
-                                config: config,
-                                primaryInk: primaryInk,
-                                secondaryInk: secondaryInk,
-                                accent: accent,
-                                cardFill: cardFill,
-                                controlFill: controlFill
-                            )
-                        case .eq:
-                            parametricEqTab(
-                                config: config,
-                                primaryInk: primaryInk,
-                                secondaryInk: secondaryInk,
-                                accent: accent,
-                                cardFill: cardFill,
-                                controlFill: controlFill
-                            )
-                        }
+                    // 4. 可左右滑切的 3 栏主控制台 (TabView Page Style)
+                    TabView(selection: $selectedMainTab) {
+                        soundLibraryTab(
+                            config: config,
+                            primaryInk: primaryInk,
+                            secondaryInk: secondaryInk,
+                            accent: accent,
+                            cardFill: cardFill,
+                            controlFill: controlFill
+                        )
+                        .tag(WorkbenchTab.library)
+
+                        spatialTab(
+                            config: config,
+                            primaryInk: primaryInk,
+                            secondaryInk: secondaryInk,
+                            accent: accent,
+                            cardFill: cardFill,
+                            controlFill: controlFill
+                        )
+                        .tag(WorkbenchTab.spatial)
+
+                        parametricEqTab(
+                            config: config,
+                            primaryInk: primaryInk,
+                            secondaryInk: secondaryInk,
+                            accent: accent,
+                            cardFill: cardFill,
+                            controlFill: controlFill
+                        )
+                        .tag(WorkbenchTab.eq)
                     }
+                    .tabViewStyle(.page(indexDisplayMode: .never))
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
             }
@@ -136,7 +195,118 @@ public struct AudioEffectWorkbenchView: View {
         .accessibilityIdentifier("breeze.player.audioEffect.sheet")
         .onAppear {
             selectedBandIndex = min(max(config.selectedPeqBandIndex, 0), 9)
+            if bindings.state.officialEffectCatalog.communityItems.isEmpty {
+                bindings.actions.onLoadOfficialCommunityEffects(3, false)
+            }
+            if bindings.state.officialEffectCatalog.hotEarphoneEffects.isEmpty
+                && bindings.state.officialEffectCatalog.earphoneBrands.isEmpty {
+                bindings.actions.onLoadOfficialEarphoneCatalog(false)
+            }
         }
+        .onDisappear {
+            // 退出音效台时自动清除临时 A/B 对比直通态，避免误以为音效失效
+            if bindings.state.audioEffectConfig.isAbBypassActive {
+                var next = bindings.state.audioEffectConfig
+                next.isAbBypassActive = false
+                bindings.actions.onUpdateAudioEffectConfig(next)
+            }
+        }
+        .sheet(isPresented: $showLocalUsbSheet) {
+            UsbDirectQuickControlSheet(
+                usbState: bindings.state.usbDirectState,
+                roles: roles,
+                onToggleEnabled: bindings.actions.onSetUsbDirectEnabled,
+                onRefreshDevices: bindings.actions.onRefreshUsbDirectDevices,
+                onToast: bindings.actions.onToast
+            )
+            .presentationDetents([.medium, .large])
+            .presentationDragIndicator(.visible)
+            .presentationCornerRadius(28)
+        }
+        .alert(
+            breezeText("保存自制参量均衡", "Save Custom EQ Preset", isEnglish: isEnglish),
+            isPresented: $showSaveCustomAlert
+        ) {
+            TextField(breezeText("输入方案名称（如：人声清透）", "Preset name", isEnglish: isEnglish), text: $saveCustomNameDraft)
+            Button(breezeText("取消", "Cancel", isEnglish: isEnglish), role: .cancel) {}
+            Button(breezeText("保存", "Save", isEnglish: isEnglish)) {
+                saveNamedCustomEffect(name: saveCustomNameDraft, from: bindings.state.audioEffectConfig)
+            }
+        } message: {
+            Text(breezeText("最多可保存 12 套专属命名 10 段 PEQ 方案，随时在「音效库 → 我的」或参量均衡页调用。", "Save up to 12 named 10-band PEQ profiles.", isEnglish: isEnglish))
+        }
+        .alert(
+            breezeText("重命名自制均衡", "Rename Custom EQ", isEnglish: isEnglish),
+            isPresented: Binding(
+                get: { renamingCustomEffect != nil },
+                set: { if !$0 { renamingCustomEffect = nil } }
+            )
+        ) {
+            TextField(breezeText("输入新名称", "New name", isEnglish: isEnglish), text: $renameCustomNameDraft)
+            Button(breezeText("取消", "Cancel", isEnglish: isEnglish), role: .cancel) {
+                renamingCustomEffect = nil
+            }
+            Button(breezeText("确定", "Rename", isEnglish: isEnglish)) {
+                if let target = renamingCustomEffect {
+                    renameNamedCustomEffect(id: target.id, newName: renameCustomNameDraft, in: bindings.state.audioEffectConfig)
+                }
+                renamingCustomEffect = nil
+            }
+        }
+    }
+
+    private func usbDirectBypassBanner(
+        usbState: UsbDirectAudioState,
+        primaryInk: Color
+    ) -> some View {
+        let mint = Color(rgbHex: 0x00C4A7)
+        return Button {
+            BreezeHaptics.lightImpact()
+            if let onOpenUsbDirectControl {
+                onOpenUsbDirectControl()
+            } else {
+                showLocalUsbSheet = true
+            }
+        } label: {
+            HStack(spacing: 8) {
+                Image(systemName: "cable.connector.horizontal")
+                    .font(.system(size: 13.5, weight: .bold))
+                    .foregroundStyle(mint)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(
+                        breezeText(
+                            "\(usbState.topBarCapsuleText(isEnglish: false)) 生效中 · 软件音效已自动无损旁路",
+                            "\(usbState.topBarCapsuleText(isEnglish: true)) Active · Software DSP Bypassed",
+                            isEnglish: isEnglish
+                        )
+                    )
+                    .font(.system(size: 12, weight: .bold))
+                    .foregroundStyle(primaryInk)
+                    .lineLimit(1)
+                    Text(
+                        breezeText(
+                            "点击查看 USB DAC 采样率协商与直连控制面板",
+                            "Tap to open USB DAC control panel",
+                            isEnglish: isEnglish
+                        )
+                    )
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(mint)
+                    .lineLimit(1)
+                }
+                Spacer(minLength: 4)
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 11, weight: .bold))
+                    .foregroundStyle(mint)
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 9)
+            .background(
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .fill(mint.opacity(isDark ? 0.16 : 0.12))
+            )
+        }
+        .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.98))
     }
 
     // MARK: - Top Header Bar (Borderless Android Parity)
@@ -148,16 +318,28 @@ public struct AudioEffectWorkbenchView: View {
         accent: Color
     ) -> some View {
         let subtitleText: String = {
+            if bindings.state.usbDirectState.isDirectActive {
+                return breezeText("USB 直连旁路中 · 参数将保留", "Bypassed by USB Direct · Settings preserved", isEnglish: isEnglish)
+            }
             if config.isEnabled && config.isAbBypassActive {
                 return breezeText("A/B 直通对比中 · 原音参考", "A/B Bypass · Direct Reference", isEnglish: isEnglish)
             }
             if config.isEnabled {
-                return breezeText("当前音效：\(config.currentPreset.label)", "Active: \(config.currentPreset.label)", isEnglish: isEnglish)
+                let convBadge = config.isOfficialIrsActive ? " · FFT 卷积" : ""
+                let modBadge = config.isSoundFieldModified ? " · 已微调" : ""
+                return breezeText(
+                    "当前：\(config.activeDisplayName)\(convBadge)\(modBadge)",
+                    "Active: \(config.activeDisplayName)\(convBadge)\(modBadge)",
+                    isEnglish: isEnglish
+                )
             }
             return breezeText("直通模式 · 未开启音效", "Bypass · Direct Output", isEnglish: isEnglish)
         }()
 
         let subtitleColor: Color = {
+            if bindings.state.usbDirectState.isDirectActive {
+                return Color(rgbHex: 0x00C4A7)
+            }
             if config.isEnabled && config.isAbBypassActive {
                 return palette.amberAccent
             }
@@ -166,7 +348,7 @@ public struct AudioEffectWorkbenchView: View {
 
         return HStack(spacing: 10) {
             VStack(alignment: .leading, spacing: 2) {
-                Text(breezeText("蝰蛇音效与调音台", "EQ & Effects", isEnglish: isEnglish))
+                Text(breezeText("官方音效与声学调音台", "Sound Effects & EQ", isEnglish: isEnglish))
                     .font(.system(size: 18, weight: .heavy, design: .rounded))
                     .foregroundStyle(primaryInk)
                     .lineLimit(1)
@@ -203,7 +385,7 @@ public struct AudioEffectWorkbenchView: View {
                 set: { enabled in
                     var next = config
                     next.isEnabled = enabled
-                    if enabled && next.currentPreset == .off {
+                    if enabled && next.activeSourceType == .builtinPreset && next.currentPreset == .off {
                         next = next.applying(preset: .viperHiFi)
                     } else if !enabled {
                         next.isAbBypassActive = false
@@ -288,9 +470,184 @@ public struct AudioEffectWorkbenchView: View {
         .animation(motion, value: selectedMainTab)
     }
 
-    // MARK: - Tab 0: Presets (6-Category Sliding Tabs + 36 Viper Presets Grid + 5 Headphone Target Curves)
+    // MARK: - Tab 0: Sound Library (5 Sub-Tabs: Featured / Built-in / Community / Earphones / Mine)
 
-    private func presetsTab(
+    private func soundLibraryTab(
+        config: AudioEffectConfig,
+        primaryInk: Color,
+        secondaryInk: Color,
+        accent: Color,
+        cardFill: Color,
+        controlFill: Color
+    ) -> some View {
+        let subTabs: [BreezeSlidingCategoryTabItem<LibrarySubTab>] = LibrarySubTab.allCases.map { sub in
+            BreezeSlidingCategoryTabItem(
+                key: sub,
+                label: sub.title(isEnglish: isEnglish),
+                accentColor: accent
+            )
+        }
+
+        return VStack(spacing: 0) {
+            BreezeSlidingCategoryTabs(
+                tabs: subTabs,
+                selectedKey: selectedLibrarySubTab,
+                itemSpacing: 18,
+                fontSize: 13.5,
+                indicatorWidth: 20,
+                scrollable: false
+            ) { sub in
+                BreezeHaptics.selection()
+                withAnimation(BreezeMotion.resolved(BreezeMotion.expressiveMicro, reducedMotion: reducedMotion)) {
+                    selectedLibrarySubTab = sub
+                }
+                if sub == .community && bindings.state.officialEffectCatalog.communityItems.isEmpty {
+                    bindings.actions.onLoadOfficialCommunityEffects(bindings.state.officialEffectCatalog.communitySort, false)
+                } else if sub == .earphone && bindings.state.officialEffectCatalog.hotEarphoneEffects.isEmpty {
+                    bindings.actions.onLoadOfficialEarphoneCatalog(false)
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 2)
+            .padding(.bottom, 6)
+
+            Group {
+                switch selectedLibrarySubTab {
+                case .featured:
+                    featuredLibrarySubTab(config: config, primaryInk: primaryInk, secondaryInk: secondaryInk, accent: accent, cardFill: cardFill)
+                case .builtin:
+                    builtinPresetsSubTab(config: config, primaryInk: primaryInk, secondaryInk: secondaryInk, accent: accent, cardFill: cardFill)
+                case .community:
+                    communityEffectsSubTab(config: config, primaryInk: primaryInk, secondaryInk: secondaryInk, accent: accent, cardFill: cardFill, controlFill: controlFill)
+                case .earphone:
+                    earphoneEffectsSubTab(config: config, primaryInk: primaryInk, secondaryInk: secondaryInk, accent: accent, cardFill: cardFill, controlFill: controlFill)
+                case .mine:
+                    myEffectsSubTab(config: config, primaryInk: primaryInk, secondaryInk: secondaryInk, accent: accent, cardFill: cardFill, controlFill: controlFill)
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+    }
+
+    // MARK: Sub-Tab 0.0: 精选 (Featured)
+
+    private func featuredLibrarySubTab(
+        config: AudioEffectConfig,
+        primaryInk: Color,
+        secondaryInk: Color,
+        accent: Color,
+        cardFill: Color
+    ) -> some View {
+        let catalog = bindings.state.officialEffectCatalog
+        let gridCols = [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)]
+
+        return ScrollView(.vertical, showsIndicators: false) {
+            VStack(alignment: .leading, spacing: 18) {
+                // 1. 旗舰内置精选
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack {
+                        sectionHeader(
+                            breezeText("旗舰 64-bit 内置预设", "Flagship 64-bit Built-in Presets", isEnglish: isEnglish),
+                            subtitle: breezeText("Pure LTI 零失真母带声学调校", "Pure LTI mastering presets", isEnglish: isEnglish),
+                            primaryInk: primaryInk,
+                            secondaryInk: secondaryInk
+                        )
+                        Spacer()
+                        Button {
+                            selectedLibrarySubTab = .builtin
+                        } label: {
+                            Text(breezeText("全部 36 款", "All 36", isEnglish: isEnglish))
+                                .font(.system(size: 12, weight: .bold))
+                                .foregroundStyle(accent)
+                        }
+                        .buttonStyle(.plain)
+                    }
+
+                    LazyVGrid(columns: gridCols, spacing: 10) {
+                        ForEach(featuredPresets) { preset in
+                            builtinPresetCard(preset: preset, config: config, primaryInk: primaryInk, secondaryInk: secondaryInk, cardFill: cardFill)
+                        }
+                    }
+                }
+
+                // 2. 官方热门社区卷积精选
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack {
+                        sectionHeader(
+                            breezeText("官方社区热门调音 (513-bin FFT)", "Official Community (513-bin FFT)", isEnglish: isEnglish),
+                            subtitle: breezeText("在线下载官方 .irs 脉冲响应与 .vpf 方案", "Official .irs impulse responses & .vpf profiles", isEnglish: isEnglish),
+                            primaryInk: primaryInk,
+                            secondaryInk: secondaryInk
+                        )
+                        Spacer()
+                        Button {
+                            selectedLibrarySubTab = .community
+                        } label: {
+                            Text(breezeText("更多", "More", isEnglish: isEnglish))
+                                .font(.system(size: 12, weight: .bold))
+                                .foregroundStyle(accent)
+                        }
+                        .buttonStyle(.plain)
+                    }
+
+                    if catalog.communityLoading && catalog.communityItems.isEmpty {
+                        ProgressView()
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 20)
+                    } else if catalog.communityItems.isEmpty {
+                        Text(catalog.errorMessage ?? breezeText("暂未拉取到官方社区音效，点击「社区」重试", "Tap Community tab to retry", isEnglish: isEnglish))
+                            .font(.system(size: 12))
+                            .foregroundStyle(secondaryInk)
+                            .padding(12)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(cardFill))
+                    } else {
+                        VStack(spacing: 8) {
+                            ForEach(catalog.communityItems.prefix(4)) { item in
+                                officialEffectRowCard(item: item, config: config, primaryInk: primaryInk, secondaryInk: secondaryInk, accent: accent, cardFill: cardFill)
+                            }
+                        }
+                    }
+                }
+
+                // 3. 热门耳机专属适配预览
+                if !catalog.hotEarphoneEffects.isEmpty {
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack {
+                            sectionHeader(
+                                breezeText("热门耳机声学适配", "Popular Earphone Calibrations", isEnglish: isEnglish),
+                                subtitle: breezeText("AirPods / Sony / 华为 / 小米等官方型号校准", "Official headphone frequency & IRS calibration", isEnglish: isEnglish),
+                                primaryInk: primaryInk,
+                                secondaryInk: secondaryInk
+                            )
+                            Spacer()
+                            Button {
+                                selectedLibrarySubTab = .earphone
+                            } label: {
+                                Text(breezeText("全部品牌", "Brands", isEnglish: isEnglish))
+                                    .font(.system(size: 12, weight: .bold))
+                                    .foregroundStyle(accent)
+                            }
+                            .buttonStyle(.plain)
+                        }
+
+                        VStack(spacing: 8) {
+                            ForEach(catalog.hotEarphoneEffects.prefix(3)) { item in
+                                officialEffectRowCard(item: item, config: config, primaryInk: primaryInk, secondaryInk: secondaryInk, accent: palette.cyanAccent, cardFill: cardFill)
+                            }
+                        }
+                    }
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 4)
+            .padding(.bottom, 26)
+        }
+    }
+
+    // MARK: Sub-Tab 0.1: 内置 (36 Built-in Viper Presets)
+
+    private func builtinPresetsSubTab(
         config: AudioEffectConfig,
         primaryInk: Color,
         secondaryInk: Color,
@@ -304,19 +661,18 @@ public struct AudioEffectWorkbenchView: View {
                 accentColor: categoryAccent(cat)
             )
         }
-
         let filteredPresets = EffectPreset.acousticPresets.filter { preset in
             selectedPresetCategory == .all || preset.category == selectedPresetCategory
         }
+        let gridCols = [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)]
 
         return VStack(spacing: 0) {
-            // 6 分类无边框开放式滑动标签栏 (对齐 Android ConceptSlidingCategoryTabs)
             BreezeSlidingCategoryTabs(
                 tabs: categoryItems,
                 selectedKey: selectedPresetCategory,
-                itemSpacing: 18,
-                fontSize: 13.5,
-                indicatorWidth: 18,
+                itemSpacing: 16,
+                fontSize: 12.5,
+                indicatorWidth: 16,
                 scrollable: true
             ) { cat in
                 BreezeHaptics.selection()
@@ -325,159 +681,12 @@ public struct AudioEffectWorkbenchView: View {
                 }
             }
             .padding(.horizontal, 16)
-            .padding(.top, 2)
-            .padding(.bottom, 8)
+            .padding(.bottom, 6)
 
             ScrollView(.vertical, showsIndicators: false) {
-                VStack(alignment: .leading, spacing: 18) {
-                    // 1. 36 款酷狗蝰蛇官方音效双列无边框宫格
-                    let gridCols = [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)]
-                    LazyVGrid(columns: gridCols, spacing: 10) {
-                        ForEach(filteredPresets) { preset in
-                            let selected = config.isEnabled && config.currentPreset == preset
-                            let catAccent = categoryAccent(preset.category)
-                            Button {
-                                BreezeHaptics.lightImpact(intensity: 0.72)
-                                var next = config.applying(preset: preset)
-                                next.isAbBypassActive = false
-                                bindings.actions.onUpdateAudioEffectConfig(next)
-                            } label: {
-                                VStack(alignment: .leading, spacing: 6) {
-                                    HStack(alignment: .center, spacing: 6) {
-                                        Image(systemName: presetSymbol(preset))
-                                            .font(.system(size: 15, weight: .semibold))
-                                            .foregroundStyle(catAccent)
-                                            .frame(width: 32, height: 32)
-                                            .background(
-                                                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                                    .fill(catAccent.opacity(isDark ? 0.18 : 0.14))
-                                            )
-
-                                        Spacer(minLength: 4)
-
-                                        if selected {
-                                            HStack(spacing: 3) {
-                                                Image(systemName: "checkmark")
-                                                    .font(.system(size: 9, weight: .black))
-                                                Text(breezeText("使用中", "Active", isEnglish: isEnglish))
-                                                    .font(.system(size: 9.5, weight: .heavy, design: .rounded))
-                                            }
-                                            .foregroundStyle(Color(rgbHex: 0x0A1018))
-                                            .padding(.horizontal, 7)
-                                            .padding(.vertical, 3)
-                                            .background(
-                                                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                                    .fill(catAccent)
-                                            )
-                                        } else if let firstTag = preset.acousticTags.first {
-                                            Text(firstTag)
-                                                .font(.system(size: 9.5, weight: .semibold))
-                                                .foregroundStyle(catAccent)
-                                                .lineLimit(1)
-                                                .padding(.horizontal, 6)
-                                                .padding(.vertical, 2.5)
-                                                .background(
-                                                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                                        .fill(catAccent.opacity(isDark ? 0.14 : 0.10))
-                                                )
-                                        }
-                                    }
-
-                                    Text(preset.label)
-                                        .font(.system(size: 14, weight: .heavy, design: .rounded))
-                                        .foregroundStyle(selected ? catAccent : primaryInk)
-                                        .lineLimit(1)
-
-                                    Text(preset.desc)
-                                        .font(.system(size: 11))
-                                        .foregroundStyle(secondaryInk)
-                                        .lineLimit(2)
-                                        .multilineTextAlignment(.leading)
-                                        .frame(minHeight: 28, alignment: .topLeading)
-                                }
-                                .padding(12)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .background(
-                                    RoundedRectangle(cornerRadius: 18, style: .continuous)
-                                        .fill(selected ? catAccent.opacity(isDark ? 0.22 : 0.14) : cardFill)
-                                )
-                                .shadow(
-                                    color: isDark ? .clear : Color(rgbHex: 0x0F172A, alpha: 0.04),
-                                    radius: 8,
-                                    x: 0,
-                                    y: 2
-                                )
-                            }
-                            .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.96))
-                        }
-                    }
-
-                    // 2. 5 大参考耳机目标曲线
-                    VStack(alignment: .leading, spacing: 10) {
-                        sectionHeader(
-                            breezeText("5 大参考耳机目标曲线", "5 Reference Headphone Curves", isEnglish: isEnglish),
-                            subtitle: breezeText("自动写入 10 段 PEQ 增益、Q 值与搁架拓扑", "Auto-writes 10-band PEQ gain, Q & shelf topology", isEnglish: isEnglish),
-                            primaryInk: primaryInk,
-                            secondaryInk: secondaryInk
-                        )
-
-                        ScrollView(.horizontal, showsIndicators: false) {
-                            HStack(spacing: 10) {
-                                ForEach(HeadphoneTargetCurve.allCases, id: \.self) { curve in
-                                    Button {
-                                        BreezeHaptics.mediumImpact(intensity: 0.72)
-                                        var next = config
-                                        next.isEnabled = true
-                                        next.isAbBypassActive = false
-                                        next.currentPreset = .custom
-                                        next.tenBandLevels = curve.tenBandMb
-                                        next.tenBandQFactors = curve.tenBandQ
-                                        next.tenBandFilterTypes = curve.tenBandTypes
-                                        next.tenBandCenterHz = AudioEffectConfig.defaultTenBandHz
-                                        next.bandLevels = AudioEffectConfig.compressTenToFiveBands(curve.tenBandMb)
-                                        bindings.actions.onUpdateAudioEffectConfig(next)
-                                        bindings.actions.onToast(
-                                            breezeText(
-                                                "已应用「\(curve.label)」参考频响曲线",
-                                                "Applied \(curve.label) target curve",
-                                                isEnglish: isEnglish
-                                            )
-                                        )
-                                    } label: {
-                                        VStack(alignment: .leading, spacing: 4) {
-                                            HStack(spacing: 6) {
-                                                Image(systemName: "headphones")
-                                                    .font(.system(size: 12, weight: .bold))
-                                                    .foregroundStyle(accent)
-                                                Text(curve.label)
-                                                    .font(.system(size: 13.5, weight: .bold, design: .rounded))
-                                                    .foregroundStyle(primaryInk)
-                                                    .lineLimit(1)
-                                            }
-                                            Text(curve.subtitle)
-                                                .font(.system(size: 11))
-                                                .foregroundStyle(secondaryInk)
-                                                .lineLimit(2)
-                                                .multilineTextAlignment(.leading)
-                                        }
-                                        .frame(width: 180, alignment: .leading)
-                                        .padding(12)
-                                        .background(
-                                            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                                                .fill(cardFill)
-                                        )
-                                        .shadow(
-                                            color: isDark ? .clear : Color(rgbHex: 0x0F172A, alpha: 0.04),
-                                            radius: 8,
-                                            x: 0,
-                                            y: 2
-                                        )
-                                    }
-                                    .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.95))
-                                }
-                            }
-                            .padding(.vertical, 2)
-                        }
+                LazyVGrid(columns: gridCols, spacing: 10) {
+                    ForEach(filteredPresets) { preset in
+                        builtinPresetCard(preset: preset, config: config, primaryInk: primaryInk, secondaryInk: secondaryInk, cardFill: cardFill)
                     }
                 }
                 .padding(.horizontal, 16)
@@ -487,7 +696,609 @@ public struct AudioEffectWorkbenchView: View {
         }
     }
 
-    // MARK: - Tab 1: Spatial & Acoustic Field Tuning
+    private func builtinPresetCard(
+        preset: EffectPreset,
+        config: AudioEffectConfig,
+        primaryInk: Color,
+        secondaryInk: Color,
+        cardFill: Color
+    ) -> some View {
+        let selected = config.isEnabled && config.activeSourceType == .builtinPreset && config.currentPreset == preset
+        let catAccent = categoryAccent(preset.category)
+
+        return Button {
+            BreezeHaptics.lightImpact(intensity: 0.72)
+            var next = config.applying(preset: preset)
+            next.isAbBypassActive = false
+            bindings.actions.onUpdateAudioEffectConfig(next)
+        } label: {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(alignment: .center, spacing: 6) {
+                    Image(systemName: presetSymbol(preset))
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(catAccent)
+                        .frame(width: 32, height: 32)
+                        .background(
+                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                .fill(catAccent.opacity(isDark ? 0.18 : 0.14))
+                        )
+
+                    Spacer(minLength: 4)
+
+                    if selected {
+                        HStack(spacing: 3) {
+                            Image(systemName: "checkmark")
+                                .font(.system(size: 9, weight: .black))
+                            Text(breezeText("使用中", "Active", isEnglish: isEnglish))
+                                .font(.system(size: 9.5, weight: .heavy, design: .rounded))
+                        }
+                        .foregroundStyle(Color(rgbHex: 0x0A1018))
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 3)
+                        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(catAccent))
+                    } else if let firstTag = preset.acousticTags.first {
+                        Text(firstTag)
+                            .font(.system(size: 9.5, weight: .semibold))
+                            .foregroundStyle(catAccent)
+                            .lineLimit(1)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2.5)
+                            .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(catAccent.opacity(isDark ? 0.14 : 0.10)))
+                    }
+                }
+
+                Text(preset.label)
+                    .font(.system(size: 14, weight: .heavy, design: .rounded))
+                    .foregroundStyle(selected ? catAccent : primaryInk)
+                    .lineLimit(1)
+
+                Text(preset.desc)
+                    .font(.system(size: 11))
+                    .foregroundStyle(secondaryInk)
+                    .lineLimit(2)
+                    .multilineTextAlignment(.leading)
+                    .frame(minHeight: 28, alignment: .topLeading)
+            }
+            .padding(12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .fill(selected ? catAccent.opacity(isDark ? 0.22 : 0.14) : cardFill)
+            )
+            .shadow(color: isDark ? .clear : Color(rgbHex: 0x0F172A, alpha: 0.04), radius: 8, x: 0, y: 2)
+        }
+        .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.96))
+    }
+
+    // MARK: Sub-Tab 0.2: 社区 (Official Community Sound Effects)
+
+    private func communityEffectsSubTab(
+        config: AudioEffectConfig,
+        primaryInk: Color,
+        secondaryInk: Color,
+        accent: Color,
+        cardFill: Color,
+        controlFill: Color
+    ) -> some View {
+        let catalog = bindings.state.officialEffectCatalog
+        let filteredItems = catalog.communityItems.filter { item in
+            selectedCommunityTag == "全部" || item.tagName == selectedCommunityTag
+        }
+
+        return VStack(spacing: 8) {
+            // 排序 + 分类标签行
+            HStack(spacing: 8) {
+                HStack(spacing: 4) {
+                    sortPill(title: breezeText("最热", "Hot", isEnglish: isEnglish), active: catalog.communitySort == 3, accent: accent, controlFill: controlFill, primaryInk: primaryInk) {
+                        bindings.actions.onLoadOfficialCommunityEffects(3, false)
+                    }
+                    sortPill(title: breezeText("最新", "Latest", isEnglish: isEnglish), active: catalog.communitySort == 4, accent: accent, controlFill: controlFill, primaryInk: primaryInk) {
+                        bindings.actions.onLoadOfficialCommunityEffects(4, false)
+                    }
+                }
+
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        ForEach(communityTags, id: \.self) { tag in
+                            let selected = selectedCommunityTag == tag
+                            Button {
+                                BreezeHaptics.selection()
+                                selectedCommunityTag = tag
+                            } label: {
+                                Text(tag)
+                                    .font(.system(size: 11.5, weight: selected ? .bold : .medium))
+                                    .foregroundStyle(selected ? Color.white : primaryInk)
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 5.5)
+                                    .background(Capsule().fill(selected ? accent : controlFill))
+                            }
+                            .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.95))
+                        }
+                    }
+                }
+            }
+            .padding(.horizontal, 16)
+
+            ScrollView(.vertical, showsIndicators: false) {
+                VStack(spacing: 9) {
+                    if catalog.communityLoading && catalog.communityItems.isEmpty {
+                        ProgressView()
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 40)
+                    } else if filteredItems.isEmpty {
+                        VStack(spacing: 8) {
+                            Text(catalog.errorMessage ?? breezeText("暂无匹配的官方社区调音", "No community effects found", isEnglish: isEnglish))
+                                .font(.system(size: 13))
+                                .foregroundStyle(secondaryInk)
+                            Button {
+                                bindings.actions.onLoadOfficialCommunityEffects(catalog.communitySort, false)
+                            } label: {
+                                Text(breezeText("重新加载", "Retry", isEnglish: isEnglish))
+                                    .font(.system(size: 12.5, weight: .bold))
+                                    .foregroundStyle(accent)
+                                    .padding(.horizontal, 14)
+                                    .padding(.vertical, 7)
+                                    .background(Capsule().fill(accent.opacity(0.14)))
+                            }
+                            .buttonStyle(.plain)
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 36)
+                    } else {
+                        ForEach(filteredItems) { item in
+                            officialEffectRowCard(item: item, config: config, primaryInk: primaryInk, secondaryInk: secondaryInk, accent: accent, cardFill: cardFill)
+                        }
+
+                        if catalog.hasMoreCommunity {
+                            Button {
+                                bindings.actions.onLoadOfficialCommunityEffects(catalog.communitySort, true)
+                            } label: {
+                                HStack(spacing: 6) {
+                                    if catalog.communityLoading {
+                                        ProgressView().controlSize(.small)
+                                    }
+                                    Text(breezeText("加载更多官方社区调音", "Load More Community Effects", isEnglish: isEnglish))
+                                        .font(.system(size: 13, weight: .bold))
+                                        .foregroundStyle(accent)
+                                }
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 12)
+                                .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(cardFill))
+                            }
+                            .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.97))
+                            .disabled(catalog.communityLoading)
+                        }
+                    }
+                }
+                .padding(.horizontal, 16)
+                .padding(.bottom, 26)
+            }
+        }
+    }
+
+    // MARK: Sub-Tab 0.3: 耳机 (Common Earphone + Hot Earphones + 24 Brands & Models + 5 Reference Curves)
+
+    private func earphoneEffectsSubTab(
+        config: AudioEffectConfig,
+        primaryInk: Color,
+        secondaryInk: Color,
+        accent: Color,
+        cardFill: Color,
+        controlFill: Color
+    ) -> some View {
+        let catalog = bindings.state.officialEffectCatalog
+
+        return ScrollView(.vertical, showsIndicators: false) {
+            VStack(alignment: .leading, spacing: 18) {
+                // 1. 通用耳机官方优化
+                if let common = catalog.commonEarphoneEffect {
+                    VStack(alignment: .leading, spacing: 8) {
+                        sectionHeader(
+                            breezeText("通用耳机声学优化", "Universal Earphone Calibration", isEnglish: isEnglish),
+                            subtitle: breezeText("酷狗声学实验室通用耳机校准", "Official universal earphone tuning", isEnglish: isEnglish),
+                            primaryInk: primaryInk,
+                            secondaryInk: secondaryInk
+                        )
+                        officialEffectRowCard(item: common, config: config, primaryInk: primaryInk, secondaryInk: secondaryInk, accent: palette.mintAccent, cardFill: cardFill)
+                    }
+                }
+
+                // 2. 品牌专属型号适配 (24 主流品牌)
+                if !catalog.earphoneBrands.isEmpty {
+                    VStack(alignment: .leading, spacing: 10) {
+                        sectionHeader(
+                            breezeText("品牌专属耳机型号库", "Brand Earphone Model Catalog", isEnglish: isEnglish),
+                            subtitle: breezeText("点选品牌加载对应型号专属 .irs / .vpf 校准", "Select a brand to load exclusive model tunings", isEnglish: isEnglish),
+                            primaryInk: primaryInk,
+                            secondaryInk: secondaryInk
+                        )
+
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 7) {
+                                ForEach(catalog.earphoneBrands) { brand in
+                                    let selected = catalog.selectedEarphoneBrandId == brand.brandId
+                                    Button {
+                                        BreezeHaptics.selection()
+                                        bindings.actions.onSelectOfficialEarphoneBrand(brand)
+                                    } label: {
+                                        Text("\(brand.brandName) (\(brand.modelCount))")
+                                            .font(.system(size: 12, weight: selected ? .bold : .semibold))
+                                            .foregroundStyle(selected ? Color.white : primaryInk)
+                                            .padding(.horizontal, 11)
+                                            .padding(.vertical, 7)
+                                            .background(Capsule().fill(selected ? accent : controlFill))
+                                    }
+                                    .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.95))
+                                }
+                            }
+                        }
+
+                        if catalog.brandModelsLoading {
+                            ProgressView()
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 16)
+                        } else if !catalog.brandModels.isEmpty {
+                            VStack(spacing: 8) {
+                                ForEach(catalog.brandModels.prefix(24)) { item in
+                                    officialEffectRowCard(item: item, config: config, primaryInk: primaryInk, secondaryInk: secondaryInk, accent: accent, cardFill: cardFill)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // 3. 热门旗舰耳机适配榜 (classify=6)
+                VStack(alignment: .leading, spacing: 10) {
+                    sectionHeader(
+                        breezeText("热门官方耳机榜", "Hot Official Earphones", isEnglish: isEnglish),
+                        subtitle: breezeText("自动过滤非耳机外设，优先呈现原生 FFT 卷积校准", "Filtered for earphones with native FFT convolution priority", isEnglish: isEnglish),
+                        primaryInk: primaryInk,
+                        secondaryInk: secondaryInk
+                    )
+
+                    if catalog.earphoneLoading && catalog.hotEarphoneEffects.isEmpty {
+                        ProgressView()
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 22)
+                    } else if catalog.hotEarphoneEffects.isEmpty {
+                        Button {
+                            bindings.actions.onLoadOfficialEarphoneCatalog(true)
+                        } label: {
+                            Text(breezeText("拉取热门耳机校准列表", "Load Hot Earphone Calibrations", isEnglish: isEnglish))
+                                .font(.system(size: 13, weight: .bold))
+                                .foregroundStyle(accent)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 12)
+                                .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(cardFill))
+                        }
+                        .buttonStyle(.plain)
+                    } else {
+                        VStack(spacing: 8) {
+                            ForEach(catalog.hotEarphoneEffects) { item in
+                                officialEffectRowCard(item: item, config: config, primaryInk: primaryInk, secondaryInk: secondaryInk, accent: palette.cyanAccent, cardFill: cardFill)
+                            }
+                        }
+                    }
+                }
+
+                // 4. 5 大参考耳机目标曲线
+                VStack(alignment: .leading, spacing: 10) {
+                    sectionHeader(
+                        breezeText("5 大参考耳机目标曲线", "5 Reference Headphone Curves", isEnglish: isEnglish),
+                        subtitle: breezeText("自动写入 10 段 PEQ 增益、Q 值与搁架拓扑", "Auto-writes 10-band PEQ gain, Q & shelf topology", isEnglish: isEnglish),
+                        primaryInk: primaryInk,
+                        secondaryInk: secondaryInk
+                    )
+
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 10) {
+                            ForEach(HeadphoneTargetCurve.allCases, id: \.self) { curve in
+                                Button {
+                                    BreezeHaptics.mediumImpact(intensity: 0.72)
+                                    var next = config
+                                    next.isEnabled = true
+                                    next.isAbBypassActive = false
+                                    next.activeSourceType = .builtinPreset
+                                    next.activeOfficialEffect = nil
+                                    next.activeCustomEffectId = nil
+                                    next.currentPreset = .custom
+                                    next.tenBandLevels = curve.tenBandMb
+                                    next.tenBandQFactors = curve.tenBandQ
+                                    next.tenBandFilterTypes = curve.tenBandTypes
+                                    next.tenBandCenterHz = AudioEffectConfig.defaultTenBandHz
+                                    next.bandLevels = AudioEffectConfig.compressTenToFiveBands(curve.tenBandMb)
+                                    bindings.actions.onUpdateAudioEffectConfig(next)
+                                    bindings.actions.onToast(
+                                        breezeText("已应用「\(curve.label)」参考频响曲线", "Applied \(curve.label) target curve", isEnglish: isEnglish)
+                                    )
+                                } label: {
+                                    VStack(alignment: .leading, spacing: 4) {
+                                        HStack(spacing: 6) {
+                                            Image(systemName: "headphones")
+                                                .font(.system(size: 12, weight: .bold))
+                                                .foregroundStyle(accent)
+                                            Text(curve.label)
+                                                .font(.system(size: 13.5, weight: .bold, design: .rounded))
+                                                .foregroundStyle(primaryInk)
+                                                .lineLimit(1)
+                                        }
+                                        Text(curve.subtitle)
+                                            .font(.system(size: 11))
+                                            .foregroundStyle(secondaryInk)
+                                            .lineLimit(2)
+                                            .multilineTextAlignment(.leading)
+                                    }
+                                    .frame(width: 180, alignment: .leading)
+                                    .padding(12)
+                                    .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(cardFill))
+                                }
+                                .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.95))
+                            }
+                        }
+                        .padding(.vertical, 2)
+                    }
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 4)
+            .padding(.bottom, 26)
+        }
+    }
+
+    // MARK: Sub-Tab 0.4: 我的 (Favorites up to 60 + Saved Named Custom EQ up to 12)
+
+    private func myEffectsSubTab(
+        config: AudioEffectConfig,
+        primaryInk: Color,
+        secondaryInk: Color,
+        accent: Color,
+        cardFill: Color,
+        controlFill: Color
+    ) -> some View {
+        ScrollView(.vertical, showsIndicators: false) {
+            VStack(alignment: .leading, spacing: 18) {
+                // 1. 我的自制参量均衡 (最多 12 套)
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack {
+                        sectionHeader(
+                            breezeText("自制参量均衡 (\(config.savedCustomEffects.count)/12)", "Saved Custom EQ (\(config.savedCustomEffects.count)/12)", isEnglish: isEnglish),
+                            subtitle: breezeText("支持自定义命名、重命名与一键调用", "Named 10-band PEQ profiles", isEnglish: isEnglish),
+                            primaryInk: primaryInk,
+                            secondaryInk: secondaryInk
+                        )
+                        Spacer()
+                        Button {
+                            saveCustomNameDraft = "专属均衡 \(config.savedCustomEffects.count + 1)"
+                            showSaveCustomAlert = true
+                        } label: {
+                            Label(breezeText("存当前", "Save", isEnglish: isEnglish), systemImage: "plus")
+                                .font(.system(size: 12, weight: .bold))
+                                .foregroundStyle(accent)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 5.5)
+                                .background(Capsule().fill(accent.opacity(0.14)))
+                        }
+                        .buttonStyle(.plain)
+                    }
+
+                    if config.savedCustomEffects.isEmpty {
+                        Text(breezeText("暂无保存的自制均衡方案，可在「参量均衡」页调校后点击保存。", "No saved custom EQ presets yet.", isEnglish: isEnglish))
+                            .font(.system(size: 12))
+                            .foregroundStyle(secondaryInk)
+                            .padding(14)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(cardFill))
+                    } else {
+                        VStack(spacing: 8) {
+                            ForEach(config.savedCustomEffects) { custom in
+                                let isActive = config.isEnabled && config.activeSourceType == .customEq && config.activeCustomEffectId == custom.id
+                                HStack(spacing: 10) {
+                                    Button {
+                                        BreezeHaptics.lightImpact()
+                                        applyNamedCustomEffect(custom, to: config)
+                                    } label: {
+                                        HStack(spacing: 10) {
+                                            Image(systemName: "slider.vertical.3")
+                                                .font(.system(size: 14, weight: .bold))
+                                                .foregroundStyle(isActive ? Color.white : accent)
+                                                .frame(width: 34, height: 34)
+                                                .background(
+                                                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                                        .fill(isActive ? accent : accent.opacity(0.14))
+                                                )
+                                            VStack(alignment: .leading, spacing: 2) {
+                                                Text(custom.name)
+                                                    .font(.system(size: 14, weight: .bold))
+                                                    .foregroundStyle(isActive ? accent : primaryInk)
+                                                Text(String(format: "Preamp %+.1fdB · HPF %dHz", custom.preampGainDb, custom.highPassHz))
+                                                    .font(.system(size: 11))
+                                                    .foregroundStyle(secondaryInk)
+                                            }
+                                            Spacer()
+                                        }
+                                        .contentShape(Rectangle())
+                                    }
+                                    .buttonStyle(.plain)
+
+                                    Button {
+                                        renameCustomNameDraft = custom.name
+                                        renamingCustomEffect = custom
+                                    } label: {
+                                        Image(systemName: "pencil")
+                                            .font(.system(size: 12, weight: .semibold))
+                                            .foregroundStyle(secondaryInk)
+                                            .frame(width: 30, height: 30)
+                                            .background(Circle().fill(controlFill))
+                                    }
+                                    .buttonStyle(.plain)
+
+                                    Button {
+                                        deleteNamedCustomEffect(id: custom.id, from: config)
+                                    } label: {
+                                        Image(systemName: "trash")
+                                            .font(.system(size: 12, weight: .semibold))
+                                            .foregroundStyle(Color(rgbHex: 0xFF5A6E))
+                                            .frame(width: 30, height: 30)
+                                            .background(Circle().fill(Color(rgbHex: 0xFF5A6E).opacity(0.12)))
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                                .padding(12)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 16, style: .continuous)
+                                        .fill(isActive ? accent.opacity(isDark ? 0.20 : 0.12) : cardFill)
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // 2. 收藏的官方音效 (最多 60 个)
+                VStack(alignment: .leading, spacing: 10) {
+                    sectionHeader(
+                        breezeText("收藏的官方音效 (\(config.favoriteOfficialEffects.count)/60)", "Favorite Official Effects (\(config.favoriteOfficialEffects.count)/60)", isEnglish: isEnglish),
+                        subtitle: breezeText("一键启用收藏的社区卷积与耳机校准方案", "Your bookmarked official .irs & .vpf effects", isEnglish: isEnglish),
+                        primaryInk: primaryInk,
+                        secondaryInk: secondaryInk
+                    )
+
+                    if config.favoriteOfficialEffects.isEmpty {
+                        Text(breezeText("在「社区」或「耳机」中点击心形图标即可收藏常用官方音效。", "Tap the heart icon on any official effect to bookmark it.", isEnglish: isEnglish))
+                            .font(.system(size: 12))
+                            .foregroundStyle(secondaryInk)
+                            .padding(14)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(cardFill))
+                    } else {
+                        VStack(spacing: 8) {
+                            ForEach(config.favoriteOfficialEffects) { item in
+                                officialEffectRowCard(item: item, config: config, primaryInk: primaryInk, secondaryInk: secondaryInk, accent: accent, cardFill: cardFill)
+                            }
+                        }
+                    }
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 4)
+            .padding(.bottom, 26)
+        }
+    }
+
+    private func officialEffectRowCard(
+        item: OfficialSoundEffectItem,
+        config: AudioEffectConfig,
+        primaryInk: Color,
+        secondaryInk: Color,
+        accent: Color,
+        cardFill: Color
+    ) -> some View {
+        let isActive = config.isEnabled
+            && config.activeSourceType == .officialOnline
+            && config.activeOfficialEffect?.effectId == item.effectId
+        let isApplying = bindings.state.officialEffectCatalog.applyingEffectId == item.effectId
+        let isFav = config.favoriteOfficialEffects.contains(where: { $0.effectId == item.effectId })
+
+        return HStack(spacing: 10) {
+            Button {
+                BreezeHaptics.lightImpact(intensity: 0.75)
+                bindings.actions.onApplyOfficialSoundEffect(item)
+            } label: {
+                HStack(spacing: 11) {
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .fill(accent.opacity(isDark ? 0.20 : 0.14))
+                            .frame(width: 40, height: 40)
+                        if isApplying {
+                            ProgressView().controlSize(.small)
+                        } else {
+                            Image(systemName: item.supportsIrsConvolution ? "waveform.badge.magnifyingglass" : "headphones")
+                                .font(.system(size: 16, weight: .bold))
+                                .foregroundStyle(accent)
+                        }
+                    }
+
+                    VStack(alignment: .leading, spacing: 3) {
+                        HStack(spacing: 6) {
+                            Text(item.name)
+                                .font(.system(size: 14, weight: .heavy, design: .rounded))
+                                .foregroundStyle(isActive ? accent : primaryInk)
+                                .lineLimit(1)
+
+                            Text(item.supportsIrsConvolution ? "FFT 卷积" : "VPF 校准")
+                                .font(.system(size: 9.5, weight: .bold))
+                                .foregroundStyle(item.supportsIrsConvolution ? palette.mintAccent : accent)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                        .fill((item.supportsIrsConvolution ? palette.mintAccent : accent).opacity(isDark ? 0.18 : 0.12))
+                                )
+
+                            if isActive {
+                                Image(systemName: "checkmark.circle.fill")
+                                    .font(.system(size: 12.5))
+                                    .foregroundStyle(accent)
+                            }
+                        }
+
+                        Text(item.description)
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(secondaryInk)
+                            .lineLimit(1)
+
+                        Text("\(item.authorName) · \(item.usageText)")
+                            .font(.system(size: 10.5, weight: .medium))
+                            .foregroundStyle(secondaryInk.opacity(0.8))
+                            .lineLimit(1)
+                    }
+                    Spacer(minLength: 4)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(isApplying)
+
+            Button {
+                BreezeHaptics.selection()
+                bindings.actions.onToggleFavoriteOfficialEffect(item)
+            } label: {
+                Image(systemName: isFav ? "heart.fill" : "heart")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(isFav ? Color(rgbHex: 0xFF5A6E) : secondaryInk)
+                    .frame(width: 34, height: 34)
+            }
+            .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.88))
+        }
+        .padding(12)
+        .background(
+            RoundedRectangle(cornerRadius: 17, style: .continuous)
+                .fill(isActive ? accent.opacity(isDark ? 0.20 : 0.13) : cardFill)
+        )
+    }
+
+    private func sortPill(
+        title: String,
+        active: Bool,
+        accent: Color,
+        controlFill: Color,
+        primaryInk: Color,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button {
+            BreezeHaptics.selection()
+            action()
+        } label: {
+            Text(title)
+                .font(.system(size: 11.5, weight: .bold))
+                .foregroundStyle(active ? Color.white : primaryInk)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5.5)
+                .background(Capsule().fill(active ? accent : controlFill))
+        }
+        .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.94))
+    }
+
+    // MARK: - Tab 1: Non-Destructive Spatial & Acoustic Field Tuning
 
     private func spatialTab(
         config: AudioEffectConfig,
@@ -497,79 +1308,136 @@ public struct AudioEffectWorkbenchView: View {
         cardFill: Color,
         controlFill: Color
     ) -> some View {
-        ScrollView(.vertical, showsIndicators: false) {
+        let toneBalance = Double(config.trebleAirStrength - config.analogWarmthStrength) / 10.0
+
+        return ScrollView(.vertical, showsIndicators: false) {
             VStack(alignment: .leading, spacing: 14) {
-                // 1. 超重低音、弹性冲击、分频点与瞬态脉冲
+                // 0. 非破坏性声场基准状态卡（保留当前预设/官方音效，一键重置声场微调）
+                HStack(spacing: 10) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack(spacing: 6) {
+                            Text(breezeText("非破坏性声场叠加", "Non-Destructive Soundfield", isEnglish: isEnglish))
+                                .font(.system(size: 13.5, weight: .bold))
+                                .foregroundStyle(primaryInk)
+                            if config.isSoundFieldModified {
+                                Text(breezeText("已微调", "Modified", isEnglish: isEnglish))
+                                    .font(.system(size: 9.5, weight: .heavy))
+                                    .foregroundStyle(palette.amberAccent)
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 2)
+                                    .background(Capsule().fill(palette.amberAccent.opacity(0.16)))
+                            }
+                        }
+                        Text(
+                            breezeText(
+                                "基底方案：\(config.activeDisplayName)（拖动滑块不覆盖原预设）",
+                                "Baseline: \(config.activeDisplayName) (sliders preserve active preset)",
+                                isEnglish: isEnglish
+                            )
+                        )
+                        .font(.system(size: 11))
+                        .foregroundStyle(secondaryInk)
+                        .lineLimit(1)
+                    }
+                    Spacer(minLength: 6)
+                    Button {
+                        BreezeHaptics.mediumImpact(intensity: 0.65)
+                        bindings.actions.onUpdateAudioEffectConfig(config.resettingSoundFieldToBaseline())
+                        bindings.actions.onToast(breezeText("已重置声场参数至当前方案基准", "Soundfield reset to baseline", isEnglish: isEnglish))
+                    } label: {
+                        Text(breezeText("重置基准", "Reset", isEnglish: isEnglish))
+                            .font(.system(size: 11.5, weight: .bold))
+                            .foregroundStyle(accent)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .background(Capsule().fill(accent.opacity(isDark ? 0.18 : 0.12)))
+                    }
+                    .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.94))
+                }
+                .padding(13)
+                .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(cardFill))
+
+                // 0.5 官方 513-bin 立体声卷积浓度滑块（仅当 .irs 卷积生效时展示）
+                if config.isOfficialIrsActive {
+                    VStack(alignment: .leading, spacing: 10) {
+                        sectionHeader(
+                            breezeText("513-bin 立体声卷积浓度", "513-bin Stereo Convolution Wet Mix", isEnglish: isEnglish),
+                            subtitle: breezeText("精确相位对齐干湿比例，零梳状滤波失真", "Phase-aligned dry/wet mix with zero comb filtering", isEnglish: isEnglish),
+                            primaryInk: primaryInk,
+                            secondaryInk: secondaryInk
+                        )
+                        permilleSlider(
+                            breezeText("卷积湿声浓度 (IRS Wet)", "IRS Wet Mix", isEnglish: isEnglish),
+                            value: config.irsWetMix,
+                            primaryInk: primaryInk,
+                            accent: palette.mintAccent
+                        ) { v in
+                            updateSoundFieldNonDestructive(config) { $0.irsWetMix = v }
+                        }
+                    }
+                    .padding(14)
+                    .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(cardFill))
+                }
+
+                // 1. 核心声场四维主控（超重低音 / 3D 宽度 / 人声通透 / 音色冷暖）
                 VStack(alignment: .leading, spacing: 12) {
                     sectionHeader(
-                        breezeText("超重低音与瞬态", "Sub-Bass & Transients", isEnglish: isEnglish),
-                        subtitle: breezeText("Pure LTI 低频搁架与鼓点瞬态整形", "Pure LTI low-shelf & punch transient shaping", isEnglish: isEnglish),
+                        breezeText("核心声场与音色冷暖", "Core Soundfield & Tone Balance", isEnglish: isEnglish),
+                        subtitle: breezeText("实时 64-bit 零爆音平滑过渡，不篡改当前预设身份", "Click-free 64-bit live sculpting", isEnglish: isEnglish),
                         primaryInk: primaryInk,
                         secondaryInk: secondaryInk
                     )
 
                     permilleSlider(breezeText("超重低音下潜", "Bass Boost", isEnglish: isEnglish), value: config.bassBoostStrength, primaryInk: primaryInk, accent: accent) { v in
-                        updateCustom(config) { $0.bassBoostStrength = v }
+                        updateSoundFieldNonDestructive(config) { $0.bassBoostStrength = v }
                     }
-                    permilleSlider(breezeText("低频弹性冲击", "Bass Punch", isEnglish: isEnglish), value: config.bassPunchStrength, primaryInk: primaryInk, accent: accent) { v in
-                        updateCustom(config) { $0.bassPunchStrength = v }
-                    }
-                    permilleSlider(breezeText("鼓点瞬态锐度", "Transient Attack", isEnglish: isEnglish), value: config.transientAttackStrength, primaryInk: primaryInk, accent: accent) { v in
-                        updateCustom(config) { $0.transientAttackStrength = v }
-                    }
-
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text(breezeText("低频分频拐点 (\(config.bassCutoffHz) Hz)", "Bass Cutoff (\(config.bassCutoffHz) Hz)", isEnglish: isEnglish))
-                            .font(.system(size: 12.5, weight: .medium))
-                            .foregroundStyle(secondaryInk)
-                        HStack(spacing: 6) {
-                            ForEach(bassCutoffs, id: \.self) { hz in
-                                let selected = config.bassCutoffHz == hz
-                                Button {
-                                    BreezeHaptics.selection()
-                                    updateCustom(config) { $0.bassCutoffHz = hz }
-                                } label: {
-                                    Text("\(hz)")
-                                        .font(.system(size: 11.5, weight: .semibold, design: .rounded).monospacedDigit())
-                                        .foregroundStyle(selected ? Color.white : primaryInk)
-                                        .frame(maxWidth: .infinity)
-                                        .padding(.vertical, 7)
-                                        .background(Capsule().fill(selected ? accent : controlFill))
-                                }
-                                .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.94))
-                            }
-                        }
-                    }
-                }
-                .padding(14)
-                .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(cardFill))
-
-                // 2. 3D 空间声场、纵深、Bauer 交叉馈送与 360° 旋转
-                VStack(alignment: .leading, spacing: 12) {
-                    sectionHeader(
-                        breezeText("3D 空间声场 & Bauer 交叉馈送", "3D Soundstage & Bauer Crossfeed", isEnglish: isEnglish),
-                        subtitle: breezeText("M/S 声场拓宽与消除耳机头中效应", "M/S widening & natural headphone imaging", isEnglish: isEnglish),
-                        primaryInk: primaryInk,
-                        secondaryInk: secondaryInk
-                    )
-
                     permilleSlider(breezeText("3D 声场宽度", "3D Stage Width", isEnglish: isEnglish), value: config.virtualizerStrength, primaryInk: primaryInk, accent: accent) { v in
-                        updateCustom(config) { $0.virtualizerStrength = v }
+                        updateSoundFieldNonDestructive(config) { $0.virtualizerStrength = v }
                     }
-                    permilleSlider(breezeText("舞台空间纵深", "Stage Depth", isEnglish: isEnglish), value: config.soundstageDepthStrength, primaryInk: primaryInk, accent: accent) { v in
-                        updateCustom(config) { $0.soundstageDepthStrength = v }
+                    permilleSlider(breezeText("人声通透度", "Vocal Clarity", isEnglish: isEnglish), value: config.vocalClarityStrength, primaryInk: primaryInk, accent: accent) { v in
+                        updateSoundFieldNonDestructive(config) { $0.vocalClarityStrength = v }
                     }
-                    permilleSlider(breezeText("Bauer 交叉馈送", "Bauer Crossfeed", isEnglish: isEnglish), value: config.crossfeedStrength, primaryInk: primaryInk, accent: accent) { v in
-                        updateCustom(config) { $0.crossfeedStrength = v }
-                    }
-                    intSliderRow(breezeText("360° 动态环绕速度", "360° Rotation Speed", isEnglish: isEnglish), value: config.surroundRotationSpeed, range: 0 ... 100, unit: "%", primaryInk: primaryInk, accent: accent) { v in
-                        updateCustom(config) { $0.surroundRotationSpeed = v }
+
+                    // 音色冷暖直观双极滑块（温暖 ↔ 中性 ↔ 清亮）
+                    VStack(spacing: 4) {
+                        HStack {
+                            Text(breezeText("音色冷暖平衡", "Tone Warmth / Air", isEnglish: isEnglish))
+                                .font(.system(size: 13, weight: .medium))
+                                .foregroundStyle(primaryInk)
+                            Spacer()
+                            Text(formatToneBalance(toneBalance))
+                                .font(.system(size: 12.5, weight: .bold, design: .rounded).monospacedDigit())
+                                .foregroundStyle(toneBalance < -5 ? palette.amberAccent : (toneBalance > 5 ? palette.cyanAccent : accent))
+                        }
+                        Slider(
+                            value: Binding(
+                                get: { min(max(toneBalance, -100.0), 100.0) },
+                                set: { val in
+                                    let snapped = abs(val) < 5.0 ? 0.0 : val
+                                    updateSoundFieldNonDestructive(config) { next in
+                                        if snapped < 0 {
+                                            next.analogWarmthStrength = Int((abs(snapped) * 10.0).rounded())
+                                            next.trebleAirStrength = 0
+                                        } else if snapped > 0 {
+                                            next.trebleAirStrength = Int((snapped * 10.0).rounded())
+                                            next.analogWarmthStrength = 0
+                                        } else {
+                                            next.analogWarmthStrength = 0
+                                            next.trebleAirStrength = 0
+                                        }
+                                    }
+                                }
+                            ),
+                            in: -100.0 ... 100.0,
+                            step: 2.0
+                        )
+                        .tint(toneBalance < 0 ? palette.amberAccent : accent)
                     }
                 }
                 .padding(14)
                 .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(cardFill))
 
-                // 3. Schroeder 立体声混响引擎
+                // 2. Schroeder 立体声混响空间
                 VStack(alignment: .leading, spacing: 12) {
                     sectionHeader(
                         breezeText("Schroeder 混响空间", "Schroeder Reverb", isEnglish: isEnglish),
@@ -584,7 +1452,7 @@ public struct AudioEffectWorkbenchView: View {
                                 let selected = config.reverbMode == mode
                                 Button {
                                     BreezeHaptics.selection()
-                                    updateCustom(config) { $0.reverbMode = mode }
+                                    updateSoundFieldNonDestructive(config) { $0.reverbMode = mode }
                                 } label: {
                                     Text(mode.label)
                                         .font(.system(size: 12, weight: .semibold))
@@ -600,123 +1468,179 @@ public struct AudioEffectWorkbenchView: View {
 
                     if config.reverbMode != .none {
                         permilleSlider(breezeText("混响湿声比例", "Reverb Wet Mix", isEnglish: isEnglish), value: config.reverbWetMix, primaryInk: primaryInk, accent: accent) { v in
-                            updateCustom(config) { $0.reverbWetMix = v }
-                        }
-                        intSliderRow(breezeText("预延迟 (Pre-Delay)", "Pre-Delay", isEnglish: isEnglish), value: config.reverbPreDelayMs, range: 0 ... 80, unit: "ms", primaryInk: primaryInk, accent: accent) { v in
-                            updateCustom(config) { $0.reverbPreDelayMs = v }
-                        }
-                        intSliderRow(breezeText("高频阻尼 (Damping)", "HF Damping", isEnglish: isEnglish), value: config.reverbDamping, range: 50 ... 900, unit: "‰", primaryInk: primaryInk, accent: accent) { v in
-                            updateCustom(config) { $0.reverbDamping = v }
+                            updateSoundFieldNonDestructive(config) { $0.reverbWetMix = v }
                         }
                     }
                 }
                 .padding(14)
                 .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(cardFill))
 
-                // 4. 人声精修、6.2kHz De-Esser、空气感与模拟胆机温暖度
+                // 3. 进阶精调折叠区（减少视觉压迫，按需展开全部专业声学推子）
                 VStack(alignment: .leading, spacing: 12) {
-                    sectionHeader(
-                        breezeText("人声精修 & 模拟母带质感", "Vocal Clarity & Analog Warmth", isEnglish: isEnglish),
-                        subtitle: breezeText("6.2kHz 齿音柔化与 12kHz+ 泛音空气感", "6.2kHz De-Esser & 12kHz+ harmonic air", isEnglish: isEnglish),
-                        primaryInk: primaryInk,
-                        secondaryInk: secondaryInk
-                    )
-
-                    permilleSlider(breezeText("人声通透度", "Vocal Clarity", isEnglish: isEnglish), value: config.vocalClarityStrength, primaryInk: primaryInk, accent: accent) { v in
-                        updateCustom(config) { $0.vocalClarityStrength = v }
-                    }
-                    permilleSlider(breezeText("6.2kHz 齿音消除 (De-Esser)", "6.2kHz De-Esser", isEnglish: isEnglish), value: config.deEsserStrength, primaryInk: primaryInk, accent: accent) { v in
-                        updateCustom(config) { $0.deEsserStrength = v }
-                    }
-                    permilleSlider(breezeText("12kHz+ 空气感激励", "12kHz+ Treble Air", isEnglish: isEnglish), value: config.trebleAirStrength, primaryInk: primaryInk, accent: accent) { v in
-                        updateCustom(config) { $0.trebleAirStrength = v }
-                    }
-                    permilleSlider(breezeText("黑胶 / 胆机温暖度", "Vinyl / Tube Warmth", isEnglish: isEnglish), value: config.analogWarmthStrength, primaryInk: primaryInk, accent: accent) { v in
-                        updateCustom(config) { $0.analogWarmthStrength = v }
-                    }
-                    intSliderRow(breezeText("响度激励", "Loudness Gain", isEnglish: isEnglish), value: config.loudnessGainMb / 100, range: 0 ... 15, unit: "dB", primaryInk: primaryInk, accent: accent) { db in
-                        updateCustom(config) { $0.loudnessGainMb = db * 100 }
-                    }
-                }
-                .padding(14)
-                .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(cardFill))
-
-                // 5. 响度保护、夜间等响度与声道平衡
-                VStack(spacing: 12) {
-                    effectToggleRow(
-                        breezeText("自动音量均衡 (ReplayGain)", "ReplayGain Normalization", isEnglish: isEnglish),
-                        subtitle: breezeText("平衡不同专辑间的响度跳变", "Smooth loudness transitions across albums", isEnglish: isEnglish),
-                        isOn: config.volumeNormalizationEnabled,
-                        primaryInk: primaryInk,
-                        secondaryInk: secondaryInk,
-                        accent: accent
-                    ) { on in
-                        var next = config
-                        next.volumeNormalizationEnabled = on
-                        bindings.actions.onUpdateAudioEffectConfig(next)
-                    }
-                    effectToggleRow(
-                        breezeText("夜间等响度补偿", "Equal-Loudness Compensation", isEnglish: isEnglish),
-                        subtitle: breezeText("小音量聆听时柔润补足人耳敏感高低频", "Gentle bass/treble contour at low volumes", isEnglish: isEnglish),
-                        isOn: config.equalLoudnessCompensation,
-                        primaryInk: primaryInk,
-                        secondaryInk: secondaryInk,
-                        accent: accent
-                    ) { on in
-                        var next = config
-                        next.equalLoudnessCompensation = on
-                        bindings.actions.onUpdateAudioEffectConfig(next)
-                    }
-                    effectToggleRow(
-                        breezeText("真峰值防削波限幅保护", "True-Peak Anti-Clipping", isEnglish: isEnglish),
-                        subtitle: breezeText("母带级软削波保护，杜绝大增益爆音失真", "Mastering soft-limiter prevents distortion", isEnglish: isEnglish),
-                        isOn: config.antiClippingEnabled,
-                        primaryInk: primaryInk,
-                        secondaryInk: secondaryInk,
-                        accent: accent
-                    ) { on in
-                        var next = config
-                        next.antiClippingEnabled = on
-                        bindings.actions.onUpdateAudioEffectConfig(next)
-                    }
-
-                    VStack(spacing: 4) {
-                        HStack {
-                            Text(breezeText("左右声道平衡", "Channel Balance", isEnglish: isEnglish))
-                                .font(.system(size: 13.5, weight: .semibold))
-                                .foregroundStyle(primaryInk)
-                            Spacer()
-                            Button {
-                                BreezeHaptics.selection()
-                                var next = config
-                                next.channelBalance = 0
-                                bindings.actions.onUpdateAudioEffectConfig(next)
-                            } label: {
-                                Text(formatBalance(config.channelBalance))
-                                    .font(.system(size: 12.5, weight: .bold, design: .rounded).monospacedDigit())
-                                    .foregroundStyle(accent)
-                            }
-                            .buttonStyle(.plain)
+                    Button {
+                        BreezeHaptics.selection()
+                        withAnimation(BreezeMotion.resolved(BreezeMotion.expressiveMicro, reducedMotion: reducedMotion)) {
+                            showAdvancedSoundField.toggle()
                         }
-                        Slider(
-                            value: Binding(
-                                get: { Double(config.channelBalance) },
-                                set: { raw in
-                                    let val = abs(raw) < 0.04 ? 0.0 : raw
-                                    if val == 0 && abs(config.channelBalance) >= 0.04 {
-                                        BreezeHaptics.selection()
-                                    }
-                                    var next = config
-                                    next.channelBalance = Float(val)
-                                    bindings.actions.onUpdateAudioEffectConfig(next)
-                                }
-                            ),
-                            in: -1.0 ... 1.0,
-                            step: 0.02
-                        )
-                        .tint(accent)
+                    } label: {
+                        HStack {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(breezeText("进阶母带精调（低频分频 / 齿音 / 交叉馈送 / 响度保护）", "Advanced Mastering Controls", isEnglish: isEnglish))
+                                    .font(.system(size: 14, weight: .bold, design: .rounded))
+                                    .foregroundStyle(primaryInk)
+                                Text(breezeText("展开调节瞬态、Bauer 交叉馈送、360° 环绕、6.2kHz 齿音与响度保护", "Transient, crossfeed, 360° rotation, de-esser & loudness", isEnglish: isEnglish))
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(secondaryInk)
+                            }
+                            Spacer(minLength: 8)
+                            Image(systemName: showAdvancedSoundField ? "chevron.up" : "chevron.down")
+                                .font(.system(size: 13, weight: .bold))
+                                .foregroundStyle(accent)
+                        }
+                        .contentShape(Rectangle())
                     }
-                    .padding(.top, 4)
+                    .buttonStyle(.plain)
+
+                    if showAdvancedSoundField {
+                        Divider().opacity(0.25)
+
+                        permilleSlider(breezeText("低频弹性冲击", "Bass Punch", isEnglish: isEnglish), value: config.bassPunchStrength, primaryInk: primaryInk, accent: accent) { v in
+                            updateSoundFieldNonDestructive(config) { $0.bassPunchStrength = v }
+                        }
+                        permilleSlider(breezeText("鼓点瞬态锐度", "Transient Attack", isEnglish: isEnglish), value: config.transientAttackStrength, primaryInk: primaryInk, accent: accent) { v in
+                            updateSoundFieldNonDestructive(config) { $0.transientAttackStrength = v }
+                        }
+
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text(breezeText("低频分频拐点 (\(config.bassCutoffHz) Hz)", "Bass Cutoff (\(config.bassCutoffHz) Hz)", isEnglish: isEnglish))
+                                .font(.system(size: 12.5, weight: .medium))
+                                .foregroundStyle(secondaryInk)
+                            HStack(spacing: 6) {
+                                ForEach(bassCutoffs, id: \.self) { hz in
+                                    let selected = config.bassCutoffHz == hz
+                                    Button {
+                                        BreezeHaptics.selection()
+                                        updateSoundFieldNonDestructive(config) { $0.bassCutoffHz = hz }
+                                    } label: {
+                                        Text("\(hz)")
+                                            .font(.system(size: 11.5, weight: .semibold, design: .rounded).monospacedDigit())
+                                            .foregroundStyle(selected ? Color.white : primaryInk)
+                                            .frame(maxWidth: .infinity)
+                                            .padding(.vertical, 7)
+                                            .background(Capsule().fill(selected ? accent : controlFill))
+                                    }
+                                    .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.94))
+                                }
+                            }
+                        }
+
+                        permilleSlider(breezeText("舞台空间纵深", "Stage Depth", isEnglish: isEnglish), value: config.soundstageDepthStrength, primaryInk: primaryInk, accent: accent) { v in
+                            updateSoundFieldNonDestructive(config) { $0.soundstageDepthStrength = v }
+                        }
+                        permilleSlider(breezeText("Bauer 交叉馈送", "Bauer Crossfeed", isEnglish: isEnglish), value: config.crossfeedStrength, primaryInk: primaryInk, accent: accent) { v in
+                            updateSoundFieldNonDestructive(config) { $0.crossfeedStrength = v }
+                        }
+                        intSliderRow(breezeText("360° 动态环绕速度", "360° Rotation Speed", isEnglish: isEnglish), value: config.surroundRotationSpeed, range: 0 ... 100, unit: "%", primaryInk: primaryInk, accent: accent) { v in
+                            updateSoundFieldNonDestructive(config) { $0.surroundRotationSpeed = v }
+                        }
+                        permilleSlider(breezeText("6.2kHz 齿音消除 (De-Esser)", "6.2kHz De-Esser", isEnglish: isEnglish), value: config.deEsserStrength, primaryInk: primaryInk, accent: accent) { v in
+                            updateSoundFieldNonDestructive(config) { $0.deEsserStrength = v }
+                        }
+                        permilleSlider(breezeText("12kHz+ 空气感激励", "12kHz+ Treble Air", isEnglish: isEnglish), value: config.trebleAirStrength, primaryInk: primaryInk, accent: accent) { v in
+                            updateSoundFieldNonDestructive(config) { $0.trebleAirStrength = v }
+                        }
+                        permilleSlider(breezeText("黑胶 / 胆机温暖度", "Vinyl / Tube Warmth", isEnglish: isEnglish), value: config.analogWarmthStrength, primaryInk: primaryInk, accent: accent) { v in
+                            updateSoundFieldNonDestructive(config) { $0.analogWarmthStrength = v }
+                        }
+                        intSliderRow(breezeText("响度激励", "Loudness Gain", isEnglish: isEnglish), value: config.loudnessGainMb / 100, range: 0 ... 15, unit: "dB", primaryInk: primaryInk, accent: accent) { db in
+                            updateSoundFieldNonDestructive(config) { $0.loudnessGainMb = db * 100 }
+                        }
+
+                        if config.reverbMode != .none {
+                            intSliderRow(breezeText("混响预延迟 (Pre-Delay)", "Pre-Delay", isEnglish: isEnglish), value: config.reverbPreDelayMs, range: 0 ... 80, unit: "ms", primaryInk: primaryInk, accent: accent) { v in
+                                updateSoundFieldNonDestructive(config) { $0.reverbPreDelayMs = v }
+                            }
+                            intSliderRow(breezeText("混响高频阻尼 (Damping)", "HF Damping", isEnglish: isEnglish), value: config.reverbDamping, range: 50 ... 900, unit: "‰", primaryInk: primaryInk, accent: accent) { v in
+                                updateSoundFieldNonDestructive(config) { $0.reverbDamping = v }
+                            }
+                        }
+
+                        Divider().opacity(0.25)
+
+                        effectToggleRow(
+                            breezeText("自动音量均衡 (ReplayGain)", "ReplayGain Normalization", isEnglish: isEnglish),
+                            subtitle: breezeText("平衡不同专辑间的响度跳变", "Smooth loudness transitions across albums", isEnglish: isEnglish),
+                            isOn: config.volumeNormalizationEnabled,
+                            primaryInk: primaryInk,
+                            secondaryInk: secondaryInk,
+                            accent: accent
+                        ) { on in
+                            var next = config
+                            next.volumeNormalizationEnabled = on
+                            bindings.actions.onUpdateAudioEffectConfig(next)
+                        }
+                        effectToggleRow(
+                            breezeText("夜间等响度补偿", "Equal-Loudness Compensation", isEnglish: isEnglish),
+                            subtitle: breezeText("小音量聆听时柔润补足人耳敏感高低频", "Gentle bass/treble contour at low volumes", isEnglish: isEnglish),
+                            isOn: config.equalLoudnessCompensation,
+                            primaryInk: primaryInk,
+                            secondaryInk: secondaryInk,
+                            accent: accent
+                        ) { on in
+                            var next = config
+                            next.equalLoudnessCompensation = on
+                            bindings.actions.onUpdateAudioEffectConfig(next)
+                        }
+                        effectToggleRow(
+                            breezeText("真峰值防削波限幅保护", "True-Peak Anti-Clipping", isEnglish: isEnglish),
+                            subtitle: breezeText("母带级软削波保护，杜绝大增益爆音失真", "Mastering soft-limiter prevents distortion", isEnglish: isEnglish),
+                            isOn: config.antiClippingEnabled,
+                            primaryInk: primaryInk,
+                            secondaryInk: secondaryInk,
+                            accent: accent
+                        ) { on in
+                            var next = config
+                            next.antiClippingEnabled = on
+                            bindings.actions.onUpdateAudioEffectConfig(next)
+                        }
+
+                        VStack(spacing: 4) {
+                            HStack {
+                                Text(breezeText("左右声道平衡", "Channel Balance", isEnglish: isEnglish))
+                                    .font(.system(size: 13.5, weight: .semibold))
+                                    .foregroundStyle(primaryInk)
+                                Spacer()
+                                Button {
+                                    BreezeHaptics.selection()
+                                    var next = config
+                                    next.channelBalance = 0
+                                    bindings.actions.onUpdateAudioEffectConfig(next)
+                                } label: {
+                                    Text(formatBalance(config.channelBalance))
+                                        .font(.system(size: 12.5, weight: .bold, design: .rounded).monospacedDigit())
+                                        .foregroundStyle(accent)
+                                }
+                                .buttonStyle(.plain)
+                            }
+                            Slider(
+                                value: Binding(
+                                    get: { Double(config.channelBalance) },
+                                    set: { raw in
+                                        let val = abs(raw) < 0.04 ? 0.0 : raw
+                                        if val == 0 && abs(config.channelBalance) >= 0.04 {
+                                            BreezeHaptics.selection()
+                                        }
+                                        var next = config
+                                        next.channelBalance = Float(val)
+                                        bindings.actions.onUpdateAudioEffectConfig(next)
+                                    }
+                                ),
+                                in: -1.0 ... 1.0,
+                                step: 0.02
+                            )
+                            .tint(accent)
+                        }
+                    }
                 }
                 .padding(14)
                 .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(cardFill))
@@ -727,7 +1651,7 @@ public struct AudioEffectWorkbenchView: View {
         }
     }
 
-    // MARK: - Tab 2: 10-Band Full Parametric Equalizer (PEQ + Real-Time C++17 Frequency Response Curve)
+    // MARK: - Tab 2: 10-Band Full Parametric Equalizer (Interactive Curve + Q Presets + 12 Named Custom Slots)
 
     private func parametricEqTab(
         config: AudioEffectConfig,
@@ -745,88 +1669,90 @@ public struct AudioEffectWorkbenchView: View {
 
         return ScrollView(.vertical, showsIndicators: false) {
             VStack(alignment: .leading, spacing: 14) {
-                // 1. 实时 20Hz–20kHz 合成频响曲线 Canvas（直接调用 AudioEffectParameterMapper.computePeqCurveDb）
+                // 1. 可直接点选频段的实时 20Hz–20kHz 合成频响曲线画布
                 PeqFrequencyResponseCanvas(
                     config: config,
                     selectedBandIndex: bandIdx,
                     accentColor: accent,
                     primaryInk: primaryInk,
-                    isDark: isDark
+                    isDark: isDark,
+                    onSelectBand: { idx in
+                        guard idx != selectedBandIndex else { return }
+                        BreezeHaptics.selection()
+                        selectedBandIndex = idx
+                        var next = config
+                        next.selectedPeqBandIndex = idx
+                        bindings.actions.onUpdateAudioEffectConfig(next)
+                    }
                 )
                 .frame(height: 176)
                 .padding(12)
                 .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(cardFill))
 
-                // 2. A / B / C 记忆槽 + 归零平直快捷操作栏
-                HStack(spacing: 8) {
-                    ForEach(0 ..< 3, id: \.self) { slotIdx in
-                        let slotLetter = ["A", "B", "C"][slotIdx]
-                        let savedSlot = config.customPeqSlots.first { $0.slotIndex == slotIdx }
-                        HStack(spacing: 4) {
-                            Button {
-                                if let savedSlot {
-                                    BreezeHaptics.lightImpact(intensity: 0.7)
-                                    applyPeqSlot(savedSlot, to: config)
-                                    bindings.actions.onToast(breezeText("已加载 PEQ 记忆槽 \(slotLetter)", "Loaded PEQ Slot \(slotLetter)", isEnglish: isEnglish))
-                                } else {
-                                    BreezeHaptics.selection()
-                                    savePeqSlot(slotIndex: slotIdx, name: "记忆 \(slotLetter)", from: config)
-                                    bindings.actions.onToast(breezeText("已保存当前 PEQ 至记忆槽 \(slotLetter)", "Saved PEQ to Slot \(slotLetter)", isEnglish: isEnglish))
-                                }
-                            } label: {
-                                Text(
-                                    savedSlot == nil
-                                        ? breezeText("存槽 \(slotLetter)", "Save \(slotLetter)", isEnglish: isEnglish)
-                                        : breezeText("槽位 \(slotLetter)", "Slot \(slotLetter)", isEnglish: isEnglish)
-                                )
-                                .font(.system(size: 12, weight: .bold, design: .rounded))
-                                .foregroundStyle(savedSlot != nil ? accent : primaryInk)
-                            }
-                            .buttonStyle(.plain)
-
-                            if savedSlot != nil {
-                                Button {
-                                    BreezeHaptics.selection()
-                                    savePeqSlot(slotIndex: slotIdx, name: "记忆 \(slotLetter)", from: config)
-                                    bindings.actions.onToast(breezeText("已覆盖更新记忆槽 \(slotLetter)", "Updated PEQ Slot \(slotLetter)", isEnglish: isEnglish))
-                                } label: {
-                                    Image(systemName: "square.and.arrow.down")
-                                        .font(.system(size: 10.5, weight: .bold))
-                                        .foregroundStyle(secondaryInk)
-                                }
-                                .buttonStyle(.plain)
-                                .accessibilityLabel(breezeText("覆写记忆槽 \(slotLetter)", "Overwrite Slot \(slotLetter)", isEnglish: isEnglish))
-                            }
-                        }
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 8)
-                        .background(
-                            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                .fill(savedSlot != nil ? accent.opacity(isDark ? 0.18 : 0.12) : cardFill)
-                        )
-                    }
-
-                    Button {
-                        BreezeHaptics.selection()
-                        updateCustom(config) { next in
-                            next.tenBandLevels = Array(repeating: 0, count: 10)
-                            next.tenBandCenterHz = AudioEffectConfig.defaultTenBandHz
-                            next.tenBandQFactors = AudioEffectConfig.defaultTenBandQ
-                            next.tenBandFilterTypes = AudioEffectConfig.defaultTenBandTypes
-                            next.bandLevels = [0, 0, 0, 0, 0]
-                            next.highPassCutoffHz = 0
-                            next.lowPassCutoffHz = 20_000
-                            next.preampGainDb = 0
-                        }
-                    } label: {
-                        Text(breezeText("归零", "Reset", isEnglish: isEnglish))
+                // 2. 12 槽命名自制均衡快捷条 + 保存新方案 + 归零
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(spacing: 8) {
+                        Button {
+                            BreezeHaptics.selection()
+                            saveCustomNameDraft = "自制均衡 \(config.savedCustomEffects.count + 1)"
+                            showSaveCustomAlert = true
+                        } label: {
+                            Label(
+                                breezeText("保存命名方案 (\(config.savedCustomEffects.count)/12)", "Save Named (\(config.savedCustomEffects.count)/12)", isEnglish: isEnglish),
+                                systemImage: "square.and.arrow.down"
+                            )
                             .font(.system(size: 12, weight: .bold))
-                            .foregroundStyle(primaryInk)
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 8)
-                            .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(cardFill))
+                            .foregroundStyle(accent)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 8.5)
+                            .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(accent.opacity(isDark ? 0.18 : 0.12)))
+                        }
+                        .buttonStyle(BreezeSoftPressButtonStyle())
+
+                        Button {
+                            BreezeHaptics.selection()
+                            updateCustomEq(config) { next in
+                                next.tenBandLevels = Array(repeating: 0, count: 10)
+                                next.tenBandCenterHz = AudioEffectConfig.defaultTenBandHz
+                                next.tenBandQFactors = AudioEffectConfig.defaultTenBandQ
+                                next.tenBandFilterTypes = AudioEffectConfig.defaultTenBandTypes
+                                next.bandLevels = [0, 0, 0, 0, 0]
+                                next.highPassCutoffHz = 0
+                                next.lowPassCutoffHz = 20_000
+                                next.preampGainDb = 0
+                            }
+                        } label: {
+                            Text(breezeText("归零平直", "Flat", isEnglish: isEnglish))
+                                .font(.system(size: 12, weight: .bold))
+                                .foregroundStyle(primaryInk)
+                                .padding(.horizontal, 14)
+                                .padding(.vertical, 8.5)
+                                .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(cardFill))
+                        }
+                        .buttonStyle(BreezeSoftPressButtonStyle())
                     }
-                    .buttonStyle(BreezeSoftPressButtonStyle())
+
+                    if !config.savedCustomEffects.isEmpty {
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 7) {
+                                ForEach(config.savedCustomEffects) { custom in
+                                    let isActive = config.activeSourceType == .customEq && config.activeCustomEffectId == custom.id
+                                    Button {
+                                        BreezeHaptics.lightImpact(intensity: 0.7)
+                                        applyNamedCustomEffect(custom, to: config)
+                                    } label: {
+                                        Text(custom.name)
+                                            .font(.system(size: 11.5, weight: .bold))
+                                            .foregroundStyle(isActive ? Color.white : primaryInk)
+                                            .padding(.horizontal, 11)
+                                            .padding(.vertical, 6.5)
+                                            .background(Capsule().fill(isActive ? accent : cardFill))
+                                    }
+                                    .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.94))
+                                }
+                            }
+                        }
+                    }
                 }
 
                 // 3. 10 段独立垂直高精密滑块 (-10.0 .. +10.0 dB, 0.1 dB 步进, 0 dB 触觉吸附)
@@ -852,7 +1778,7 @@ public struct AudioEffectWorkbenchView: View {
                             },
                             onChangeGainMb: { newMb in
                                 selectedBandIndex = idx
-                                updateCustom(config) { next in
+                                updateCustomEq(config) { next in
                                     var levels = next.tenBandLevels.count == 10 ? next.tenBandLevels : Array(repeating: 0, count: 10)
                                     levels[idx] = min(max(newMb, -1000), 1000)
                                     next.tenBandLevels = levels
@@ -867,7 +1793,7 @@ public struct AudioEffectWorkbenchView: View {
                 .padding(.vertical, 12)
                 .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(cardFill))
 
-                // 4. 当前选中频段全参量精密编辑器（增益 ±0.1dB / 中心频率 / Q 值 / 5 拓扑）
+                // 4. 当前选中频段全参量精密编辑器（增益 ±0.1dB / 中心频率 / Q 值 + 快捷预设 / 5 拓扑）
                 VStack(alignment: .leading, spacing: 12) {
                     HStack {
                         VStack(alignment: .leading, spacing: 2) {
@@ -900,7 +1826,7 @@ public struct AudioEffectWorkbenchView: View {
                                 let selected = currentType == fType
                                 Button {
                                     BreezeHaptics.selection()
-                                    updateCustom(config) { next in
+                                    updateCustomEq(config) { next in
                                         var types = next.tenBandFilterTypes.count == 10 ? next.tenBandFilterTypes : AudioEffectConfig.defaultTenBandTypes
                                         types[bandIdx] = fType
                                         next.tenBandFilterTypes = types
@@ -936,7 +1862,7 @@ public struct AudioEffectWorkbenchView: View {
                                 get: { log10(min(max(currentHz, 20.0), 20_000.0)) },
                                 set: { logVal in
                                     let hz = Float(pow(10.0, logVal))
-                                    updateCustom(config) { next in
+                                    updateCustomEq(config) { next in
                                         var centers = next.tenBandCenterHz.count == 10 ? next.tenBandCenterHz : AudioEffectConfig.defaultTenBandHz
                                         centers[bandIdx] = min(max(hz, 20.0), 20_000.0)
                                         next.tenBandCenterHz = centers
@@ -948,8 +1874,8 @@ public struct AudioEffectWorkbenchView: View {
                         .tint(accent)
                     }
 
-                    // 品质因数 Q 值滑块 (0.30 .. 8.00)
-                    VStack(spacing: 3) {
+                    // 品质因数 Q 值滑块 (0.30 .. 8.00) + 4 档 Q 值快捷预设
+                    VStack(spacing: 6) {
                         HStack {
                             Text(breezeText("品质因数 (Q)", "Q Factor", isEnglish: isEnglish))
                                 .font(.system(size: 12.5, weight: .medium))
@@ -963,7 +1889,7 @@ public struct AudioEffectWorkbenchView: View {
                             value: Binding(
                                 get: { min(max(currentQ, 0.30), 8.0) },
                                 set: { q in
-                                    updateCustom(config) { next in
+                                    updateCustomEq(config) { next in
                                         var qs = next.tenBandQFactors.count == 10 ? next.tenBandQFactors : AudioEffectConfig.defaultTenBandQ
                                         qs[bandIdx] = Float((q * 20.0).rounded() / 20.0)
                                         next.tenBandQFactors = qs
@@ -974,6 +1900,28 @@ public struct AudioEffectWorkbenchView: View {
                             step: 0.05
                         )
                         .tint(accent)
+
+                        HStack(spacing: 6) {
+                            ForEach(qFactorPresets, id: \.q) { preset in
+                                let isMatch = abs(currentQ - Double(preset.q)) < 0.08
+                                Button {
+                                    BreezeHaptics.selection()
+                                    updateCustomEq(config) { next in
+                                        var qs = next.tenBandQFactors.count == 10 ? next.tenBandQFactors : AudioEffectConfig.defaultTenBandQ
+                                        qs[bandIdx] = preset.q
+                                        next.tenBandQFactors = qs
+                                    }
+                                } label: {
+                                    Text(breezeText(preset.label, preset.enLabel, isEnglish: isEnglish))
+                                        .font(.system(size: 11, weight: .bold, design: .rounded).monospacedDigit())
+                                        .foregroundStyle(isMatch ? Color.white : primaryInk)
+                                        .frame(maxWidth: .infinity)
+                                        .padding(.vertical, 6)
+                                        .background(Capsule().fill(isMatch ? accent : controlFill))
+                                }
+                                .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.94))
+                            }
+                        }
                     }
                 }
                 .padding(14)
@@ -996,7 +1944,7 @@ public struct AudioEffectWorkbenchView: View {
                         primaryInk: primaryInk,
                         accent: accent
                     ) { hz in
-                        updateCustom(config) { $0.highPassCutoffHz = hz < 20 ? 0 : hz }
+                        updateCustomEq(config) { $0.highPassCutoffHz = hz < 20 ? 0 : hz }
                     }
 
                     intSliderRow(
@@ -1007,7 +1955,7 @@ public struct AudioEffectWorkbenchView: View {
                         primaryInk: primaryInk,
                         accent: accent
                     ) { hz in
-                        updateCustom(config) { $0.lowPassCutoffHz = hz }
+                        updateCustomEq(config) { $0.lowPassCutoffHz = hz }
                     }
 
                     VStack(spacing: 3) {
@@ -1025,7 +1973,7 @@ public struct AudioEffectWorkbenchView: View {
                                 get: { Double(config.preampGainDb) },
                                 set: { db in
                                     let snapped = abs(db) < 0.25 ? 0.0 : (db * 2.0).rounded() / 2.0
-                                    updateCustom(config) { $0.preampGainDb = Float(snapped) }
+                                    updateCustomEq(config) { $0.preampGainDb = Float(snapped) }
                                 }
                             ),
                             in: -12.0 ... 12.0,
@@ -1092,18 +2040,32 @@ public struct AudioEffectWorkbenchView: View {
         }
     }
 
-    private func updateCustom(_ base: AudioEffectConfig, mutate: (inout AudioEffectConfig) -> Void) {
+    /// 非破坏性声场微调：不覆盖 `currentPreset` / `activeSourceType` / `activeOfficialEffect`！
+    private func updateSoundFieldNonDestructive(_ base: AudioEffectConfig, mutate: (inout AudioEffectConfig) -> Void) {
         var next = base
         next.isEnabled = true
         next.isAbBypassActive = false
-        next.currentPreset = .custom
+        next.isSoundFieldModified = true
+        mutate(&next)
+        bindings.actions.onUpdateAudioEffectConfig(next)
+    }
+
+    /// 参量均衡修改：若当前并非官方在线卷积模式则切至自定义均衡；若处于官方卷积模式则叠加微调而不丢弃卷积。
+    private func updateCustomEq(_ base: AudioEffectConfig, mutate: (inout AudioEffectConfig) -> Void) {
+        var next = base
+        next.isEnabled = true
+        next.isAbBypassActive = false
+        if next.activeSourceType != .officialOnline {
+            next.activeSourceType = .customEq
+            next.currentPreset = .custom
+        }
         mutate(&next)
         bindings.actions.onUpdateAudioEffectConfig(next)
     }
 
     private func nudgeBandGain(config: AudioEffectConfig, bandIndex: Int, deltaMb: Int) {
         BreezeHaptics.selection()
-        updateCustom(config) { next in
+        updateCustomEq(config) { next in
             var levels = next.tenBandLevels.count == 10 ? next.tenBandLevels : Array(repeating: 0, count: 10)
             levels[bandIndex] = min(max(levels[bandIndex] + deltaMb, -1000), 1000)
             next.tenBandLevels = levels
@@ -1111,11 +2073,16 @@ public struct AudioEffectWorkbenchView: View {
         }
     }
 
-    private func savePeqSlot(slotIndex: Int, name: String, from config: AudioEffectConfig) {
+    private func saveNamedCustomEffect(name: String, from config: AudioEffectConfig) {
+        let cleanName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let finalName = cleanName.isEmpty ? "自制均衡 \(config.savedCustomEffects.count + 1)" : String(cleanName.prefix(24))
         var next = config
-        let slot = CustomPeqSlot(
-            slotIndex: slotIndex,
-            name: name,
+        if next.savedCustomEffects.count >= AudioEffectConfig.maxSavedCustomEffects {
+            bindings.actions.onToast(breezeText("最多可保存 12 套命名均衡方案，请先删除旧方案", "Maximum 12 custom EQ presets reached", isEnglish: isEnglish))
+            return
+        }
+        let item = SavedCustomSoundEffect(
+            name: finalName,
             tenBandLevels: config.tenBandLevels.count == 10 ? config.tenBandLevels : Array(repeating: 0, count: 10),
             tenBandQFactors: config.tenBandQFactors.count == 10 ? config.tenBandQFactors : AudioEffectConfig.defaultTenBandQ,
             tenBandCenterHz: config.tenBandCenterHz.count == 10 ? config.tenBandCenterHz : AudioEffectConfig.defaultTenBandHz,
@@ -1124,23 +2091,65 @@ public struct AudioEffectWorkbenchView: View {
             highPassHz: config.highPassCutoffHz,
             lowPassHz: config.lowPassCutoffHz
         )
-        next.customPeqSlots.removeAll { $0.slotIndex == slotIndex }
-        next.customPeqSlots.append(slot)
-        next.customPeqSlots.sort { $0.slotIndex < $1.slotIndex }
+        next.savedCustomEffects.insert(item, at: 0)
+        next.activeSourceType = .customEq
+        next.activeCustomEffectId = item.id
+        next.activeOfficialEffect = nil
+        next.currentPreset = .custom
+        next.isEnabled = true
+        next.isAbBypassActive = false
         bindings.actions.onUpdateAudioEffectConfig(next)
+        bindings.actions.onToast(breezeText("已保存自制均衡「\(finalName)」", "Saved custom EQ \"\(finalName)\"", isEnglish: isEnglish))
     }
 
-    private func applyPeqSlot(_ slot: CustomPeqSlot, to config: AudioEffectConfig) {
-        updateCustom(config) { next in
-            next.tenBandLevels = slot.tenBandLevels
-            next.tenBandQFactors = slot.tenBandQFactors
-            next.tenBandCenterHz = slot.tenBandCenterHz
-            next.tenBandFilterTypes = slot.tenBandFilterTypes
-            next.bandLevels = AudioEffectConfig.compressTenToFiveBands(slot.tenBandLevels)
-            next.preampGainDb = slot.preampGainDb
-            next.highPassCutoffHz = slot.highPassHz
-            next.lowPassCutoffHz = slot.lowPassHz
+    private func applyNamedCustomEffect(_ custom: SavedCustomSoundEffect, to config: AudioEffectConfig) {
+        var next = config
+        next.isEnabled = true
+        next.isAbBypassActive = false
+        next.activeSourceType = .customEq
+        next.activeCustomEffectId = custom.id
+        next.activeOfficialEffect = nil
+        next.currentPreset = .custom
+        next.tenBandLevels = custom.tenBandLevels
+        next.tenBandQFactors = custom.tenBandQFactors
+        next.tenBandCenterHz = custom.tenBandCenterHz
+        next.tenBandFilterTypes = custom.tenBandFilterTypes
+        next.bandLevels = AudioEffectConfig.compressTenToFiveBands(custom.tenBandLevels)
+        next.preampGainDb = custom.preampGainDb
+        next.highPassCutoffHz = custom.highPassHz
+        next.lowPassCutoffHz = custom.lowPassHz
+        bindings.actions.onUpdateAudioEffectConfig(next)
+        bindings.actions.onToast(breezeText("已启用自制均衡「\(custom.name)」", "Applied custom EQ \"\(custom.name)\"", isEnglish: isEnglish))
+    }
+
+    private func renameNamedCustomEffect(id: String, newName: String, in config: AudioEffectConfig) {
+        let clean = newName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty else { return }
+        var next = config
+        if let idx = next.savedCustomEffects.firstIndex(where: { $0.id == id }) {
+            next.savedCustomEffects[idx].name = String(clean.prefix(24))
+            bindings.actions.onUpdateAudioEffectConfig(next)
         }
+    }
+
+    private func deleteNamedCustomEffect(id: String, from config: AudioEffectConfig) {
+        var next = config
+        next.savedCustomEffects.removeAll { $0.id == id }
+        if next.activeCustomEffectId == id {
+            next.activeCustomEffectId = nil
+        }
+        bindings.actions.onUpdateAudioEffectConfig(next)
+        bindings.actions.onToast(breezeText("已删除自制均衡方案", "Custom EQ deleted", isEnglish: isEnglish))
+    }
+
+    private func formatToneBalance(_ val: Double) -> String {
+        if abs(val) < 5.0 {
+            return breezeText("中性平衡", "Neutral", isEnglish: isEnglish)
+        }
+        if val < 0 {
+            return breezeText("温暖 +\(Int(abs(val).rounded()))%", "Warm +\(Int(abs(val).rounded()))%", isEnglish: isEnglish)
+        }
+        return breezeText("清亮 +\(Int(val.rounded()))%", "Bright +\(Int(val.rounded()))%", isEnglish: isEnglish)
     }
 
     private func sectionHeader(_ title: String, subtitle: String, primaryInk: Color, secondaryInk: Color) -> some View {
@@ -1279,7 +2288,7 @@ private struct CompactAcousticSummaryStrip: View {
     let isEnglish: Bool
 
     var body: some View {
-        let isEffective = config.isEnabled && !config.isAbBypassActive && config.currentPreset != .off
+        let isEffective = config.isEnabled && !config.isAbBypassActive && (config.activeSourceType != .builtinPreset || config.currentPreset != .off)
         let bassPct = isEffective ? min(max(config.bassBoostStrength / 10, 0), 100) : 0
         let stagePct = isEffective ? min(max(config.virtualizerStrength / 10, 0), 100) : 0
         let vocalPct = isEffective ? min(max(config.vocalClarityStrength / 10, 0), 100) : 0
@@ -1393,6 +2402,23 @@ private struct PeqFrequencyResponseCanvas: View {
     let accentColor: Color
     let primaryInk: Color
     let isDark: Bool
+    let onSelectBand: ((Int) -> Void)?
+
+    init(
+        config: AudioEffectConfig,
+        selectedBandIndex: Int,
+        accentColor: Color,
+        primaryInk: Color,
+        isDark: Bool,
+        onSelectBand: ((Int) -> Void)? = nil
+    ) {
+        self.config = config
+        self.selectedBandIndex = selectedBandIndex
+        self.accentColor = accentColor
+        self.primaryInk = primaryInk
+        self.isDark = isDark
+        self.onSelectBand = onSelectBand
+    }
 
     private static let sampleCount = 128
     private static let logFreqGrid: [Float] = {
@@ -1416,7 +2442,8 @@ private struct PeqFrequencyResponseCanvas: View {
             frequenciesHz: Self.logFreqGrid
         )
 
-        Canvas { context, size in
+        GeometryReader { geo in
+            Canvas { context, size in
             let padLeft: CGFloat = 28
             let padRight: CGFloat = 8
             let padTop: CGFloat = 12
@@ -1539,6 +2566,32 @@ private struct PeqFrequencyResponseCanvas: View {
                     context.stroke(Path(ellipseIn: dotRect), with: .color(isDark ? .white : .black), lineWidth: 1.0)
                 }
             }
+            }
+            .contentShape(Rectangle())
+            .gesture(
+                SpatialTapGesture()
+                    .onEnded { value in
+                        guard let onSelectBand else { return }
+                        let padLeft: CGFloat = 28
+                        let padRight: CGFloat = 8
+                        let plotW = max(geo.size.width - padLeft - padRight, 20)
+                        let logMin = log10(20.0)
+                        let logMax = log10(20_000.0)
+                        var nearestIdx = selectedBandIndex
+                        var bestDist = CGFloat.greatestFiniteMagnitude
+                        for idx in 0 ..< 10 {
+                            let fc = config.tenBandCenterHz.indices.contains(idx) ? config.tenBandCenterHz[idx] : AudioEffectConfig.defaultTenBandHz[idx]
+                            let norm = (log10(min(max(Double(fc), 20.0), 20_000.0)) - logMin) / (logMax - logMin)
+                            let bandX = padLeft + plotW * CGFloat(norm)
+                            let dist = abs(value.location.x - bandX)
+                            if dist < bestDist {
+                                bestDist = dist
+                                nearestIdx = idx
+                            }
+                        }
+                        onSelectBand(nearestIdx)
+                    }
+            )
         }
     }
 }
@@ -1707,7 +2760,7 @@ public struct FocusPodSheet: View {
     }
 
     private var focusAccent: Color {
-        roles.isDark ? Color(rgbHex: 0x9F86FF) : Color(rgbHex: 0x7C5CFF)
+        roles.controlAccent
     }
 
     public var body: some View {

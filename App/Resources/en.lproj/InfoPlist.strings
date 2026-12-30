@@ -1,0 +1,7 @@
+/* BreezeMusic-iOS System InfoPlist Strings (English) */
+"CFBundleDisplayName" = "BreezeMusic";
+"CFBundleName" = "BreezeMusic";
+"NSMicrophoneUsageDescription" = "BreezeMusic temporarily captures 8kHz audio fingerprints in memory for on-device song recognition with zero disk writes.";
+"NSPhotoLibraryAddUsageDescription" = "BreezeMusic uses Add-Only Photos access to save 2K lyric posters and 1000P album covers to your Photo Library.";
+"BreezeRecognizeShortcutTitle" = "Song Recognition";
+"BreezeRecognizeShortcutSubtitle" = "Identify ambient music without login";

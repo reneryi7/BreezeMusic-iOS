@@ -552,7 +552,7 @@ public final class DiscoverViewModel {
     private static let maxRetainedFmSongs = 120
 
     public static let officialRankCategoryOrder: [String] = [
-        "官方热榜", "特色分类", "全球权威", "曲风语种", "城市热歌"
+        "官方热榜", "曲风流派", "特色热榜", "全球权威", "地区语种"
     ]
 
     // MARK: - Dependencies
@@ -708,7 +708,7 @@ public final class DiscoverViewModel {
     public var selectedHomeRankCategory: String = "全部"
 
     public var rankCategories: [String] {
-        let present = Set(ranks.map { $0.category.isEmpty ? "特色分类" : $0.category })
+        let present = Set(ranks.map { $0.category.isEmpty ? "特色热榜" : $0.category })
         let ordered = Self.officialRankCategoryOrder.filter { present.contains($0) }
             + present.filter { !Self.officialRankCategoryOrder.contains($0) }.sorted()
         return ["全部"] + ordered
@@ -2786,7 +2786,7 @@ public final class DiscoverViewModel {
                 updateFrequency: "每周更新",
                 topSongsPreview: ["1. 星河漫游指南 - G.E.M.邓紫棋", "2. 暮色电台 - 告五人", "3. 微光飞行 - 许嵩"],
                 rankType: 1,
-                category: "特色分类",
+                category: "特色热榜",
                 totalSongs: 100
             ),
             RankItem(

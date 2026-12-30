@@ -810,6 +810,203 @@ public struct ViperOnlineEffectMeta: Codable, Hashable, Identifiable, Sendable {
     }
 }
 
+// MARK: - Official Online Sound Effects, Saved Custom EQ & USB Direct Models (Android v1.7.0–v1.8.0 Parity)
+
+public enum OfficialEffectSourceCategory: String, Codable, Hashable, CaseIterable, Sendable {
+    case community = "COMMUNITY"
+    case earphoneCommon = "EARPHONE_COMMON"
+    case earphoneBrand = "EARPHONE_BRAND"
+}
+
+/// Official Kugou sound effect entry carrying `.irs`/`.wav` impulse response URLs and/or 814-byte `.vpf` URLs.
+public struct OfficialSoundEffectItem: Codable, Hashable, Identifiable, Sendable {
+    public var effectId: String
+    public var name: String
+    public var description: String
+    public var authorName: String
+    public var userCount: Int
+    public var usageText: String
+    public var tagName: String
+    public var labels: [String]
+    public var iconUrl: String
+    public var sourceCategory: OfficialEffectSourceCategory
+    public var brandName: String
+    public var irsUrls: [String]
+    public var vpfUrls: [String]
+
+    public var id: String { effectId }
+    public var supportsIrsConvolution: Bool { !irsUrls.isEmpty }
+    public var supportsVpfProfile: Bool { !vpfUrls.isEmpty }
+
+    public init(
+        effectId: String,
+        name: String,
+        description: String,
+        authorName: String = "酷狗声学实验室",
+        userCount: Int = 0,
+        usageText: String = "官方精调",
+        tagName: String = "其他",
+        labels: [String] = [],
+        iconUrl: String = "",
+        sourceCategory: OfficialEffectSourceCategory = .community,
+        brandName: String = "",
+        irsUrls: [String] = [],
+        vpfUrls: [String] = []
+    ) {
+        self.effectId = effectId
+        self.name = name
+        self.description = description
+        self.authorName = authorName
+        self.userCount = max(0, userCount)
+        self.usageText = usageText
+        self.tagName = tagName
+        self.labels = labels
+        self.iconUrl = iconUrl
+        self.sourceCategory = sourceCategory
+        self.brandName = brandName
+        self.irsUrls = irsUrls
+        self.vpfUrls = vpfUrls
+    }
+}
+
+public struct OfficialEarphoneBrand: Codable, Hashable, Identifiable, Sendable {
+    public var brandId: Int
+    public var brandName: String
+    public var logoUrl: String
+    public var modelCount: Int
+
+    public var id: Int { brandId }
+
+    public init(brandId: Int, brandName: String, logoUrl: String = "", modelCount: Int = 0) {
+        self.brandId = brandId
+        self.brandName = brandName
+        self.logoUrl = logoUrl
+        self.modelCount = max(0, modelCount)
+    }
+}
+
+public enum SoundEffectSourceType: String, Codable, Hashable, CaseIterable, Sendable {
+    case builtinPreset = "BUILTIN_PRESET"
+    case officialOnline = "OFFICIAL_ONLINE"
+    case customEq = "CUSTOM_EQ"
+}
+
+/// User-named custom 10-band Parametric EQ preset (up to 12 saved slots).
+public struct SavedCustomSoundEffect: Codable, Hashable, Identifiable, Sendable {
+    public var id: String
+    public var name: String
+    public var tenBandLevels: [Int]
+    public var tenBandQFactors: [Float]
+    public var tenBandCenterHz: [Float]
+    public var tenBandFilterTypes: [PeqFilterType]
+    public var preampGainDb: Float
+    public var highPassHz: Int
+    public var lowPassHz: Int
+    public var updatedAtMs: Int64
+
+    public init(
+        id: String = UUID().uuidString,
+        name: String,
+        tenBandLevels: [Int] = Array(repeating: 0, count: 10),
+        tenBandQFactors: [Float] = AudioEffectConfig.defaultTenBandQ,
+        tenBandCenterHz: [Float] = AudioEffectConfig.defaultTenBandHz,
+        tenBandFilterTypes: [PeqFilterType] = AudioEffectConfig.defaultTenBandTypes,
+        preampGainDb: Float = 0,
+        highPassHz: Int = 0,
+        lowPassHz: Int = 20000,
+        updatedAtMs: Int64 = Int64(Date().timeIntervalSince1970 * 1000)
+    ) {
+        self.id = id
+        self.name = name
+        self.tenBandLevels = tenBandLevels
+        self.tenBandQFactors = tenBandQFactors
+        self.tenBandCenterHz = tenBandCenterHz
+        self.tenBandFilterTypes = tenBandFilterTypes
+        self.preampGainDb = preampGainDb
+        self.highPassHz = highPassHz
+        self.lowPassHz = lowPassHz
+        self.updatedAtMs = updatedAtMs
+    }
+}
+
+/// iOS native USB DAC Direct / Non-Destructive DSP Bypass active state.
+public enum UsbDirectActiveMode: String, Codable, Hashable, Sendable {
+    case inactive = "INACTIVE"
+    case usbDirectHiRes = "USB_DIRECT_HIRES"
+}
+
+public struct UsbDacDeviceSnapshot: Codable, Hashable, Sendable {
+    public var portName: String
+    public var uid: String
+    public var activeSampleRateHz: Int
+    public var outputChannels: Int
+    public var ioBufferDurationMs: Double
+
+    public init(
+        portName: String,
+        uid: String = "",
+        activeSampleRateHz: Int = 48_000,
+        outputChannels: Int = 2,
+        ioBufferDurationMs: Double = 5.0
+    ) {
+        self.portName = portName
+        self.uid = uid
+        self.activeSampleRateHz = max(0, activeSampleRateHz)
+        self.outputChannels = max(1, outputChannels)
+        self.ioBufferDurationMs = max(0, ioBufferDurationMs)
+    }
+}
+
+public struct UsbDirectAudioState: Codable, Hashable, Sendable {
+    public var isPreferenceEnabled: Bool
+    public var connectedUsbDevice: UsbDacDeviceSnapshot?
+    public var activeMode: UsbDirectActiveMode
+    public var negotiatedSampleRateHz: Int
+    public var trackSampleRateHz: Int
+    public var trackBitDepth: Int
+    public var statusReason: String
+    public var isDspBypassedByUsb: Bool
+
+    public var isDirectActive: Bool {
+        activeMode != .inactive && connectedUsbDevice != nil
+    }
+
+    public init(
+        isPreferenceEnabled: Bool = false,
+        connectedUsbDevice: UsbDacDeviceSnapshot? = nil,
+        activeMode: UsbDirectActiveMode = .inactive,
+        negotiatedSampleRateHz: Int = 0,
+        trackSampleRateHz: Int = 0,
+        trackBitDepth: Int = 0,
+        statusReason: String = "",
+        isDspBypassedByUsb: Bool = false
+    ) {
+        self.isPreferenceEnabled = isPreferenceEnabled
+        self.connectedUsbDevice = connectedUsbDevice
+        self.activeMode = activeMode
+        self.negotiatedSampleRateHz = max(0, negotiatedSampleRateHz)
+        self.trackSampleRateHz = max(0, trackSampleRateHz)
+        self.trackBitDepth = max(0, trackBitDepth)
+        self.statusReason = statusReason
+        self.isDspBypassedByUsb = isDspBypassedByUsb
+    }
+
+    public static func formatSampleRateShortLabel(_ sampleRateHz: Int) -> String {
+        guard sampleRateHz > 0 else { return "" }
+        if sampleRateHz % 1000 == 0 {
+            return "\(sampleRateHz / 1000)kHz"
+        }
+        return String(format: "%.1fkHz", Double(sampleRateHz) / 1000.0)
+    }
+
+    public func topBarCapsuleText(isEnglish: Bool) -> String {
+        guard isDirectActive else { return "" }
+        let rate = Self.formatSampleRateShortLabel(negotiatedSampleRateHz > 0 ? negotiatedSampleRateHz : trackSampleRateHz)
+        let prefix = isEnglish ? "USB Direct" : "USB 直连"
+        return rate.isEmpty ? prefix : "\(prefix) · \(rate)"
+    }
+}
+
 // MARK: - Mastering Audio Effect Configuration
 
 public struct AudioEffectConfig: Codable, Hashable, Sendable {
@@ -818,6 +1015,8 @@ public struct AudioEffectConfig: Codable, Hashable, Sendable {
     ]
     public static let defaultTenBandQ: [Float] = Array(repeating: 1.20, count: 10)
     public static let defaultTenBandTypes: [PeqFilterType] = Array(repeating: .peak, count: 10)
+    public static let maxSavedCustomEffects: Int = 12
+    public static let maxFavoriteOfficialEffects: Int = 60
 
     public var isEnabled: Bool
     public var currentPreset: EffectPreset
@@ -856,6 +1055,14 @@ public struct AudioEffectConfig: Codable, Hashable, Sendable {
     public var customPeqSlots: [CustomPeqSlot]
     public var onlineEffectMeta: [String: ViperOnlineEffectMeta]
     public var syncingOnlineEffects: Bool
+    public var activeSourceType: SoundEffectSourceType
+    public var activeOfficialEffect: OfficialSoundEffectItem?
+    public var activeCustomEffectId: String?
+    public var irsWetMix: Int
+    public var isSoundFieldModified: Bool
+    public var savedCustomEffects: [SavedCustomSoundEffect]
+    public var favoriteOfficialEffects: [OfficialSoundEffectItem]
+    public var activeIrsLoadedEffectId: String
 
     public init(
         isEnabled: Bool = false,
@@ -894,7 +1101,15 @@ public struct AudioEffectConfig: Codable, Hashable, Sendable {
         isAbBypassActive: Bool = false,
         customPeqSlots: [CustomPeqSlot] = [],
         onlineEffectMeta: [String: ViperOnlineEffectMeta] = [:],
-        syncingOnlineEffects: Bool = false
+        syncingOnlineEffects: Bool = false,
+        activeSourceType: SoundEffectSourceType = .builtinPreset,
+        activeOfficialEffect: OfficialSoundEffectItem? = nil,
+        activeCustomEffectId: String? = nil,
+        irsWetMix: Int = 850,
+        isSoundFieldModified: Bool = false,
+        savedCustomEffects: [SavedCustomSoundEffect] = [],
+        favoriteOfficialEffects: [OfficialSoundEffectItem] = [],
+        activeIrsLoadedEffectId: String = ""
     ) {
         self.isEnabled = isEnabled
         self.currentPreset = currentPreset
@@ -933,6 +1148,93 @@ public struct AudioEffectConfig: Codable, Hashable, Sendable {
         self.customPeqSlots = customPeqSlots
         self.onlineEffectMeta = onlineEffectMeta
         self.syncingOnlineEffects = syncingOnlineEffects
+        self.activeSourceType = activeSourceType
+        self.activeOfficialEffect = activeOfficialEffect
+        self.activeCustomEffectId = activeCustomEffectId
+        self.irsWetMix = min(max(irsWetMix, 0), 1000)
+        self.isSoundFieldModified = isSoundFieldModified
+        self.savedCustomEffects = Array(savedCustomEffects.prefix(Self.maxSavedCustomEffects))
+        self.favoriteOfficialEffects = Array(favoriteOfficialEffects.prefix(Self.maxFavoriteOfficialEffects))
+        self.activeIrsLoadedEffectId = activeIrsLoadedEffectId
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(
+            isEnabled: try c.decodeIfPresent(Bool.self, forKey: .isEnabled) ?? false,
+            currentPreset: try c.decodeIfPresent(EffectPreset.self, forKey: .currentPreset) ?? .off,
+            bassBoostStrength: try c.decodeIfPresent(Int.self, forKey: .bassBoostStrength) ?? 0,
+            bassPunchStrength: try c.decodeIfPresent(Int.self, forKey: .bassPunchStrength) ?? 0,
+            bassCutoffHz: try c.decodeIfPresent(Int.self, forKey: .bassCutoffHz) ?? 60,
+            virtualizerStrength: try c.decodeIfPresent(Int.self, forKey: .virtualizerStrength) ?? 0,
+            soundstageDepthStrength: try c.decodeIfPresent(Int.self, forKey: .soundstageDepthStrength) ?? 0,
+            crossfeedStrength: try c.decodeIfPresent(Int.self, forKey: .crossfeedStrength) ?? 0,
+            haasDelayMs: try c.decodeIfPresent(Float.self, forKey: .haasDelayMs) ?? 0,
+            vocalClarityStrength: try c.decodeIfPresent(Int.self, forKey: .vocalClarityStrength) ?? 0,
+            deEsserStrength: try c.decodeIfPresent(Int.self, forKey: .deEsserStrength) ?? 200,
+            trebleAirStrength: try c.decodeIfPresent(Int.self, forKey: .trebleAirStrength) ?? 0,
+            analogWarmthStrength: try c.decodeIfPresent(Int.self, forKey: .analogWarmthStrength) ?? 0,
+            transientAttackStrength: try c.decodeIfPresent(Int.self, forKey: .transientAttackStrength) ?? 0,
+            surroundRotationSpeed: try c.decodeIfPresent(Int.self, forKey: .surroundRotationSpeed) ?? 0,
+            loudnessGainMb: try c.decodeIfPresent(Int.self, forKey: .loudnessGainMb) ?? 0,
+            preampGainDb: try c.decodeIfPresent(Float.self, forKey: .preampGainDb) ?? 0,
+            channelBalance: try c.decodeIfPresent(Float.self, forKey: .channelBalance) ?? 0,
+            antiClippingEnabled: try c.decodeIfPresent(Bool.self, forKey: .antiClippingEnabled) ?? true,
+            equalLoudnessCompensation: try c.decodeIfPresent(Bool.self, forKey: .equalLoudnessCompensation) ?? false,
+            volumeNormalizationEnabled: try c.decodeIfPresent(Bool.self, forKey: .volumeNormalizationEnabled) ?? false,
+            reverbMode: try c.decodeIfPresent(ReverbMode.self, forKey: .reverbMode) ?? .none,
+            reverbWetMix: try c.decodeIfPresent(Int.self, forKey: .reverbWetMix) ?? 260,
+            reverbPreDelayMs: try c.decodeIfPresent(Int.self, forKey: .reverbPreDelayMs) ?? 18,
+            reverbDamping: try c.decodeIfPresent(Int.self, forKey: .reverbDamping) ?? 350,
+            bandLevels: try c.decodeIfPresent([Int].self, forKey: .bandLevels) ?? [0, 0, 0, 0, 0],
+            tenBandLevels: try c.decodeIfPresent([Int].self, forKey: .tenBandLevels) ?? Array(repeating: 0, count: 10),
+            tenBandQFactors: try c.decodeIfPresent([Float].self, forKey: .tenBandQFactors) ?? AudioEffectConfig.defaultTenBandQ,
+            tenBandCenterHz: try c.decodeIfPresent([Float].self, forKey: .tenBandCenterHz) ?? AudioEffectConfig.defaultTenBandHz,
+            tenBandFilterTypes: try c.decodeIfPresent([PeqFilterType].self, forKey: .tenBandFilterTypes) ?? AudioEffectConfig.defaultTenBandTypes,
+            highPassCutoffHz: try c.decodeIfPresent(Int.self, forKey: .highPassCutoffHz) ?? 0,
+            lowPassCutoffHz: try c.decodeIfPresent(Int.self, forKey: .lowPassCutoffHz) ?? 20000,
+            selectedPeqBandIndex: try c.decodeIfPresent(Int.self, forKey: .selectedPeqBandIndex) ?? 0,
+            isAbBypassActive: try c.decodeIfPresent(Bool.self, forKey: .isAbBypassActive) ?? false,
+            customPeqSlots: try c.decodeIfPresent([CustomPeqSlot].self, forKey: .customPeqSlots) ?? [],
+            onlineEffectMeta: try c.decodeIfPresent([String: ViperOnlineEffectMeta].self, forKey: .onlineEffectMeta) ?? [:],
+            syncingOnlineEffects: try c.decodeIfPresent(Bool.self, forKey: .syncingOnlineEffects) ?? false,
+            activeSourceType: try c.decodeIfPresent(SoundEffectSourceType.self, forKey: .activeSourceType) ?? .builtinPreset,
+            activeOfficialEffect: try c.decodeIfPresent(OfficialSoundEffectItem.self, forKey: .activeOfficialEffect),
+            activeCustomEffectId: try c.decodeIfPresent(String.self, forKey: .activeCustomEffectId),
+            irsWetMix: try c.decodeIfPresent(Int.self, forKey: .irsWetMix) ?? 850,
+            isSoundFieldModified: try c.decodeIfPresent(Bool.self, forKey: .isSoundFieldModified) ?? false,
+            savedCustomEffects: try c.decodeIfPresent([SavedCustomSoundEffect].self, forKey: .savedCustomEffects) ?? [],
+            favoriteOfficialEffects: try c.decodeIfPresent([OfficialSoundEffectItem].self, forKey: .favoriteOfficialEffects) ?? [],
+            activeIrsLoadedEffectId: try c.decodeIfPresent(String.self, forKey: .activeIrsLoadedEffectId) ?? ""
+        )
+    }
+
+    public var activeDisplayName: String {
+        guard isEnabled else { return "直通原声" }
+        switch activeSourceType {
+        case .officialOnline:
+            if let official = activeOfficialEffect, !official.name.isEmpty {
+                return official.name
+            }
+            return "官方音效"
+        case .customEq:
+            if let cid = activeCustomEffectId,
+               let custom = savedCustomEffects.first(where: { $0.id == cid }),
+               !custom.name.isEmpty {
+                return custom.name
+            }
+            return "自定义均衡"
+        case .builtinPreset:
+            return currentPreset == .off ? "直通原声" : currentPreset.label
+        }
+    }
+
+    public var isOfficialIrsActive: Bool {
+        isEnabled
+            && activeSourceType == .officialOnline
+            && activeOfficialEffect != nil
+            && !activeIrsLoadedEffectId.isEmpty
+            && activeIrsLoadedEffectId == activeOfficialEffect?.effectId
     }
 
     public func applying(preset: EffectPreset) -> AudioEffectConfig {
@@ -940,6 +1242,11 @@ public struct AudioEffectConfig: Codable, Hashable, Sendable {
         var next = self
         next.isEnabled = preset != .off
         next.currentPreset = preset
+        next.activeSourceType = .builtinPreset
+        next.activeOfficialEffect = nil
+        next.activeCustomEffectId = nil
+        next.activeIrsLoadedEffectId = ""
+        next.isSoundFieldModified = false
         next.bassBoostStrength = profile.bass
         next.bassPunchStrength = profile.punch
         next.bassCutoffHz = profile.cutoffHz
@@ -959,6 +1266,60 @@ public struct AudioEffectConfig: Codable, Hashable, Sendable {
         next.reverbDamping = profile.reverbDamp
         next.bandLevels = profile.bands
         next.tenBandLevels = profile.tenBands
+        next.tenBandQFactors = Self.defaultTenBandQ
+        next.tenBandCenterHz = Self.defaultTenBandHz
+        next.tenBandFilterTypes = Self.defaultTenBandTypes
+        next.preampGainDb = 0
+        next.highPassCutoffHz = 0
+        next.lowPassCutoffHz = 20000
+        return next
+    }
+
+    /// Resets non-destructive soundfield modifiers back to the current source baseline without losing active preset/official identity.
+    public func resettingSoundFieldToBaseline() -> AudioEffectConfig {
+        var next = self
+        next.isSoundFieldModified = false
+        next.irsWetMix = 850
+        next.channelBalance = 0
+        switch activeSourceType {
+        case .builtinPreset:
+            let profile = currentPreset.detailedProfile(currentConfig: self)
+            next.bassBoostStrength = profile.bass
+            next.bassPunchStrength = profile.punch
+            next.bassCutoffHz = profile.cutoffHz
+            next.virtualizerStrength = profile.virt
+            next.soundstageDepthStrength = profile.depth
+            next.crossfeedStrength = profile.crossfeed
+            next.vocalClarityStrength = profile.clarity
+            next.deEsserStrength = profile.deEsser
+            next.trebleAirStrength = profile.air
+            next.analogWarmthStrength = profile.warmth
+            next.transientAttackStrength = profile.transientAttack
+            next.surroundRotationSpeed = profile.rotationSpeed
+            next.loudnessGainMb = profile.loudness
+            next.reverbMode = profile.reverb
+            next.reverbWetMix = profile.reverbWet
+            next.reverbPreDelayMs = profile.reverbPreDelay
+            next.reverbDamping = profile.reverbDamp
+        case .officialOnline, .customEq:
+            next.bassBoostStrength = 0
+            next.bassPunchStrength = 0
+            next.bassCutoffHz = 60
+            next.virtualizerStrength = 0
+            next.soundstageDepthStrength = 0
+            next.crossfeedStrength = 0
+            next.vocalClarityStrength = 0
+            next.deEsserStrength = 200
+            next.trebleAirStrength = 0
+            next.analogWarmthStrength = 0
+            next.transientAttackStrength = 0
+            next.surroundRotationSpeed = 0
+            next.loudnessGainMb = 0
+            next.reverbMode = .none
+            next.reverbWetMix = 0
+            next.reverbPreDelayMs = 18
+            next.reverbDamping = 350
+        }
         return next
     }
 

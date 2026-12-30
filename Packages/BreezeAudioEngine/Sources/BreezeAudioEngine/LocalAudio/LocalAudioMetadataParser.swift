@@ -19,6 +19,7 @@ public struct ParsedLocalAudioMetadata: Sendable {
     public var durationMs: Int64
     public var coverBytes: Data?
     public var embeddedLyric: String
+    public var replayGainDb: Double?
 
     public init(
         title: String = "",
@@ -33,7 +34,8 @@ public struct ParsedLocalAudioMetadata: Sendable {
         bitrateKbps: Int = 0,
         durationMs: Int64 = 0,
         coverBytes: Data? = nil,
-        embeddedLyric: String = ""
+        embeddedLyric: String = "",
+        replayGainDb: Double? = nil
     ) {
         self.title = title
         self.artist = artist
@@ -48,6 +50,7 @@ public struct ParsedLocalAudioMetadata: Sendable {
         self.durationMs = durationMs
         self.coverBytes = coverBytes
         self.embeddedLyric = embeddedLyric
+        self.replayGainDb = replayGainDb
     }
 }
 
@@ -239,7 +242,8 @@ public enum LocalAudioMetadataParser: Sendable {
             bitrateKbps: max(0, builder.bitrateKbps),
             durationMs: max(0, builder.durationMs),
             coverBytes: validatedCover,
-            embeddedLyric: builder.embeddedLyric.trimmingCharacters(in: .whitespacesAndNewlines)
+            embeddedLyric: builder.embeddedLyric.trimmingCharacters(in: .whitespacesAndNewlines),
+            replayGainDb: builder.replayGainDb
         )
     }
 
@@ -349,6 +353,18 @@ public enum LocalAudioMetadataParser: Sendable {
             case "METADATA_BLOCK_PICTURE":
                 if builder.coverBytes == nil, let decoded = Data(base64Encoded: val, options: .ignoreUnknownCharacters) {
                     parseFlacPictureBlock(bytes: Array(decoded), builder: &builder)
+                }
+            case "REPLAYGAIN_TRACK_GAIN":
+                if let rg = parseReplayGainDbValue(val) {
+                    builder.replayGainDb = rg
+                }
+            case "R128_TRACK_GAIN":
+                // Opus/Vorbis R128_TRACK_GAIN is Q7.8 fixed-point dB relative to -23 LUFS (+5 dB to align with -18 LUFS ReplayGain)
+                if builder.replayGainDb == nil, let q78 = Double(val.trimmingCharacters(in: .whitespacesAndNewlines)) {
+                    let db = (q78 / 256.0) + 5.0
+                    if db.isFinite {
+                        builder.replayGainDb = min(max(db, -24.0), 18.0)
+                    }
                 }
             default:
                 break
@@ -602,6 +618,9 @@ public enum LocalAudioMetadataParser: Sendable {
                        val.count > builder.embeddedLyric.count,
                        val.utf8.count <= maxLyricBytes {
                         builder.embeddedLyric = val
+                    } else if upperDesc == "REPLAYGAIN_TRACK_GAIN",
+                              let rg = parseReplayGainDbValue(val) {
+                        builder.replayGainDb = rg
                     }
                 }
             case "APIC", "PIC":
@@ -1028,15 +1047,25 @@ public enum LocalAudioMetadataParser: Sendable {
             let tagBytes = Array(bytes[(pos + 4) ..< (pos + 8)])
             let itemEnd = pos + itemSize
 
-            // Locate nested `data` box inside this ilst item
+            // Locate nested `data` box (and optional `name` box for `----` freeform ReplayGain tags) inside this ilst item
             var sub = pos + 8
-            while sub + 16 <= itemEnd {
+            var freeformName = ""
+            while sub + 8 <= itemEnd {
                 let subSize = Int(readUInt32BE(bytes, at: sub))
                 let subType = String(bytes: bytes[(sub + 4) ..< (sub + 8)], encoding: .ascii) ?? ""
-                guard subSize >= 16 && sub + subSize <= itemEnd else { break }
-                if subType == "data" {
+                guard subSize >= 8 && sub + subSize <= itemEnd else { break }
+                if subType == "name" && subSize > 12 {
+                    let namePayload = Array(bytes[(sub + 12) ..< (sub + subSize)])
+                    freeformName = (decodeSmartText(namePayload) ?? "").trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+                } else if subType == "data" && subSize >= 16 {
                     let dataPayload = Array(bytes[(sub + 16) ..< (sub + subSize)])
-                    if matchesTag(tagBytes, 0xA9, "nam") {
+                    if matchesASCII(tagBytes, at: 0, "----") {
+                        if freeformName == "REPLAYGAIN_TRACK_GAIN",
+                           let text = decodeSmartText(dataPayload),
+                           let rg = parseReplayGainDbValue(text) {
+                            builder.replayGainDb = rg
+                        }
+                    } else if matchesTag(tagBytes, 0xA9, "nam") {
                         if let t = decodeSmartText(dataPayload), !t.isEmpty { builder.title = t }
                     } else if matchesTag(tagBytes, 0xA9, "ART") {
                         if let t = decodeSmartText(dataPayload), !t.isEmpty { builder.artist = t }
@@ -1218,6 +1247,10 @@ public enum LocalAudioMetadataParser: Sendable {
                                 if text.count > builder.embeddedLyric.count && text.utf8.count <= maxLyricBytes {
                                     builder.embeddedLyric = text
                                 }
+                            case "REPLAYGAIN_TRACK_GAIN":
+                                if let rg = parseReplayGainDbValue(text) {
+                                    builder.replayGainDb = rg
+                                }
                             default: break
                             }
                         }
@@ -1338,6 +1371,18 @@ public enum LocalAudioMetadataParser: Sendable {
         return raw.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
+    /// Parses standard ReplayGain dB tag strings such as `"-6.42 dB"`, `"+1.50dB"`, or `"-3.2"`.
+    public static func parseReplayGainDbValue(_ raw: String) -> Double? {
+        let cleaned = raw
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: "dB", with: "", options: .caseInsensitive)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleaned.isEmpty, let value = Double(cleaned), value.isFinite else {
+            return nil
+        }
+        return min(max(value, -24.0), 18.0)
+    }
+
     // MARK: - Byte Utilities
 
     private struct MutableMetaBuilder {
@@ -1352,6 +1397,7 @@ public enum LocalAudioMetadataParser: Sendable {
         var durationMs: Int64 = 0
         var coverBytes: Data?
         var embeddedLyric: String = ""
+        var replayGainDb: Double? = nil
     }
 
     private static func matchesASCII(_ bytes: [UInt8], at offset: Int, _ ascii: String) -> Bool {

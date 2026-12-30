@@ -177,8 +177,12 @@ public struct MasterVinylTurntableView: View {
     @State private var isRotationLoopActive: Bool = false
     @State private var tonearmEngaged: Double = 0.0 // 0 = 抬起停靠, 1 = 落针寻轨
     @State private var swipeOffsetX: CGFloat = 0
+    @State private var discSwapAlpha: Double = 1.0
     @State private var isSwipeDragging: Bool = false
+    @State private var isSwappingDisc: Bool = false
     @State private var swipeThresholdCrossed: Bool = false
+    @State private var discSwapTask: Task<Void, Never>?
+    @State private var lastObservedSongId: String = ""
 
     // Android v1.6.1 精密 SL-1200 几何比例常量（逻辑基准 356 × 376, 盘径 304, 盘心 (169, 210)）
     private let baseCanvasW: CGFloat = 356
@@ -226,11 +230,11 @@ public struct MasterVinylTurntableView: View {
     }
 
     private var shouldDropTonearm: Bool {
-        isPlaying && !isBuffering && !isSwipeDragging
+        isPlaying && !isBuffering && !isSwipeDragging && !isSwappingDisc
     }
 
     private var shouldSpinDisc: Bool {
-        isPlaying && !isBuffering && !isSwipeDragging && scenePhase == .active && !reduceMotion
+        isPlaying && !isBuffering && !isSwipeDragging && !isSwappingDisc && scenePhase == .active && !reduceMotion
     }
 
     public var body: some View {
@@ -286,13 +290,14 @@ public struct MasterVinylTurntableView: View {
                 .frame(width: discD, height: discD)
                 .rotationEffect(.degrees(angleDeg))
                 .offset(x: swipeOffsetX)
-                .opacity(max(0.45, 1.0 - abs(Double(swipeOffsetX)) / Double(max(discD * 0.9, 1))))
+                .opacity(discSwapAlpha * max(0.35, 1.0 - abs(Double(swipeOffsetX)) / Double(max(discD * 0.95, 1))))
                 .position(discCenter)
             }
 
             // L2: 静止各向异性蝴蝶结高光 + 菲涅尔外缘光环 + 中心不锈钢主轴
             stationaryOpticalSpecularLayer(discCenter: discCenter, discR: discR, scale: scale)
                 .offset(x: swipeOffsetX)
+                .opacity(discSwapAlpha)
                 .allowsHitTesting(false)
 
             // L3 & L4: SL-1200 正超距 22.8° 精密 S 型拉丝钛合金唱臂 + 高度联动双层投影
@@ -349,22 +354,43 @@ public struct MasterVinylTurntableView: View {
                     let triggerNext = canSwipeSwitch && isSwipeDragging && dx <= -72
                     isSwipeDragging = false
                     swipeThresholdCrossed = false
-                    withAnimation(BreezeMotion.resolved(BreezeMotion.gentleBounce, reducedMotion: reduceMotion)) {
-                        swipeOffsetX = 0
-                    }
-                    if triggerPrev {
+                    if triggerPrev || triggerNext {
+                        let direction: CGFloat = triggerNext ? -1 : 1
                         BreezeHaptics.lightImpact(intensity: 0.78)
-                        onPrevious()
-                    } else if triggerNext {
-                        BreezeHaptics.lightImpact(intensity: 0.78)
-                        onNext()
+                        performVinylDiscSwapAnimation(
+                            direction: direction,
+                            discDiameter: discD,
+                            triggerTrackChange: {
+                                if triggerPrev { onPrevious() } else { onNext() }
+                            }
+                        )
+                    } else {
+                        withAnimation(BreezeMotion.resolved(BreezeMotion.gentleBounce, reducedMotion: reduceMotion)) {
+                            swipeOffsetX = 0
+                        }
+                        animateTonearm(engaged: shouldDropTonearm)
                     }
-                    animateTonearm(engaged: shouldDropTonearm)
                 }
         )
         .onAppear {
+            lastObservedSongId = songId
             tonearmEngaged = shouldDropTonearm ? 1.0 : 0.0
             isRotationLoopActive = shouldSpinDisc
+        }
+        .onDisappear {
+            discSwapTask?.cancel()
+            discSwapTask = nil
+        }
+        .onChange(of: songId) { oldId, newId in
+            guard !oldId.isEmpty, !newId.isEmpty, oldId != newId else {
+                lastObservedSongId = newId
+                return
+            }
+            lastObservedSongId = newId
+            // External track switch (next/prev button or auto-advance): lift tonearm & slide new disc smoothly in
+            if !isSwappingDisc && !reduceMotion && scenePhase == .active {
+                performVinylDiscSwapAnimation(direction: -1, discDiameter: discD, triggerTrackChange: nil)
+            }
         }
         .onChange(of: shouldDropTonearm) { _, engaged in
             animateTonearm(engaged: engaged)
@@ -384,6 +410,47 @@ public struct MasterVinylTurntableView: View {
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("黑胶唱片封面，轻点切换歌词，长按查看高清封面，左右轻扫切换曲目")
+    }
+
+    private func performVinylDiscSwapAnimation(
+        direction: CGFloat,
+        discDiameter: CGFloat,
+        triggerTrackChange: (() -> Void)?
+    ) {
+        if reduceMotion {
+            triggerTrackChange?()
+            swipeOffsetX = 0
+            discSwapAlpha = 1.0
+            return
+        }
+        discSwapTask?.cancel()
+        isSwappingDisc = true
+        animateTonearm(engaged: false)
+        let slideOut = max(discDiameter * 0.62, 160) * direction
+        let slideIn = -max(discDiameter * 0.50, 130) * direction
+
+        discSwapTask = Task { @MainActor in
+            defer {
+                isSwappingDisc = false
+                discSwapAlpha = 1.0
+                swipeOffsetX = 0
+                animateTonearm(engaged: shouldDropTonearm)
+            }
+            withAnimation(.easeIn(duration: 0.14)) {
+                swipeOffsetX = slideOut
+                discSwapAlpha = 0.0
+            }
+            try? await Task.sleep(nanoseconds: 145_000_000)
+            guard !Task.isCancelled else { return }
+
+            triggerTrackChange?()
+            swipeOffsetX = slideIn
+            withAnimation(BreezeMotion.gentleBounce) {
+                swipeOffsetX = 0
+                discSwapAlpha = 1.0
+            }
+            try? await Task.sleep(nanoseconds: 230_000_000)
+        }
     }
 
     private func animateTonearm(engaged: Bool) {
@@ -1049,56 +1116,81 @@ public struct PrismSquareCoverView: View {
             let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
 
             ZStack {
-                // 1. 多通道环境色散柔晕光场
-                let dispAmp = CGFloat(3.4 + 2.4 * sample.intensity)
+                // 1. 7 层二次方羽化三通道 RGB 色散柔晕光场 (1:1 Android RoundedSquareCoverEngine 7-shell dispersion)
+                let haloPulse = CGFloat(0.94 + sample.intensity * (0.065 + 0.055 * Foundation.sin(sample.breathPhase)))
+                let dispAmp = CGFloat(3.8 + 2.7 * sample.intensity) * haloPulse * 0.65
                 let cyanDx = CGFloat(Foundation.cos(sample.phase)) * dispAmp
                 let cyanDy = CGFloat(Foundation.sin(sample.phase)) * dispAmp
                 let magentaDx = CGFloat(Foundation.cos(sample.phase + 2.094)) * dispAmp
                 let magentaDy = CGFloat(Foundation.sin(sample.phase + 2.094)) * dispAmp
+                let violetDx = CGFloat(Foundation.cos(sample.phase + 4.188)) * dispAmp
+                let violetDy = CGFloat(Foundation.sin(sample.phase + 4.188)) * dispAmp
 
-                ZStack {
-                    shape
-                        .fill(
-                            LinearGradient(
-                                colors: [
-                                    Color(rgbHex: 0x38BDF8).opacity(0.30),
-                                    accentPrimarySRGB.withAlpha(0.38).swiftUIColor
-                                ],
-                                startPoint: .topLeading,
-                                endPoint: .bottomTrailing
-                            )
-                        )
-                        .frame(width: size * 0.94, height: size * 0.94)
-                        .offset(x: cyanDx, y: cyanDy + 12)
+                let prismCyan = OKLabColorMath.lerpOklab(
+                    from: OKLabColorMath.lerpOklab(from: accentSecondarySRGB, to: SRGBColor(rgbHex: 0x00F0FF), t: 0.62),
+                    to: .white,
+                    t: 0.22
+                ).swiftUIColor
+                let prismMagenta = OKLabColorMath.lerpOklab(
+                    from: OKLabColorMath.lerpOklab(from: accentPrimarySRGB, to: SRGBColor(rgbHex: 0xFF3E8E), t: 0.56),
+                    to: .white,
+                    t: 0.20
+                ).swiftUIColor
+                let prismViolet = OKLabColorMath.lerpOklab(
+                    from: OKLabColorMath.lerpOklab(
+                        from: OKLabColorMath.lerpOklab(from: accentPrimarySRGB, to: accentSecondarySRGB, t: 0.50),
+                        to: SRGBColor(rgbHex: 0xA29BFE),
+                        t: 0.58
+                    ),
+                    to: .white,
+                    t: 0.22
+                ).swiftUIColor
 
-                    shape
-                        .fill(
-                            LinearGradient(
-                                colors: [
-                                    Color(rgbHex: 0xF472B6).opacity(0.24),
-                                    accentSecondarySRGB.withAlpha(0.32).swiftUIColor
-                                ],
-                                startPoint: .bottomLeading,
-                                endPoint: .topTrailing
+                let haloCanvasSide = size + 76
+                Canvas { context, canvasSize in
+                    let cx = canvasSize.width * 0.5
+                    let cy = canvasSize.height * 0.5
+                    let activityBoost = 0.66 + 0.34 * sample.intensity
+                    let maxSpread: CGFloat = 28.0 * haloPulse
+                    let shellCount = 7
+
+                    let channels: [(color: Color, dx: CGFloat, dy: CGFloat, gain: Double)] = [
+                        (prismCyan, cyanDx, cyanDy, 1.00),
+                        (prismMagenta, magentaDx, magentaDy, 0.95),
+                        (prismViolet, violetDx, violetDy, 0.92)
+                    ]
+
+                    for ch in channels {
+                        for shellIdx in stride(from: shellCount, through: 1, by: -1) {
+                            let t = CGFloat(shellIdx) / CGFloat(shellCount)
+                            let outset = maxSpread * t
+                            let k = 1.0 - Double(t) * 0.76
+                            let shellAlpha = min(max(k * k * 0.145, 0.010), 0.19) * activityBoost * ch.gain
+                            let rectSide = size + outset * 2.0
+                            let rect = CGRect(
+                                x: cx + ch.dx - rectSide * 0.5,
+                                y: cy + ch.dy - rectSide * 0.5 + 8.0,
+                                width: rectSide,
+                                height: rectSide
                             )
-                        )
-                        .frame(width: size * 0.94, height: size * 0.94)
-                        .offset(x: magentaDx, y: magentaDy + 14)
+                            let rCorner = max(4.0, cornerRadius + outset)
+                            context.fill(
+                                Path(roundedRect: rect, cornerRadius: rCorner, style: .continuous),
+                                with: .color(ch.color.opacity(shellAlpha))
+                            )
+                        }
+                    }
                 }
-                .blur(radius: 30)
-                .opacity(0.46 + 0.32 * sample.intensity)
+                .frame(width: haloCanvasSide, height: haloCanvasSide)
                 .offset(x: swipeOffsetX)
                 .allowsHitTesting(false)
 
-                // 2. 经典 45° 旋转 4 层棱镜圆角流光方框（1:1 安卓 player-landscape.jpg 菱形角柔光探出）
+                // 2. 经典 45° (mod 90°) 对称停靠 4 层棱镜圆角流光方框（暂停顺势滑行归位至精准 45° 对称角）
                 let prismFrameCanvasSide = size * 1.48
                 Canvas { context, canvasSize in
                     let center = CGPoint(x: canvasSize.width * 0.5, y: canvasSize.height * 0.5)
-                    let prismCyan = Color(rgbHex: 0x38BDF8)
-                    let prismPrimary = accentPrimarySRGB.swiftUIColor
-                    let prismMagenta = Color(rgbHex: 0xF472B6)
                     let prismGold = Color(rgbHex: 0xFFD166)
-                    let prismViolet = Color(rgbHex: 0xA78BFA)
+                    let prismPrimary = accentPrimarySRGB.swiftUIColor
                     let prismSecondary = accentSecondarySRGB.swiftUIColor
 
                     let sweepGradient = Gradient(stops: [
@@ -1108,15 +1200,15 @@ public struct PrismSquareCoverView: View {
                         .init(color: prismGold, location: 0.50),
                         .init(color: prismViolet, location: 0.66),
                         .init(color: prismSecondary, location: 0.83),
-                        .init(color: Color.white.opacity(0.90), location: 0.92),
+                        .init(color: Color.white.opacity(0.92), location: 0.92),
                         .init(color: prismCyan, location: 1.00)
                     ])
 
                     let baseSide = size * 0.90
                     let outsets: [CGFloat] = [2.2, 5.8, 9.8, 14.2]
-                    let alphas: [Double] = [0.40, 0.24, 0.14, 0.08]
-                    let strokeWidths: [CGFloat] = [4.4, 3.5, 2.6, 1.8]
-                    let activityBoost = 0.74 + 0.26 * sample.intensity
+                    let alphas: [Double] = [0.42, 0.25, 0.145, 0.08]
+                    let strokeWidths: [CGFloat] = [4.6, 3.6, 2.7, 1.8]
+                    let activityBoost = 0.72 + 0.28 * sample.intensity
 
                     for idx in 0 ..< 4 {
                         let outset = outsets[idx]
@@ -1138,9 +1230,9 @@ public struct PrismSquareCoverView: View {
                     }
                 }
                 .frame(width: prismFrameCanvasSide, height: prismFrameCanvasSide)
-                .blur(radius: 3.2)
-                .rotationEffect(.degrees(45.0 + sample.phase * 14.0))
-                .scaleEffect(isPlaying ? 1.0 : 0.935)
+                .blur(radius: 3.0)
+                .rotationEffect(.radians(sample.phase))
+                .scaleEffect((isPlaying ? 1.0 : 0.935) * haloPulse)
                 .offset(x: swipeOffsetX)
                 .allowsHitTesting(false)
                 .animation(BreezeMotion.resolved(BreezeMotion.spatialSheetEnter, reducedMotion: reduceMotion), value: isPlaying)
@@ -1225,16 +1317,20 @@ public struct PrismSquareCoverView: View {
             isLoopActive = isPlaying && !reduceMotion
         }
         .onChange(of: isPlaying) { _, playing in
-            phaseDriver.resetClock()
+            phaseDriver.notifyPlayStateChanged(isPlaying: playing && !reduceMotion)
             if playing && !reduceMotion {
                 isLoopActive = true
-            } else {
+            } else if !reduceMotion {
+                // Keep loop alive until 45° symmetric rest dock settles cleanly (max ~1.6s), then drop to 0 FPS
+                let waitNanos = UInt64(max(phaseDriver.remainingDecelDurationSec, 0.70) * 1_000_000_000) + 120_000_000
                 Task {
-                    try? await Task.sleep(nanoseconds: 650_000_000)
-                    if !isPlaying {
+                    try? await Task.sleep(nanoseconds: waitNanos)
+                    if !isPlaying && phaseDriver.isSettledAtRest {
                         isLoopActive = false
                     }
                 }
+            } else {
+                isLoopActive = false
             }
         }
         .accessibilityElement(children: .ignore)
@@ -1242,16 +1338,59 @@ public struct PrismSquareCoverView: View {
     }
 }
 
+/// 2.5D 方封相位引擎：严格遵循 `SquareCoverSymmetryMath` 45° (mod 90°) 顺势前向滑行对称停靠（零瞬移、零倒转、停稳 0 FPS）。
 private final class PrismPhaseDriver {
-    private var phase: Double = 0.0
+    private var phase: Double = SquareCoverSymmetryMath.initialRestPhaseRad
+    private var breathPhase: Double = 0.0
+    private var velocity: Double = 0.0
     private var intensity: Double = 0.0
     private var lastFrame: Date?
 
-    func resetClock() {
+    private var spinUpElapsed: Double = 0.0
+    private var spinUpStartVelocity: Double = 0.0
+
+    private var isDecelerating: Bool = false
+    private var decelStartPhase: Double = SquareCoverSymmetryMath.initialRestPhaseRad
+    private var decelTargetPhase: Double = SquareCoverSymmetryMath.initialRestPhaseRad
+    private var decelDuration: Double = 0.0
+    private var decelElapsed: Double = 0.0
+
+    var isSettledAtRest: Bool { !isDecelerating && velocity <= 0.001 }
+    var remainingDecelDurationSec: Double { max(decelDuration - decelElapsed, 0.0) }
+
+    func notifyPlayStateChanged(isPlaying: Bool) {
         lastFrame = nil
+        if isPlaying {
+            isDecelerating = false
+            spinUpStartVelocity = max(velocity, 0.0)
+            spinUpElapsed = 0.0
+        } else {
+            let startVel = max(velocity, 0.15)
+            let target = SquareCoverSymmetryMath.computeSymmetryStopTargetRad(
+                currentPhaseRad: phase,
+                currentVelocityRadPerSec: startVel
+            )
+            let delta = max(target - phase, 0.0)
+            let dur = SquareCoverSymmetryMath.computeDecelDurationSec(
+                deltaRad: delta,
+                currentVelocityRadPerSec: startVel
+            )
+            if dur > 0.0 && delta > 1e-4 {
+                isDecelerating = true
+                decelStartPhase = phase
+                decelTargetPhase = target
+                decelDuration = dur
+                decelElapsed = 0.0
+            } else {
+                isDecelerating = false
+                phase = ((target.truncatingRemainder(dividingBy: SquareCoverSymmetryMath.twoPiRad)) + SquareCoverSymmetryMath.twoPiRad)
+                    .truncatingRemainder(dividingBy: SquareCoverSymmetryMath.twoPiRad)
+                velocity = 0.0
+            }
+        }
     }
 
-    func step(at now: Date, isPlaying: Bool) -> (phase: Double, intensity: Double) {
+    func step(at now: Date, isPlaying: Bool) -> (phase: Double, breathPhase: Double, intensity: Double) {
         let dt: Double
         if let last = lastFrame {
             dt = min(max(now.timeIntervalSince(last), 0), 0.08)
@@ -1259,7 +1398,7 @@ private final class PrismPhaseDriver {
             dt = 0
         }
         lastFrame = now
-        guard dt > 0 else { return (phase, intensity) }
+        guard dt > 0 else { return (phase, breathPhase, intensity) }
 
         let target = isPlaying ? 1.0 : 0.0
         let rate = target > intensity ? 4.5 : 3.2
@@ -1267,17 +1406,43 @@ private final class PrismPhaseDriver {
         if !isPlaying && intensity < 0.002 {
             intensity = 0
         }
-        phase += dt * (0.28 + 0.92 * intensity)
-        if phase > 10_000 {
-            phase = phase.truncatingRemainder(dividingBy: 6.28318530718)
+
+        if isPlaying {
+            spinUpElapsed += dt
+            velocity = SquareCoverSymmetryMath.computeSpinUpVelocity(
+                startOmegaRadPerSec: spinUpStartVelocity,
+                elapsedSec: spinUpElapsed
+            )
+            phase = (phase + velocity * dt).truncatingRemainder(dividingBy: SquareCoverSymmetryMath.twoPiRad)
+            breathPhase = (breathPhase + dt * (SquareCoverSymmetryMath.twoPiRad / 6.0))
+                .truncatingRemainder(dividingBy: SquareCoverSymmetryMath.twoPiRad)
+        } else if isDecelerating {
+            decelElapsed = min(decelElapsed + dt, decelDuration)
+            let (nextPhase, nextVel) = SquareCoverSymmetryMath.evaluateDecelerationStep(
+                startPhaseRad: decelStartPhase,
+                targetPhaseRad: decelTargetPhase,
+                durationSec: decelDuration,
+                elapsedSec: decelElapsed
+            )
+            phase = nextPhase
+            velocity = nextVel
+            let remRatio = decelDuration > 1e-4 ? max(0.0, 1.0 - decelElapsed / decelDuration) : 0.0
+            breathPhase = (breathPhase + dt * (SquareCoverSymmetryMath.twoPiRad / 6.0) * remRatio)
+                .truncatingRemainder(dividingBy: SquareCoverSymmetryMath.twoPiRad)
+            if decelElapsed >= decelDuration - 1e-4 {
+                isDecelerating = false
+                velocity = 0.0
+                phase = ((decelTargetPhase.truncatingRemainder(dividingBy: SquareCoverSymmetryMath.twoPiRad)) + SquareCoverSymmetryMath.twoPiRad)
+                    .truncatingRemainder(dividingBy: SquareCoverSymmetryMath.twoPiRad)
+            }
         }
-        return (phase, intensity)
+        return (phase, breathPhase, intensity)
     }
 }
 
-// MARK: - ImmersiveInkPalette & ImmersiveFadeCoverStageView (Full-Bleed Seamless Feather + WCAG AA)
+// MARK: - ImmersiveInkPalette & ImmersiveFadeCoverStageView (Cover Mist Veil + OKLab Deep Velvet + 3 Slow Clouds)
 
-/// 沉浸渐变封面模式专用的顶/底自适应对比度前景调色板（独立评估顶底区域相对亮度，确保 WCAG AA ≥ 4.5:1）。
+/// 沉浸渐变封面模式专用的顶/底自适应对比度前景调色板（独立评估顶底区域相对亮度 + OKLCH 恒定色相兜底，确保 WCAG AA ≥ 4.5:1）。
 public struct ImmersiveInkPalette: Hashable, Sendable {
     public let isLightTop: Bool
     public let isLightBottom: Bool
@@ -1292,26 +1457,38 @@ public struct ImmersiveInkPalette: Hashable, Sendable {
     public let bottomControlFill: Color
     public let bottomTrackBg: Color
     public let bottomAccent: Color
+    public let bottomAccentSRGB: SRGBColor
 
     public static func resolve(from palette: CoverMeshColors) -> ImmersiveInkPalette {
         let topLum = OKLabColorMath.relativeLuminance(of: palette.immersiveTopSRGB)
-        let botLum = OKLabColorMath.relativeLuminance(of: palette.immersiveBottomSRGB)
-        let isLightTop = topLum >= 0.34
-        let isLightBottom = botLum >= 0.34
+        let botLum = OKLabColorMath.relativeLuminance(of: palette.immersiveBottomSRGB) * 0.45
+            + OKLabColorMath.relativeLuminance(of: palette.immersiveBottomDeepSRGB) * 0.55
+        let isLightTop = topLum >= 0.38
+        let isLightBottom = botLum >= 0.30
 
-        let topPrimary = isLightTop ? Color(rgbHex: 0x0E1726) : Color.white
-        let topSecondary = isLightTop ? Color(rgbHex: 0x0E1726, alpha: 0.68) : Color.white.opacity(0.74)
-        let topSurfaceTint = isLightTop ? Color(rgbHex: 0x0E1726, alpha: 0.09) : Color.white.opacity(0.14)
+        // Neutral dark ink tinted by each edge's own OKLCH tone 14 (prevents cool-blue cast on warm covers)
+        let neutralInk = SRGBColor(rgbHex: 0x101318)
+        let topTone14 = CoverTonalPalette(seed: palette.immersiveTopSRGB).toneSRGB(14)
+        let botTone14 = CoverTonalPalette(seed: palette.immersiveBottomDeepSRGB).toneSRGB(14)
+        let topDarkBase = OKLabColorMath.lerpOklab(from: neutralInk, to: topTone14, t: 0.35)
+        let botDarkBase = OKLabColorMath.lerpOklab(from: neutralInk, to: botTone14, t: 0.40)
 
-        let bottomPrimary = isLightBottom ? Color(rgbHex: 0x0F172A) : Color.white
-        let bottomSecondary = isLightBottom ? Color(rgbHex: 0x0F172A, alpha: 0.68) : Color.white.opacity(0.74)
-        let bottomTertiary = isLightBottom ? Color(rgbHex: 0x0F172A, alpha: 0.46) : Color.white.opacity(0.50)
-        let bottomControlFill = isLightBottom ? Color(rgbHex: 0x0F172A, alpha: 0.10) : Color.white.opacity(0.15)
-        let bottomTrackBg = isLightBottom ? Color(rgbHex: 0x0F172A, alpha: 0.16) : Color.white.opacity(0.22)
+        let topPrimary = isLightTop ? topDarkBase.swiftUIColor : Color.white
+        let topSecondary = isLightTop ? topDarkBase.withAlpha(0.72).swiftUIColor : Color.white.opacity(0.78)
+        let topSurfaceTint = isLightTop ? topDarkBase.withAlpha(0.09).swiftUIColor : Color.white.opacity(0.14)
 
-        let accentSRGB = isLightBottom
-            ? CoverColorRolesEngine.readableOnLightSurface(palette.dominantAccentSRGB, maxLuminance: 0.24)
-            : CoverColorRolesEngine.readableOnDarkSurface(palette.dominantAccentSRGB, minLuminance: 0.44)
+        let bottomPrimary = isLightBottom ? botDarkBase.swiftUIColor : Color.white
+        let bottomSecondary = isLightBottom ? botDarkBase.withAlpha(0.68).swiftUIColor : Color.white.opacity(0.76)
+        let bottomTertiary = isLightBottom ? botDarkBase.withAlpha(0.48).swiftUIColor : Color.white.opacity(0.54)
+        let bottomControlFill = isLightBottom ? botDarkBase.withAlpha(0.09).swiftUIColor : Color.white.opacity(0.15)
+        let bottomTrackBg = isLightBottom ? botDarkBase.withAlpha(0.15).swiftUIColor : Color.white.opacity(0.20)
+
+        let botRef = OKLabColorMath.lerpOklab(from: palette.immersiveBottomSRGB, to: palette.immersiveBottomDeepSRGB, t: 0.50)
+        let accentSRGB = ensureWcagAccentContrast(
+            seed: palette.dominantAccentSRGB,
+            background: botRef,
+            preferDark: isLightBottom
+        )
 
         return ImmersiveInkPalette(
             isLightTop: isLightTop,
@@ -1324,40 +1501,112 @@ public struct ImmersiveInkPalette: Hashable, Sendable {
             bottomTertiary: bottomTertiary,
             bottomControlFill: bottomControlFill,
             bottomTrackBg: bottomTrackBg,
-            bottomAccent: accentSRGB.swiftUIColor
+            bottomAccent: accentSRGB.swiftUIColor,
+            bottomAccentSRGB: accentSRGB
         )
+    }
+
+    private static func ensureWcagAccentContrast(
+        seed: SRGBColor,
+        background: SRGBColor,
+        preferDark: Bool
+    ) -> SRGBColor {
+        let tonal = CoverTonalPalette(seed: seed)
+        if preferDark {
+            for tone in [40, 36, 32, 28, 24, 20, 16, 12, 8] {
+                let candidate = tonal.toneSRGB(tone)
+                if OKLabColorMath.contrastRatio(candidate, background) >= 4.5 {
+                    return candidate
+                }
+            }
+            return tonal.toneSRGB(8)
+        } else {
+            let unified = CoverColorRolesEngine.readableOnDarkSurface(seed, minLuminance: 0.46)
+            if OKLabColorMath.contrastRatio(unified, background) >= 4.5 {
+                return unified
+            }
+            for tone in [76, 80, 84, 88, 92, 96, 99] {
+                let candidate = tonal.toneSRGB(tone)
+                if OKLabColorMath.contrastRatio(candidate, background) >= 4.5 {
+                    return candidate
+                }
+            }
+            return .white
+        }
     }
 }
 
-/// 全屏无界沉浸渐变封面背景层：
-/// - 全出血无接缝 6 段纵向融色底面，无缝匹配封面上下边缘主色；
-/// - 居中全宽 1:1 高清封面配合上下非线性羽化柔雾遮罩，消除任何硬切边断层；
-/// - 切换到全屏歌词页时丝滑退隐为低对比度深色阅读底幕，绝不抢占逐字歌词可读性。
+/// 全屏无界沉浸渐变封面背景层 + 歌词页/横屏「柔雾封面微澜 (Cover Mist Veil)」引擎：
+/// - 竖屏封面页：全出血 6 段纵向融色底面 + 1:1 满宽羽化专辑封面（0 FPS 静态零唤醒）；
+/// - 切入全屏歌词页或沉浸横屏时：摒弃僵硬死黑蒙版，封面平滑放大柔化为大半径雾面纹理，
+///   叠加 OKLab 封面同色相深绒三段压暗层、3 团无理频超缓漂移 SCREEN 云雾与抗色带丝绒微粒，暂停/后台/减弱动态自动 0 FPS 停帧！
 public struct ImmersiveFadeCoverStageView: View {
     public let coverUrl: String
     public let palette: CoverMeshColors
     public let showLyricOverlay: Bool
     public let lyricDimAlpha: Double
     public let topSafeInset: CGFloat
+    public let isPlaying: Bool
+    public let isVisible: Bool
+    public let isLandscapeMistVeil: Bool
+
+    @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    @State private var cloudStartDate: Date = Date()
 
     public init(
         coverUrl: String,
         palette: CoverMeshColors,
         showLyricOverlay: Bool,
         lyricDimAlpha: Double = 0.72,
-        topSafeInset: CGFloat = 54
+        topSafeInset: CGFloat = 54,
+        isPlaying: Bool = false,
+        isVisible: Bool = true,
+        isLandscapeMistVeil: Bool = false
     ) {
         self.coverUrl = coverUrl
         self.palette = palette
         self.showLyricOverlay = showLyricOverlay
         self.lyricDimAlpha = lyricDimAlpha
         self.topSafeInset = topSafeInset
+        self.isPlaying = isPlaying
+        self.isVisible = isVisible
+        self.isLandscapeMistVeil = isLandscapeMistVeil
     }
 
     public var body: some View {
+        let veilActive = showLyricOverlay || isLandscapeMistVeil
+        let safeDim = min(max(lyricDimAlpha, 0.40), 0.92)
+        let dimNorm = min(max((safeDim - 0.40) / 0.52, 0.0), 1.0)
+        let landAtten = isLandscapeMistVeil ? 0.88 : 1.0
+
+        // OKLab cover-derived 3-stop deep velvet scrim (prevents dead black curtain & gray washout)
+        let deepBotTone14 = CoverTonalPalette(seed: palette.immersiveBottomDeepSRGB).toneSRGB(14)
+        let topVelvet = OKLabColorMath.lerpOklab(from: SRGBColor(rgbHex: 0x060911), to: palette.meshPrimarySRGB, t: 0.62)
+        let midVelvet = OKLabColorMath.lerpOklab(
+            from: SRGBColor(rgbHex: 0x070B14),
+            to: OKLabColorMath.lerpOklab(from: palette.meshPrimarySRGB, to: palette.meshSecondarySRGB, t: 0.50),
+            t: 0.56
+        )
+        let botVelvet = OKLabColorMath.lerpOklab(
+            from: SRGBColor(rgbHex: 0x05080F),
+            to: OKLabColorMath.lerpOklab(from: deepBotTone14, to: palette.meshTertiarySRGB, t: 0.48),
+            t: 0.58
+        )
+        let topVelvetAlpha = min(max((0.38 + dimNorm * 0.48) * landAtten, 0.32), 0.88)
+        let midVelvetAlpha = min(max((0.28 + dimNorm * 0.46) * landAtten, 0.24), 0.84)
+        let botVelvetAlpha = min(max((0.42 + dimNorm * 0.46) * landAtten, 0.36), 0.90)
+
+        let cloudPrimary = CoverColorRolesEngine.readableOnDarkSurface(palette.dominantAccentSRGB, minLuminance: 0.46).swiftUIColor
+        let cloudSecondary = CoverColorRolesEngine.readableOnDarkSurface(palette.secondaryAccentSRGB, minLuminance: 0.50).swiftUIColor
+        let cloudTertiary = CoverColorRolesEngine.readableOnDarkSurface(palette.tertiaryAccentSRGB, minLuminance: 0.46).swiftUIColor
+
+        let shouldAnimateVeilClouds = veilActive && isPlaying && isVisible && scenePhase == .active && !reduceMotion
+
         GeometryReader { proxy in
-            let w = proxy.size.width
-            let h = proxy.size.height
+            let w = max(proxy.size.width, 1)
+            let h = max(proxy.size.height, 1)
             let isWide = w > h
             let artworkSide = isWide ? min(h * 0.88, w * 0.56) : w
             let artworkTopY = isWide ? (h - artworkSide) * 0.45 : max(topSafeInset * 0.55, h * 0.04)
@@ -1382,56 +1631,172 @@ public struct ImmersiveFadeCoverStageView: View {
                 )
                 .ignoresSafeArea()
 
-                // 2. 全出血 1:1 高清专辑封面 + 上下非线性柔和羽化融色
-                PlayerArtworkImage(
-                    urlString: coverUrl,
-                    sizeToken: "1000",
-                    accentColor: palette.dominantAccent,
-                    placeholderSymbolSize: 64
-                )
-                .frame(width: artworkSide, height: artworkSide)
-                .mask {
+                // 2. 封面层：竖屏展示 1:1 羽化满宽封面；歌词页/横屏平滑化作满屏大半径柔雾封面微澜纹理
+                if veilActive {
+                    PlayerArtworkImage(
+                        urlString: coverUrl,
+                        sizeToken: "480",
+                        accentColor: palette.dominantAccent,
+                        placeholderSymbolSize: 64
+                    )
+                    .frame(width: w, height: h)
+                    .scaleEffect(1.18)
+                    .blur(radius: 46, opaque: true)
+                    .opacity(0.68)
+                    .ignoresSafeArea()
+                    .transition(.opacity)
+                } else {
+                    PlayerArtworkImage(
+                        urlString: coverUrl,
+                        sizeToken: "1000",
+                        accentColor: palette.dominantAccent,
+                        placeholderSymbolSize: 64
+                    )
+                    .frame(width: artworkSide, height: artworkSide)
+                    .mask {
+                        LinearGradient(
+                            gradient: Gradient(stops: [
+                                .init(color: .clear, location: 0.00),
+                                .init(color: .white.opacity(0.65), location: 0.08),
+                                .init(color: .white, location: 0.18),
+                                .init(color: .white, location: 0.64),
+                                .init(color: .white.opacity(0.72), location: 0.78),
+                                .init(color: .white.opacity(0.24), location: 0.90),
+                                .init(color: .clear, location: 1.00)
+                            ]),
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                    }
+                    .offset(y: artworkTopY)
+
+                    // 顶部与底部微渐变保护层（保证封面态状态栏与底栏控件 WCAG AA 清晰度）
                     LinearGradient(
                         gradient: Gradient(stops: [
-                            .init(color: .clear, location: 0.00),
-                            .init(color: .white.opacity(0.65), location: 0.08),
-                            .init(color: .white, location: 0.18),
-                            .init(color: .white, location: 0.64),
-                            .init(color: .white.opacity(0.72), location: 0.78),
-                            .init(color: .white.opacity(0.24), location: 0.90),
-                            .init(color: .clear, location: 1.00)
+                            .init(color: topCol.opacity(0.55), location: 0.00),
+                            .init(color: .clear, location: 0.20),
+                            .init(color: .clear, location: 0.56),
+                            .init(color: botCol.opacity(0.84), location: 0.74),
+                            .init(color: botDeep.opacity(0.96), location: 1.00)
                         ]),
                         startPoint: .top,
                         endPoint: .bottom
                     )
+                    .ignoresSafeArea()
                 }
-                .opacity(showLyricOverlay ? 0.18 : 1.0)
-                .blur(radius: showLyricOverlay ? 24 : 0)
-                .offset(y: artworkTopY)
-                .animation(.easeInOut(duration: 0.36), value: showLyricOverlay)
 
-                // 3. 顶部与底部微渐变保护层（保证状态栏与底栏控件 WCAG AA 清晰度）
-                LinearGradient(
-                    gradient: Gradient(stops: [
-                        .init(color: topCol.opacity(0.55), location: 0.00),
-                        .init(color: .clear, location: 0.20),
-                        .init(color: .clear, location: 0.56),
-                        .init(color: botCol.opacity(0.84), location: 0.74),
-                        .init(color: botDeep.opacity(0.96), location: 1.00)
-                    ]),
-                    startPoint: .top,
-                    endPoint: .bottom
-                )
-                .ignoresSafeArea()
+                // 3. Cover Mist Veil：OKLab 三段深绒压暗 + 3 团无理频超缓漂移 SCREEN 云雾 + 轻盈暗角 + 抗色带微粒
+                if veilActive {
+                    TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !shouldAnimateVeilClouds)) { timeline in
+                        let t = max(0, timeline.date.timeIntervalSince(cloudStartDate))
+                        let maxDim = max(w, h)
 
-                // 4. 切换全屏歌词页时的深邃阅读压暗柔幕
-                if showLyricOverlay {
-                    Color(rgbHex: 0x070B14)
-                        .opacity(min(max(lyricDimAlpha, 0.42), 0.88))
-                        .ignoresSafeArea()
-                        .transition(.opacity.animation(.easeInOut(duration: 0.30)))
+                        ZStack {
+                            // 3a. OKLab 三段深绒压暗层
+                            LinearGradient(
+                                stops: [
+                                    .init(color: topVelvet.withAlpha(topVelvetAlpha).swiftUIColor, location: 0.00),
+                                    .init(color: midVelvet.withAlpha(midVelvetAlpha).swiftUIColor, location: 0.44),
+                                    .init(color: botVelvet.withAlpha(botVelvetAlpha).swiftUIColor, location: 1.00)
+                                ],
+                                startPoint: .top,
+                                endPoint: .bottom
+                            )
+
+                            // 3b. 3 团无理频超缓漂移柔光云雾（SCREEN 光学融合，绝不脏灰发黑）
+                            Canvas { context, size in
+                                let cw = size.width
+                                let ch = size.height
+
+                                let c1 = CGPoint(
+                                    x: cw * CGFloat(0.24 + 0.14 * Foundation.cos(t * 0.115) + 0.05 * Foundation.sin(t * 0.186)),
+                                    y: ch * CGFloat(0.26 + 0.11 * Foundation.sin(t * 0.097) + 0.04 * Foundation.cos(t * 0.151))
+                                )
+                                let a1 = min(max(0.17 + 0.045 * Foundation.sin(t * 0.163 + 0.5), 0.08), 0.28)
+                                let r1 = maxDim * 0.64
+                                context.fill(
+                                    Path(ellipseIn: CGRect(x: c1.x - r1, y: c1.y - r1, width: r1 * 2, height: r1 * 2)),
+                                    with: .radialGradient(
+                                        Gradient(stops: [
+                                            .init(color: cloudPrimary.opacity(a1), location: 0.0),
+                                            .init(color: cloudPrimary.opacity(a1 * 0.36), location: 0.5),
+                                            .init(color: .clear, location: 1.0)
+                                        ]),
+                                        center: c1,
+                                        startRadius: 0,
+                                        endRadius: r1
+                                    )
+                                )
+
+                                let c2 = CGPoint(
+                                    x: cw * CGFloat(0.78 - 0.14 * Foundation.sin(t * 0.107 * 1.4142 + 1.3)),
+                                    y: ch * CGFloat(0.70 + 0.12 * Foundation.cos(t * 0.112 * 1.6180 + 0.8))
+                                )
+                                let a2 = min(max(0.15 + 0.042 * Foundation.cos(t * 0.149 + 2.1), 0.07), 0.25)
+                                let r2 = maxDim * 0.60
+                                context.fill(
+                                    Path(ellipseIn: CGRect(x: c2.x - r2, y: c2.y - r2, width: r2 * 2, height: r2 * 2)),
+                                    with: .radialGradient(
+                                        Gradient(stops: [
+                                            .init(color: cloudSecondary.opacity(a2), location: 0.0),
+                                            .init(color: cloudSecondary.opacity(a2 * 0.34), location: 0.5),
+                                            .init(color: .clear, location: 1.0)
+                                        ]),
+                                        center: c2,
+                                        startRadius: 0,
+                                        endRadius: r2
+                                    )
+                                )
+
+                                let c3 = CGPoint(
+                                    x: cw * CGFloat(0.52 + 0.16 * Foundation.sin(t * 0.091 * 1.7320 + 2.7)),
+                                    y: ch * CGFloat(0.48 - 0.11 * Foundation.cos(t * 0.103 * 1.4142 + 1.1))
+                                )
+                                let a3 = min(max(0.11 + 0.035 * Foundation.sin(t * 0.137 + 3.4), 0.05), 0.20)
+                                let r3 = maxDim * 0.52
+                                context.fill(
+                                    Path(ellipseIn: CGRect(x: c3.x - r3, y: c3.y - r3, width: r3 * 2, height: r3 * 2)),
+                                    with: .radialGradient(
+                                        Gradient(colors: [cloudTertiary.opacity(a3), .clear]),
+                                        center: c3,
+                                        startRadius: 0,
+                                        endRadius: r3
+                                    )
+                                )
+                            }
+                            .blendMode(.screen)
+
+                            // 3c. 轻盈光学暗角 + 横屏右侧歌词保护薄纱
+                            RadialGradient(
+                                stops: [
+                                    .init(color: .clear, location: 0.00),
+                                    .init(color: .clear, location: 0.62),
+                                    .init(color: Color(rgbHex: 0x04070E, alpha: 0.28), location: 1.00)
+                                ],
+                                center: UnitPoint(x: 0.5, y: 0.46),
+                                startRadius: 0,
+                                endRadius: maxDim * 0.82
+                            )
+
+                            if isLandscapeMistVeil {
+                                LinearGradient(
+                                    stops: [
+                                        .init(color: .clear, location: 0.00),
+                                        .init(color: .clear, location: 0.46),
+                                        .init(color: Color(rgbHex: 0x050810, alpha: 0.12), location: 0.76),
+                                        .init(color: Color(rgbHex: 0x04070E, alpha: 0.20), location: 1.00)
+                                    ],
+                                    startPoint: .leading,
+                                    endPoint: .trailing
+                                )
+                            }
+                        }
+                    }
+                    .ignoresSafeArea()
+                    .transition(.opacity.animation(.easeInOut(duration: 0.34)))
                 }
             }
+            .animation(.easeInOut(duration: 0.36), value: veilActive)
         }
         .ignoresSafeArea()
         .allowsHitTesting(false)

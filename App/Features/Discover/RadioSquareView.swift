@@ -6,6 +6,7 @@ import SwiftUI
 /// 「随心听电台广场」（8 大分类 · 70 席精选官方高频电台 · 沉浸 FM 调频舱 · 点击即刻拉流起播与加载态 · 精选曲目预览与换一批）。
 public struct RadioSquareView: View {
     @Environment(\.breezeThemePalette) private var palette
+    @Environment(\.breezeIsEnglishUI) private var isEnglish
     @Environment(\.breezeAdaptiveLayout) private var adaptiveLayout
     @Environment(\.breezeBottomContentInset) private var bottomContentInset
     @Environment(\.accessibilityReduceMotion) private var reducedMotion
@@ -154,10 +155,10 @@ public struct RadioSquareView: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.88))
-            .accessibilityLabel("返回")
+            .accessibilityLabel(breezeText("返回", "Back", isEnglish: isEnglish))
             .accessibilityIdentifier("breeze.radio.back")
 
-            Text("场景电台")
+            Text(breezeText("场景电台", "Scene Radio", isEnglish: isEnglish))
                 .font(.system(size: 19, weight: .heavy, design: .rounded))
                 .foregroundStyle(palette.textPrimary)
 
@@ -170,7 +171,7 @@ public struct RadioSquareView: View {
                 }
             } label: {
                 HStack(spacing: 4) {
-                    Text(isPlazaExpanded ? "收起电台" : "展开电台")
+                    Text(isPlazaExpanded ? breezeText("收起电台", "Hide Plaza", isEnglish: isEnglish) : breezeText("展开电台", "Show Plaza", isEnglish: isEnglish))
                         .font(.system(size: 12, weight: .bold, design: .rounded))
                     Image(systemName: isPlazaExpanded ? "chevron.up" : "chevron.down")
                         .font(.system(size: 10, weight: .bold))

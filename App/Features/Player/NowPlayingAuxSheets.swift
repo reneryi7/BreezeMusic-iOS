@@ -364,63 +364,28 @@ public struct PlayQueueSheet: View {
                         }
                     }
                 } else {
-                    // 最近队列历史
-                    ScrollView(.vertical, showsIndicators: false) {
-                        LazyVStack(spacing: 10) {
-                            ForEach(state.recentQueues) { saved in
-                                let isActiveQueue = saved.id == state.activeQueueId
-                                HStack(spacing: 12) {
-                                    VStack(alignment: .leading, spacing: 3) {
-                                        HStack(spacing: 6) {
-                                            Text(saved.title.isEmpty ? breezeText("历史队列", "Recent Queue", isEnglish: isEnglish) : saved.title)
-                                                .font(.system(size: 14.5, weight: .semibold, design: .rounded))
-                                                .foregroundStyle(isActiveQueue ? roles.controlAccent : primaryInk)
-                                                .lineLimit(1)
-                                            if isActiveQueue {
-                                                Text(breezeText("当前", "Active", isEnglish: isEnglish))
-                                                    .font(.system(size: 9.5, weight: .bold))
-                                                    .foregroundStyle(roles.onPrimary)
-                                                    .padding(.horizontal, 6)
-                                                    .padding(.vertical, 2)
-                                                    .background(Capsule().fill(roles.controlAccent))
-                                            }
-                                        }
-                                        Text(breezeText("\(saved.songs.count) 首曲目", "\(saved.songs.count) tracks", isEnglish: isEnglish))
-                                            .font(.system(size: 12))
-                                            .foregroundStyle(secondaryInk)
-                                    }
-                                    Spacer()
-                                    if !isActiveQueue {
-                                        Button {
-                                            BreezeHaptics.lightImpact()
-                                            bindings.actions.onDeleteRecentQueue(saved.id)
-                                        } label: {
-                                            Image(systemName: "trash")
-                                                .font(.system(size: 13))
-                                                .foregroundStyle(secondaryInk)
-                                                .frame(width: 30, height: 30)
-                                        }
-                                        .buttonStyle(.plain)
-                                    }
-                                }
-                                .padding(.horizontal, 14)
-                                .padding(.vertical, 12)
-                                .background(
-                                    RoundedRectangle(cornerRadius: 16, style: .continuous)
-                                        .fill(isActiveQueue ? roles.controlAccent.opacity(roles.isDark ? 0.22 : 0.14) : cardFill)
-                                )
-                                .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-                                .onTapGesture {
-                                    BreezeHaptics.selection()
-                                    bindings.actions.onSwitchRecentQueue(saved.id)
-                                    withAnimation(BreezeMotion.expressiveMicro) {
-                                        selectedTab = .current
-                                    }
-                                }
+                    // 最近队列 3D 错位叠卡（1:1 对齐 Android RecentQueuesDeckSection.kt）
+                    RecentQueuesStaggeredDeckView(
+                        queues: state.recentQueues,
+                        activeQueueId: state.activeQueueId,
+                        roles: roles,
+                        primaryInk: primaryInk,
+                        secondaryInk: secondaryInk,
+                        cardFill: cardFill,
+                        isEnglish: isEnglish,
+                        onSelectQueue: { queueId in
+                            BreezeHaptics.selection()
+                            bindings.actions.onSwitchRecentQueue(queueId)
+                            withAnimation(BreezeMotion.expressiveMicro) {
+                                selectedTab = .current
                             }
+                        },
+                        onDeleteQueue: { queueId in
+                            BreezeHaptics.lightImpact()
+                            bindings.actions.onDeleteRecentQueue(queueId)
                         }
-                        .padding(16)
-                    }
+                    )
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
             }
         }
@@ -579,6 +544,337 @@ public struct PlayQueueSheet: View {
         case .repeatOne: return breezeText(mode.label, "Repeat One", isEnglish: isEnglish)
         case .shuffle: return breezeText(mode.label, "Shuffle", isEnglish: isEnglish)
         }
+    }
+}
+
+// MARK: - 3D Recent Queues Staggered Card Deck (1:1 Android RecentQueuesDeckSection.kt)
+
+private struct RecentQueuesStaggeredDeckView: View {
+    @Environment(\.accessibilityReduceMotion) private var reducedMotion
+
+    let queues: [SavedPlayQueue]
+    let activeQueueId: String
+    let roles: CoverColorRoles
+    let primaryInk: Color
+    let secondaryInk: Color
+    let cardFill: Color
+    let isEnglish: Bool
+    let onSelectQueue: (String) -> Void
+    let onDeleteQueue: (String) -> Void
+
+    @State private var settledIndex: Int = 0
+    @State private var dragCardOffset: Double = 0.0
+    @State private var isDraggingDeck: Bool = false
+
+    private var effectivePagerPosition: Double {
+        let raw = Double(settledIndex) + dragCardOffset
+        let maxIdx = Double(max(queues.count - 1, 0))
+        return BreezeRecentQueuesDeckMath.applyRubberBand(raw, maxIndex: maxIdx)
+    }
+
+    var body: some View {
+        if queues.isEmpty {
+            VStack(spacing: 10) {
+                Image(systemName: "rectangle.stack")
+                    .font(.system(size: 32, weight: .light))
+                    .foregroundStyle(secondaryInk.opacity(0.6))
+                Text(breezeText("暂无最近播放队列", "No Recent Queues", isEnglish: isEnglish))
+                    .font(.system(size: 14.5, weight: .semibold, design: .rounded))
+                    .foregroundStyle(primaryInk)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else {
+            GeometryReader { geo in
+                let cardWidth = min(max(geo.size.width * 0.72, 236), 312)
+                let cardHeight = min(max(geo.size.height - 88, 250), 336)
+                let dragStride = max(cardWidth * 0.62, 160)
+                let deckPos = effectivePagerPosition
+
+                VStack(spacing: 14) {
+                    Spacer(minLength: 4)
+
+                    ZStack {
+                        ForEach(Array(queues.enumerated()), id: \.element.id) { index, queue in
+                            let rel = Double(index) - deckPos
+                            let transform = BreezeRecentQueuesDeckMath.cardTransform(
+                                relativePosition: rel,
+                                cardSpacingPt: 58
+                            )
+                            if transform.isVisible {
+                                let isFocused = index == settledIndex && !isDraggingDeck
+                                recentQueueDeckCard(
+                                    queue: queue,
+                                    isActiveQueue: queue.id == activeQueueId,
+                                    isFocused: isFocused,
+                                    width: cardWidth,
+                                    height: cardHeight
+                                )
+                                .scaleEffect(transform.scale)
+                                .rotation3DEffect(
+                                    .degrees(reducedMotion ? 0 : transform.rotationYDegrees),
+                                    axis: (x: 0, y: 1, z: 0),
+                                    perspective: 0.45
+                                )
+                                .rotationEffect(.degrees(reducedMotion ? 0 : transform.rotationZDegrees))
+                                .offset(x: transform.translationX, y: transform.translationY)
+                                .opacity(transform.opacity)
+                                .zIndex(transform.zIndex)
+                                .onTapGesture {
+                                    if index == settledIndex {
+                                        onSelectQueue(queue.id)
+                                    } else {
+                                        BreezeHaptics.selection()
+                                        withAnimation(.spring(duration: 0.38, bounce: 0.14)) {
+                                            settledIndex = index
+                                            dragCardOffset = 0
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    .frame(maxWidth: .infinity)
+                    .frame(height: cardHeight + 28)
+                    .contentShape(Rectangle())
+                    .gesture(
+                        DragGesture(minimumDistance: 8)
+                            .onChanged { value in
+                                guard queues.count > 1 else { return }
+                                isDraggingDeck = true
+                                dragCardOffset = Double(-value.translation.width / dragStride)
+                            }
+                            .onEnded { value in
+                                guard queues.count > 1 else {
+                                    isDraggingDeck = false
+                                    dragCardOffset = 0
+                                    return
+                                }
+                                let predictedDelta = Double(value.predictedEndTranslation.width - value.translation.width)
+                                let estimatedVelocityPtPerSec = predictedDelta * 4.2
+                                let target = BreezeRecentQueuesDeckMath.resolveFlingTarget(
+                                    startIndex: settledIndex,
+                                    currentOffset: effectivePagerPosition,
+                                    velocityPtPerSec: estimatedVelocityPtPerSec,
+                                    itemCount: queues.count
+                                )
+                                if target != settledIndex {
+                                    BreezeHaptics.selection()
+                                }
+                                withAnimation(.spring(duration: 0.40, bounce: 0.16)) {
+                                    settledIndex = target
+                                    dragCardOffset = 0
+                                    isDraggingDeck = false
+                                }
+                            }
+                    )
+
+                    // Fluid stretching capsule page indicator dots
+                    if queues.count > 1 {
+                        HStack(spacing: 6) {
+                            ForEach(0..<queues.count, id: \.self) { idx in
+                                let dotW = BreezeRecentQueuesDeckMath.fluidDotWidth(
+                                    dotIndex: idx,
+                                    pagerOffset: deckPos
+                                )
+                                let dotAlpha = BreezeRecentQueuesDeckMath.fluidDotOpacity(
+                                    dotIndex: idx,
+                                    pagerOffset: deckPos
+                                )
+                                Capsule(style: .continuous)
+                                    .fill(roles.controlAccent.opacity(dotAlpha))
+                                    .frame(width: dotW, height: 6)
+                                    .onTapGesture {
+                                        BreezeHaptics.selection()
+                                        withAnimation(.spring(duration: 0.36, bounce: 0.14)) {
+                                            settledIndex = idx
+                                            dragCardOffset = 0
+                                        }
+                                    }
+                            }
+                        }
+                        .padding(.bottom, 4)
+                    }
+
+                    Text(
+                        breezeText(
+                            "左右滑动切换队列卡 · 点击居中卡立即切回播放",
+                            "Swipe cards to browse · Tap focused card to switch",
+                            isEnglish: isEnglish
+                        )
+                    )
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(secondaryInk.opacity(0.8))
+
+                    Spacer(minLength: 6)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+            .onAppear {
+                if let activeIdx = queues.firstIndex(where: { $0.id == activeQueueId }) {
+                    settledIndex = activeIdx
+                } else {
+                    settledIndex = min(settledIndex, max(queues.count - 1, 0))
+                }
+            }
+            .onChange(of: queues.count) { _, count in
+                settledIndex = min(settledIndex, max(count - 1, 0))
+            }
+        }
+    }
+
+    private func recentQueueDeckCard(
+        queue: SavedPlayQueue,
+        isActiveQueue: Bool,
+        isFocused: Bool,
+        width: CGFloat,
+        height: CGFloat
+    ) -> some View {
+        let safeIdx = queue.songs.indices.contains(queue.currentIndex) ? queue.currentIndex : 0
+        let currentTrack = queue.songs.indices.contains(safeIdx) ? queue.songs[safeIdx] : nil
+        let previewSongs = Array(queue.songs.prefix(3))
+        let cardShape = RoundedRectangle(cornerRadius: 24, style: .continuous)
+
+        return VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .top, spacing: 11) {
+                PlayerArtworkImage(
+                    urlString: currentTrack?.coverUrl ?? queue.songs.first?.coverUrl ?? "",
+                    sizeToken: "240",
+                    accentColor: roles.primary,
+                    placeholderSymbolSize: 22
+                )
+                .frame(width: 56, height: 56)
+                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .shadow(color: Color.black.opacity(0.24), radius: 8, x: 0, y: 4)
+
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(spacing: 6) {
+                        Text(queue.title.isEmpty ? breezeText("历史队列", "Recent Queue", isEnglish: isEnglish) : queue.title)
+                            .font(.system(size: 15.5, weight: .heavy, design: .rounded))
+                            .foregroundStyle(isActiveQueue ? roles.controlAccent : primaryInk)
+                            .lineLimit(1)
+
+                        if isActiveQueue {
+                            Text(breezeText("当前", "Active", isEnglish: isEnglish))
+                                .font(.system(size: 9.5, weight: .black))
+                                .foregroundStyle(roles.onPrimary)
+                                .padding(.horizontal, 6.5)
+                                .padding(.vertical, 2)
+                                .background(roles.controlAccent, in: Capsule())
+                        }
+                    }
+
+                    Text(
+                        breezeText(
+                            "\(queue.songs.count) 首曲目 · 停在第 \(safeIdx + 1) 首",
+                            "\(queue.songs.count) tracks · at #\(safeIdx + 1)",
+                            isEnglish: isEnglish
+                        )
+                    )
+                    .font(.system(size: 11.5, weight: .semibold).monospacedDigit())
+                    .foregroundStyle(secondaryInk)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+                if !isActiveQueue {
+                    Button {
+                        onDeleteQueue(queue.id)
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 11.5, weight: .bold))
+                            .foregroundStyle(secondaryInk)
+                            .frame(width: 28, height: 28)
+                            .background(primaryInk.opacity(roles.isDark ? 0.10 : 0.06), in: Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(breezeText("删除该最近队列", "Delete recent queue", isEnglish: isEnglish))
+                }
+            }
+
+            Divider().overlay(primaryInk.opacity(roles.isDark ? 0.10 : 0.07))
+
+            // Preview of top 3 tracks in the queue card
+            VStack(alignment: .leading, spacing: 8) {
+                ForEach(Array(previewSongs.enumerated()), id: \.element.id) { idx, song in
+                    let isCursor = idx == safeIdx
+                    HStack(spacing: 8) {
+                        Text(String(format: "%02d", idx + 1))
+                            .font(.system(size: 11, weight: .bold, design: .rounded).monospacedDigit())
+                            .foregroundStyle(isCursor ? roles.controlAccent : secondaryInk.opacity(0.72))
+                            .frame(width: 18)
+
+                        Text(song.title)
+                            .font(.system(size: 13, weight: isCursor ? .bold : .medium))
+                            .foregroundStyle(isCursor ? roles.controlAccent : primaryInk)
+                            .lineLimit(1)
+
+                        Spacer(minLength: 4)
+
+                        Text(song.artist)
+                            .font(.system(size: 11))
+                            .foregroundStyle(secondaryInk)
+                            .lineLimit(1)
+                            .frame(maxWidth: 88, alignment: .trailing)
+                    }
+                }
+            }
+
+            Spacer(minLength: 4)
+
+            HStack {
+                if queue.isPersonalFm {
+                    Label("FM", systemImage: "radio.fill")
+                        .font(.system(size: 10.5, weight: .bold))
+                        .foregroundStyle(roles.controlAccent)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3.5)
+                        .background(roles.controlAccent.opacity(roles.isDark ? 0.18 : 0.12), in: Capsule())
+                }
+                Spacer()
+                HStack(spacing: 4) {
+                    Image(systemName: isActiveQueue ? "waveform" : "play.fill")
+                        .font(.system(size: 11, weight: .bold))
+                    Text(
+                        isActiveQueue
+                            ? breezeText("正在此队列", "Current Queue", isEnglish: isEnglish)
+                            : breezeText("切换此队列", "Switch Queue", isEnglish: isEnglish)
+                    )
+                    .font(.system(size: 12, weight: .bold, design: .rounded))
+                }
+                .foregroundStyle(isFocused ? roles.onPrimary : roles.controlAccent)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+                .background(
+                    isFocused ? roles.controlAccent : roles.controlAccent.opacity(roles.isDark ? 0.18 : 0.12),
+                    in: Capsule()
+                )
+            }
+        }
+        .padding(16)
+        .frame(width: width, height: height, alignment: .topLeading)
+        .background(
+            cardShape.fill(
+                isActiveQueue
+                    ? roles.controlAccent.opacity(roles.isDark ? 0.20 : 0.12)
+                    : cardFill
+            )
+            .background(
+                cardShape.fill(roles.isDark ? Color(rgbHex: 0x161E2E).opacity(0.94) : Color.white.opacity(0.94))
+            )
+        )
+        .overlay(
+            cardShape.strokeBorder(
+                isActiveQueue
+                    ? roles.controlAccent.opacity(0.45)
+                    : primaryInk.opacity(roles.isDark ? 0.10 : 0.08),
+                lineWidth: isActiveQueue ? 1.1 : 0.6
+            )
+        )
+        .shadow(
+            color: Color.black.opacity(roles.isDark ? 0.42 : 0.14),
+            radius: isFocused ? 18 : 10,
+            x: 0,
+            y: isFocused ? 9 : 4
+        )
     }
 }
 

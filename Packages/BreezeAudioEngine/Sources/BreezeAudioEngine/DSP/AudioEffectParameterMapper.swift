@@ -24,7 +24,8 @@ public enum AudioEffectParameterMapper: Sendable {
         var params = breeze_dsp_params_default()
 
         let abBypass = config.isAbBypassActive
-        let effectActive = config.isEnabled && config.currentPreset != .off && !abBypass
+        let isPresetActive = config.activeSourceType != .builtinPreset || config.currentPreset != .off
+        let effectActive = config.isEnabled && isPresetActive && !abBypass
         params.effectEnabled = effectActive
 
         // 1. 10-band Parametric Equalizer
@@ -75,6 +76,7 @@ public enum AudioEffectParameterMapper: Sendable {
             : 1.0
 
         params.preampDb = effectActive ? safePreamp : 0.0
+        params.loudnessGainMb = effectActive ? Int32(min(max(config.loudnessGainMb, 0), 1500)) : 0
         params.channelBalance = abBypass ? 0.0 : safeBalance
         params.antiClipEnabled = config.antiClippingEnabled
         params.eqLoudnessEnabled = config.equalLoudnessCompensation && !abBypass
@@ -100,11 +102,13 @@ public enum AudioEffectParameterMapper: Sendable {
         params.crossfeed = permilleToPercentInt32(config.crossfeedStrength)
         params.rotationSpeed = Int32(min(max(config.surroundRotationSpeed, 0), 100))
 
-        // 7. Stereo Schroeder reverb
+        // 7. Stereo Schroeder reverb + 513-bin UPOLS FFT Convolution
         params.reverbMode = mapReverbMode(config.reverbMode)
         params.reverbWet = permilleToPercentInt32(config.reverbWetMix)
         params.reverbPreDelayMs = Int32(min(max(config.reverbPreDelayMs, 0), 80))
         params.reverbDamp = permilleToPercentInt32(config.reverbDamping)
+        params.convolverEnabled = effectActive && config.isOfficialIrsActive
+        params.irsWetMix = Int32(min(max(config.irsWetMix, 0), 1000))
 
         // 8. 64-bit Car cabin acoustic overlay + 1.85 kHz navigation vocal spectral ducking
         let cabinActive = carCabinOverlay.active && carCabinOverlay.mode != .directBypass && !abBypass
@@ -192,10 +196,12 @@ public enum AudioEffectParameterMapper: Sendable {
             }
             if p.highPassCutoffHz >= 16 || (p.lowPassCutoffHz >= 200 && p.lowPassCutoffHz < 20_000) { return false }
             if abs(p.preampDb) >= 0.04 { return false }
+            if p.loudnessGainMb >= 10 { return false }
             if p.bassBoost > 0 || p.bassPunch > 0 || p.transientAttack > 0 { return false }
             if p.vocalClarity > 0 || p.deEsser > 0 || p.airExciter > 0 || p.warmth > 0 { return false }
             if p.stereoWidth > 0 || p.stageDepth > 0 || p.crossfeed > 0 || p.rotationSpeed > 0 { return false }
             if p.reverbMode >= 1 && p.reverbMode <= 6 && p.reverbWet > 0 { return false }
+            if p.convolverEnabled && p.irsWetMix > 0 { return false }
         }
         if p.carCabinActive { return false }
         if p.carNavSpectralDuckActive || p.eqLoudnessEnabled || p.volumeNormalizationEnabled { return false }

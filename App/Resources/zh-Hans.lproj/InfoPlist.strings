@@ -1,0 +1,7 @@
+/* BreezeMusic-iOS System InfoPlist Strings (Simplified Chinese) */
+"CFBundleDisplayName" = "微风音乐";
+"CFBundleName" = "微风音乐";
+"NSMicrophoneUsageDescription" = "微风音乐需要临时使用麦克风采集 8kHz 音频指纹用于端侧听歌识曲，音频数据仅驻留内存且零落盘";
+"NSPhotoLibraryAddUsageDescription" = "微风音乐需要仅添加权限将 2K 超清歌词海报与 1000P 专辑封面保存至系统相册";
+"BreezeRecognizeShortcutTitle" = "听歌识曲";
+"BreezeRecognizeShortcutSubtitle" = "免登录即时识别环境音乐";

@@ -18,20 +18,53 @@ public enum KugouSongParser: Sendable {
 
     // MARK: - Image URL Sanitization
 
-    /// Normalizes Kugou image URLs:
-    /// - Replaces `{size}` template with requested dimension (`400` default);
+    /// Normalizes Kugou image URLs (aligned 1:1 with Android `imageUrl`):
+    /// - Rejects serialized JSON literals (`{...}` / `[...]`) and preserves `file:` URLs;
+    /// - Expands relative `custom/...` and `stdmusic/...` paths to `imge.kugou.com`;
+    /// - Replaces `{size}`, `{SIZE}`, `{param}` templates with requested dimension (`400` default);
     /// - Fixes known Kugou CDN typo `mobileservicebssdl.kugou.com` -> `mobileservice.bssdl.kugou.com`;
-    /// - Upgrades `http://` -> `https://` and normalizes protocol-relative `//...` URLs.
+    /// - Upgrades `http://` -> `https://` except multi-level `*.bssdl.kugou.com` / `*.bssdlbig.kugou.com`
+    ///   (which lack multi-level TLS certs and are explicitly whitelisted in `Info.plist` ATS exceptions).
     public static func imageUrl(_ raw: String?, size: Int = 400) -> String {
         guard let raw else { return "" }
-        var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !s.isEmpty, s.lowercased() != "null" else { return "" }
-        s = s.replacingOccurrences(of: "{size}", with: String(max(64, size)))
-        s = s.replacingOccurrences(of: "mobileservicebssdl.kugou.com", with: "mobileservice.bssdl.kugou.com")
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed.lowercased() != "null" else { return "" }
+        if trimmed.hasPrefix("{") || trimmed.hasPrefix("[") { return "" }
+        if trimmed.lowercased().hasPrefix("file:") { return trimmed }
+
+        let dim = String(max(64, size))
+        var s: String
+        if trimmed.lowercased().hasPrefix("custom/") {
+            let tail = trimmed.dropFirst("custom/".count).drop(while: { $0 == "/" })
+            s = "https://imge.kugou.com/custom/\(dim)/\(tail)"
+        } else if trimmed.lowercased().hasPrefix("stdmusic/") {
+            let tail = trimmed.dropFirst("stdmusic/".count).drop(while: { $0 == "/" })
+            s = "https://imge.kugou.com/stdmusic/\(dim)/\(tail)"
+        } else {
+            s = trimmed
+        }
+
+        s = s.replacingOccurrences(of: "{size}", with: dim)
+            .replacingOccurrences(of: "{SIZE}", with: dim)
+            .replacingOccurrences(of: "{param}", with: dim)
+            .replacingOccurrences(
+                of: "mobileservicebssdl.kugou.com",
+                with: "mobileservice.bssdl.kugou.com",
+                options: .caseInsensitive
+            )
+
         if s.hasPrefix("//") {
             s = "https:" + s
         } else if s.lowercased().hasPrefix("http://") {
-            s = "https://" + String(s.dropFirst(7))
+            let rest = String(s.dropFirst(7))
+            let host = rest.split(separator: "/", maxSplits: 1).first?
+                .split(separator: ":", maxSplits: 1).first?
+                .lowercased() ?? ""
+            let lacksMultiLevelTlsCert = host.hasSuffix(".bssdl.kugou.com")
+                || host.hasSuffix(".bssdlbig.kugou.com")
+            if !lacksMultiLevelTlsCert {
+                s = "https://" + rest
+            }
         }
         return s
     }
@@ -249,10 +282,22 @@ public enum KugouSongParser: Sendable {
     }
 
     public static func isShieldedPlaylistEntry(_ obj: KugouJSON) -> Bool {
-        if let shield = obj.number("is_shield") ?? obj.number("shield"), shield == 1 { return true }
-        if let status = obj.number("status"), status == 0 {
-            let h = obj.text("hash") ?? obj.obj("audio_info")?.text("hash") ?? ""
-            if h.isEmpty { return true }
+        let hasNoTrackMeta = (obj.text("hash") ?? "").isEmpty
+            && (obj.text("FileHash") ?? "").isEmpty
+            && (obj.text("name") ?? "").isEmpty
+            && (obj.text("songname") ?? "").isEmpty
+            && (obj.text("filename") ?? "").isEmpty
+        if hasNoTrackMeta {
+            if obj.number("shield") == 1 || obj.number("is_shield") == 1
+                || obj.int64("fileid") != nil || obj.int64("file_id") != nil {
+                return true
+            }
+        }
+        if let shield = obj.number("is_shield") ?? obj.number("shield"), shield == 1, hasNoTrackMeta {
+            return true
+        }
+        if let status = obj.number("status"), status == 0, hasNoTrackMeta {
+            return true
         }
         return false
     }
@@ -468,18 +513,47 @@ public enum KugouSongParser: Sendable {
         let mixSongId = albumAudioId > 0 ? String(albumAudioId) : (o.text("mixsongid") ?? (audioId > 0 ? String(audioId) : ""))
         let fileId = o.int64("fileid") ?? o.int64("file_id") ?? o.int64("id") ?? 0
 
-        // Privilege & Copyright
+        // Privilege & Copyright (aligned with Android MusicRepoSongParserAndShare.kt)
         let privilege = o.number("privilege")
             ?? o.number("Privilege")
             ?? audioInfo?.number("privilege")
             ?? transParam?.number("musicpack_advance")
             ?? 0
         let payType = o.number("pay_type") ?? o.number("PayType") ?? 0
-        let isVip = privilege == 10 || privilege == 8 || payType == 3
+        let failProcess = o.number("fail_process") ?? o.number("FailProcess") ?? 0
+        let topPublish = o.number("publish") ?? o.number("Publish") ?? o.number("is_publish") ?? 1
+        let relateGoods = o.objects("relate_goods")
+        let coreRelateGoods = relateGoods.filter { rg in
+            let rgInfo = rg.obj("info")
+            let lvl = rg.number("level") ?? rgInfo?.number("level") ?? -1
+            let q = (rg.text("quality") ?? rg.text("type") ?? rgInfo?.text("quality") ?? "").lowercased()
+            return (1 ... 6).contains(lvl) || ["128", "320", "flac", "high", "sq", "hires", "hi-res", "res"].contains(q)
+        }
+        let hasPlayableCoreTier = coreRelateGoods.contains { rg in
+            let rgInfo = rg.obj("info")
+            let isPub = (rg.number("publish") ?? rgInfo?.number("publish") ?? 1) != 0
+                && (rg.number("is_publish") ?? rgInfo?.number("is_publish") ?? 1) != 0
+            let p = rg.number("privilege") ?? rgInfo?.number("privilege") ?? -1
+            return isPub && (p == 0 || p == 8 || p == 10)
+        }
+        let allCoreTiersUnavailable = !coreRelateGoods.isEmpty && coreRelateGoods.allSatisfy { rg in
+            let rgInfo = rg.obj("info")
+            let isPub = (rg.number("publish") ?? rgInfo?.number("publish") ?? 1) != 0
+                && (rg.number("is_publish") ?? rgInfo?.number("is_publish") ?? 1) != 0
+            let p = rg.number("privilege") ?? rgInfo?.number("privilege") ?? -1
+            return !isPub || p == 5
+        }
+        let copyrightUnavailable: Bool = {
+            if topPublish == 0 || allCoreTiersUnavailable { return true }
+            if privilege == 5 && !hasPlayableCoreTier { return true }
+            if hasPlayableCoreTier { return false }
+            return o.number("old_cpy") == 0 && privilege == 0 && primaryHash.isEmpty
+        }()
+        let isVip = !copyrightUnavailable && (privilege == 10 || payType == 3 || failProcess == 4 || transParam?.number("pay_block_tpl") == 1)
         let isFreePart = o.number("is_free_part") == 1 || transParam?.number("display_rate") == 1
-        let copyrightUnavailable = privilege == 5 || (o.number("old_cpy") == 0 && privilege == 0 && primaryHash.isEmpty)
         let isOriginal = (o.number("is_original") == 1)
             || (o.number("IsOriginal") == 1)
+            || (transParam?.number("is_original") == 1)
             || (o.text("version_tag") == "原唱")
 
         // Available qualities

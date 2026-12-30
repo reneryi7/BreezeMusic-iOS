@@ -620,6 +620,7 @@ public final class LoginViewModel {
 
 public struct LoginSheetView: View {
     @Environment(\.breezeThemePalette) private var palette
+    @Environment(\.breezeIsEnglishUI) private var isEnglish
     @Environment(\.dismiss) private var dismiss
 
     @State private var viewModel: LoginViewModel
@@ -684,11 +685,11 @@ public struct LoginSheetView: View {
                     .frame(maxWidth: .infinity)
                 }
             }
-            .navigationTitle("登录酷狗账号")
+            .navigationTitle(breezeText("登录酷狗账号", "Sign In to Kugou", isEnglish: isEnglish))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("关闭") {
+                    Button(breezeText("关闭", "Close", isEnglish: isEnglish)) {
                         closeSheet()
                     }
                 }
@@ -1331,6 +1332,7 @@ public final class AccountManagementViewModel {
 
     public func switchAccount(toUserId userId: String) async {
         let context = await kugouClient.sessionManager.switchAccount(toUserId: userId)
+        await kugouClient.csccReporter.onAccountChanged()
         BreezeHaptics.selection()
         if context != nil {
             toastMessage = "已切换至当前账号"
@@ -1343,6 +1345,7 @@ public final class AccountManagementViewModel {
 
     public func removeAccount(userId: String) async {
         await kugouClient.sessionManager.removeAccount(userId: userId)
+        await kugouClient.csccReporter.onAccountChanged()
         BreezeHaptics.warning()
         toastMessage = "已从本机移除该账号凭据"
         onAccountChanged?()
@@ -1371,6 +1374,7 @@ public final class AccountManagementViewModel {
 
 public struct AccountManagementView: View {
     @Environment(\.breezeThemePalette) private var palette
+    @Environment(\.breezeIsEnglishUI) private var isEnglish
 
     @State private var viewModel: AccountManagementViewModel
     @State private var isShowingLoginSheet: Bool = false
@@ -1411,7 +1415,7 @@ public struct AccountManagementView: View {
     public var body: some View {
         ZStack(alignment: .bottom) {
             BreezeSettingsPageContainer(
-                title: "账号与设备管理",
+                title: breezeText("账号与设备管理", "Account & Devices", isEnglish: isEnglish),
                 showsBackButton: true,
                 trailing: {
                     HStack(spacing: 10) {
@@ -1427,7 +1431,7 @@ public struct AccountManagementView: View {
                                     .contentShape(Rectangle())
                             }
                             .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.90))
-                            .accessibilityLabel("概念版 VIP 中心")
+                            .accessibilityLabel(breezeText("概念版 VIP 中心", "Concept VIP Center", isEnglish: isEnglish))
                         }
 
                         Button {
@@ -1438,7 +1442,7 @@ public struct AccountManagementView: View {
                             HStack(spacing: 4) {
                                 Image(systemName: "plus")
                                     .font(.system(size: 13, weight: .bold))
-                                Text("添加")
+                                Text(breezeText("添加", "Add", isEnglish: isEnglish))
                                     .font(.system(size: 13, weight: .bold, design: .rounded))
                             }
                             .foregroundStyle(palette.brandPrimary)
@@ -1447,7 +1451,7 @@ public struct AccountManagementView: View {
                             .background(palette.brandPrimary.opacity(0.14), in: Capsule())
                         }
                         .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.93))
-                        .accessibilityLabel("添加账号")
+                        .accessibilityLabel(breezeText("添加账号", "Add Account", isEnglish: isEnglish))
                     }
                 }
             ) {
@@ -1539,6 +1543,10 @@ public struct AccountManagementView: View {
         .onDisappear {
             viewModel.stopObserving()
         }
+        .breezeLoginPrivacyShield(
+            title: "账号管理已隐私保护",
+            detail: "为保护您的酷狗账号、登录会话与在线设备详情，停止录屏或返回微风音乐后将自动恢复显示。"
+        )
     }
 
     // MARK: - Section 1: Saved Multi-Accounts (Borderless Card)

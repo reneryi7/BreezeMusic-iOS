@@ -306,6 +306,7 @@ public final class ArtistDetailViewModel {
 
 public struct ArtistDetailView: View {
     @Environment(\.breezeThemePalette) private var palette
+    @Environment(\.breezeIsEnglishUI) private var isEnglish
     @Environment(\.breezeAdaptiveLayout) private var adaptiveLayout
     @Environment(\.dismiss) private var dismiss
 
@@ -366,9 +367,9 @@ public struct ArtistDetailView: View {
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.88))
-                    .accessibilityLabel("返回")
+                    .accessibilityLabel(breezeText("返回", "Back", isEnglish: isEnglish))
 
-                    Text(viewModel.artist?.name ?? "歌手详情")
+                    Text(viewModel.artist?.name ?? breezeText("歌手详情", "Artist", isEnglish: isEnglish))
                         .font(.system(size: 19, weight: .heavy, design: .rounded))
                         .foregroundStyle(palette.textPrimary)
                         .lineLimit(1)
@@ -808,6 +809,22 @@ public struct ArtistDetailView: View {
 
 // MARK: - Album Detail ViewModel & View
 
+public enum AlbumTrackSortMode: String, CaseIterable, Identifiable, Sendable {
+    case trackOrder = "TRACK_ORDER"
+    case titleAZ = "TITLE_AZ"
+    case durationDesc = "DURATION_DESC"
+
+    public var id: String { rawValue }
+
+    public var label: String {
+        switch self {
+        case .trackOrder: return "专辑原序"
+        case .titleAZ: return "歌名 A-Z"
+        case .durationDesc: return "时长降序"
+        }
+    }
+}
+
 @Observable
 @MainActor
 public final class AlbumDetailViewModel {
@@ -821,10 +838,14 @@ public final class AlbumDetailViewModel {
     public private(set) var isLoading: Bool = false
     public private(set) var errorMessage: String?
     public private(set) var isCollected: Bool = false
+    public private(set) var commentCount: Int = 0
     public private(set) var toastMessage: String?
 
     public var searchQuery: String = ""
+    public var sortMode: AlbumTrackSortMode = .trackOrder
     public var isIntroExpanded: Bool = false
+    public var isSelectionMode: Bool = false
+    public var selectedKeys: Set<String> = []
 
     public init(albumId: String, kugouClient: KugouClient) {
         self.albumId = albumId
@@ -840,10 +861,49 @@ public final class AlbumDetailViewModel {
 
     public var filteredSongs: [Song] {
         let q = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !q.isEmpty else { return songs }
-        return songs.filter {
-            $0.title.localizedCaseInsensitiveContains(q) || $0.artist.localizedCaseInsensitiveContains(q)
+        let base: [Song]
+        if q.isEmpty {
+            base = songs
+        } else {
+            base = songs.filter {
+                $0.title.localizedCaseInsensitiveContains(q) || $0.artist.localizedCaseInsensitiveContains(q)
+            }
         }
+        switch sortMode {
+        case .trackOrder:
+            return base
+        case .titleAZ:
+            return base.sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
+        case .durationDesc:
+            return base.sorted { $0.durationMs > $1.durationMs }
+        }
+    }
+
+    public var selectedSongs: [Song] {
+        filteredSongs.filter { selectedKeys.contains(BreezeLibraryFormatters.selectionKey(for: $0)) }
+    }
+
+    public func toggleSelection(for song: Song) {
+        let key = BreezeLibraryFormatters.selectionKey(for: song)
+        if selectedKeys.contains(key) {
+            selectedKeys.remove(key)
+        } else {
+            selectedKeys.insert(key)
+        }
+    }
+
+    public func toggleSelectAll() {
+        let allKeys = Set(filteredSongs.map { BreezeLibraryFormatters.selectionKey(for: $0) })
+        if selectedKeys == allKeys {
+            selectedKeys.removeAll()
+        } else {
+            selectedKeys = allKeys
+        }
+    }
+
+    public func exitSelectionMode() {
+        isSelectionMode = false
+        selectedKeys.removeAll()
     }
 
     public func loadAlbum() async {
@@ -854,9 +914,20 @@ public final class AlbumDetailViewModel {
 
         async let detailTask = try? client.searchAndCatalog.fetchAlbumDetail(albumId: id)
         async let songsTask = try? client.searchAndCatalog.fetchAlbumSongsAll(albumId: id)
+        async let commentsTask = try? client.comments.fetchResourceComments(
+            targetType: .album,
+            resourceId: id,
+            sort: .hot,
+            page: 1,
+            pageSize: 1,
+            prefetchFloorPreviews: false
+        )
 
         let detail = await detailTask
         let fetchedSongs = await songsTask ?? []
+        if let commentRes = await commentsTask {
+            commentCount = max(0, commentRes.total)
+        }
 
         let firstSong = fetchedSongs.first
         if var d = detail {
@@ -914,6 +985,7 @@ public final class AlbumDetailViewModel {
 
 public struct AlbumDetailView: View {
     @Environment(\.breezeThemePalette) private var palette
+    @Environment(\.breezeIsEnglishUI) private var isEnglish
     @Environment(\.breezeAdaptiveLayout) private var adaptiveLayout
     @Environment(\.dismiss) private var dismiss
 
@@ -930,6 +1002,27 @@ public struct AlbumDetailView: View {
     public let onDownloadSong: ((Song) -> Void)?
 
     @State private var actionSheetSong: Song?
+    @State private var coverPalette = BreezeDetailCoverPaletteModel()
+    @State private var scrollOffsetPt: CGFloat = 0
+    @State private var showIntroPopup: Bool = false
+
+    private static let scrollSpaceName = "album_detail_scroll_space"
+    private static let dragSelectSpaceName = "album_detail_drag_select_space"
+
+    private var stageAccentColor: Color {
+        coverPalette.readableAccent(isDark: palette.isDark)
+    }
+
+    private var isTopBarScrolled: Bool {
+        scrollOffsetPt > 130
+    }
+
+    private var showCollapsedPlayPill: Bool {
+        !adaptiveLayout.useTwoPaneDetailLayout
+            && !viewModel.isSelectionMode
+            && scrollOffsetPt > 220
+            && !viewModel.filteredSongs.isEmpty
+    }
 
     public init(
         viewModel: AlbumDetailViewModel,
@@ -958,67 +1051,191 @@ public struct AlbumDetailView: View {
     }
 
     public var body: some View {
-        BreezeStageBackground {
-            VStack(spacing: 0) {
-                HStack(spacing: 10) {
-                    Button {
-                        BreezeHaptics.lightImpact()
-                        dismiss()
-                    } label: {
-                        Image(systemName: "chevron.left")
-                            .font(.system(size: 19, weight: .semibold))
-                            .foregroundStyle(palette.textPrimary)
-                            .frame(width: 44, height: 44, alignment: .leading)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.88))
-                    .accessibilityLabel("返回")
+        let orderedKeys = viewModel.filteredSongs.map { BreezeLibraryFormatters.selectionKey(for: $0) }
+        return BreezeStageBackground {
+            ZStack(alignment: .top) {
+                BreezeDetailAmbientHeaderWash(
+                    dominant: coverPalette.dominant,
+                    secondary: coverPalette.secondary,
+                    tertiary: coverPalette.tertiary,
+                    isDark: palette.isDark,
+                    maxHeight: 420
+                )
 
-                    Text(viewModel.album?.name ?? "专辑详情")
-                        .font(.system(size: 19, weight: .heavy, design: .rounded))
-                        .foregroundStyle(palette.textPrimary)
-                        .lineLimit(1)
+                ZStack(alignment: .bottom) {
+                    VStack(spacing: 0) {
+                        BreezeSeamlessTopBar(
+                            isScrolled: isTopBarScrolled && !adaptiveLayout.useTwoPaneDetailLayout,
+                            matchStageBackdrop: true,
+                            showScrolledDivider: true
+                        ) {
+                            HStack(spacing: 8) {
+                                Button {
+                                    BreezeHaptics.lightImpact()
+                                    dismiss()
+                                } label: {
+                                    Image(systemName: "chevron.left")
+                                        .font(.system(size: 19, weight: .semibold))
+                                        .foregroundStyle(palette.textPrimary)
+                                        .frame(width: 40, height: 42, alignment: .leading)
+                                        .contentShape(Rectangle())
+                                }
+                                .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.88))
+                                .accessibilityLabel(breezeText("返回", "Back", isEnglish: isEnglish))
 
-                    Spacer()
-                }
-                .padding(.horizontal, adaptiveLayout.horizontalContentPadding)
-                .padding(.top, 8)
-                .padding(.bottom, 6)
+                                BreezeDetailScrollRevealedMarqueeTitle(
+                                    title: viewModel.isSelectionMode
+                                        ? breezeText("已选 \(viewModel.selectedKeys.count) 首", "\(viewModel.selectedKeys.count) Selected", isEnglish: isEnglish)
+                                        : (viewModel.album?.name ?? breezeText("专辑详情", "Album", isEnglish: isEnglish)),
+                                    isVisible: viewModel.isSelectionMode || adaptiveLayout.useTwoPaneDetailLayout || isTopBarScrolled,
+                                    color: palette.textPrimary,
+                                    fontSize: 18
+                                )
+                                .frame(maxWidth: .infinity, alignment: .leading)
 
-                if adaptiveLayout.useTwoPaneDetailLayout {
-                    HStack(alignment: .top, spacing: 20) {
-                        ScrollView {
-                            albumHeroCard(centered: true)
-                                .padding(.bottom, 100)
-                        }
-                        .frame(width: 330)
+                                BreezeDetailTopBarCollapsedPlayPill(
+                                    isVisible: showCollapsedPlayPill,
+                                    accentSRGB: coverPalette.dominantSRGB
+                                ) {
+                                    let list = viewModel.filteredSongs
+                                    guard !list.isEmpty else { return }
+                                    onPlaySongs(list, 0)
+                                }
 
-                        ScrollView {
-                            LazyVStack(spacing: 10) {
-                                albumSearchBar
-                                albumTrackRows
+                                if !viewModel.songs.isEmpty {
+                                    Button {
+                                        BreezeHaptics.selection()
+                                        withAnimation(BreezeMotion.spatialSheetEnter) {
+                                            if viewModel.isSelectionMode {
+                                                viewModel.exitSelectionMode()
+                                            } else {
+                                                viewModel.isSelectionMode = true
+                                            }
+                                        }
+                                    } label: {
+                                        if viewModel.isSelectionMode {
+                                            Text(breezeText("完成", "Done", isEnglish: isEnglish))
+                                                .font(.system(size: 13.5, weight: .bold, design: .rounded))
+                                                .foregroundStyle(.white)
+                                                .padding(.horizontal, 13)
+                                                .padding(.vertical, 6)
+                                                .background(stageAccentColor, in: Capsule())
+                                        } else {
+                                            Image(systemName: "checklist")
+                                                .font(.system(size: 17, weight: .semibold))
+                                                .foregroundStyle(palette.textPrimary)
+                                                .frame(width: 34, height: 34)
+                                                .contentShape(Rectangle())
+                                        }
+                                    }
+                                    .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.90))
+                                    .accessibilityLabel(viewModel.isSelectionMode ? breezeText("完成多选", "Done Selecting", isEnglish: isEnglish) : breezeText("批量多选", "Select Multiple", isEnglish: isEnglish))
+                                }
                             }
-                            .padding(.bottom, 110)
+                            .padding(.horizontal, adaptiveLayout.horizontalContentPadding)
+                            .padding(.top, 8)
+                            .padding(.bottom, 6)
+                            .animation(.spring(duration: 0.28, bounce: 0.10), value: showCollapsedPlayPill)
                         }
-                        .frame(maxWidth: .infinity)
-                    }
-                    .padding(.horizontal, adaptiveLayout.horizontalContentPadding)
-                    .padding(.top, 4)
-                } else {
-                    ScrollView {
-                        LazyVStack(spacing: 12) {
-                            albumHeroCard(centered: false)
-                            albumSearchBar
-                            albumTrackRows
+
+                        if adaptiveLayout.useTwoPaneDetailLayout {
+                            HStack(alignment: .top, spacing: 20) {
+                                ScrollView {
+                                    albumHeroCard(centered: true)
+                                        .padding(.bottom, 100)
+                                }
+                                .frame(width: 336)
+
+                                ScrollViewReader { proxy in
+                                    ScrollView {
+                                        LazyVStack(spacing: 10) {
+                                            albumSearchBar
+                                            if viewModel.isSelectionMode && !viewModel.filteredSongs.isEmpty {
+                                                BreezeDragRangeSelectHintBanner(
+                                                    accentColor: stageAccentColor,
+                                                    selectedCount: viewModel.selectedKeys.count,
+                                                    totalCount: viewModel.filteredSongs.count
+                                                )
+                                            }
+                                            albumTrackRows
+                                        }
+                                        .padding(.bottom, viewModel.isSelectionMode ? 176 : 110)
+                                    }
+                                    .breezeDragRangeSelectHost(
+                                        isSelectionMode: viewModel.isSelectionMode,
+                                        orderedKeys: orderedKeys,
+                                        selectedKeys: viewModel.selectedKeys,
+                                        coordinateSpaceName: Self.dragSelectSpaceName,
+                                        scrollProxy: proxy,
+                                        onSelectionChanged: { next in
+                                            viewModel.selectedKeys = next
+                                        }
+                                    )
+                                }
+                                .frame(maxWidth: .infinity)
+                            }
+                            .padding(.horizontal, adaptiveLayout.horizontalContentPadding)
+                            .padding(.top, 4)
+                        } else {
+                            ScrollViewReader { proxy in
+                                ScrollView {
+                                    LazyVStack(spacing: 12) {
+                                        GeometryReader { geo in
+                                            let offset = max(0, -geo.frame(in: .named(Self.scrollSpaceName)).minY)
+                                            Color.clear.onChange(of: offset) { _, next in
+                                                scrollOffsetPt = next
+                                            }
+                                        }
+                                        .frame(height: 1)
+
+                                        albumHeroCard(centered: true)
+                                        albumSearchBar
+                                        if viewModel.isSelectionMode && !viewModel.filteredSongs.isEmpty {
+                                            BreezeDragRangeSelectHintBanner(
+                                                accentColor: stageAccentColor,
+                                                selectedCount: viewModel.selectedKeys.count,
+                                                totalCount: viewModel.filteredSongs.count
+                                            )
+                                        }
+                                        albumTrackRows
+                                    }
+                                    .padding(.horizontal, adaptiveLayout.horizontalContentPadding)
+                                    .padding(.top, 4)
+                                    .padding(.bottom, viewModel.isSelectionMode ? 186 : 120)
+                                }
+                                .coordinateSpace(name: Self.scrollSpaceName)
+                                .breezeDragRangeSelectHost(
+                                    isSelectionMode: viewModel.isSelectionMode,
+                                    orderedKeys: orderedKeys,
+                                    selectedKeys: viewModel.selectedKeys,
+                                    coordinateSpaceName: Self.dragSelectSpaceName,
+                                    scrollProxy: proxy,
+                                    onSelectionChanged: { next in
+                                        viewModel.selectedKeys = next
+                                    }
+                                )
+                                .refreshable {
+                                    await viewModel.loadAlbum()
+                                }
+                            }
                         }
-                        .padding(.horizontal, adaptiveLayout.horizontalContentPadding)
-                        .padding(.top, 4)
-                        .padding(.bottom, 120)
                     }
-                    .refreshable {
-                        await viewModel.loadAlbum()
+
+                    if viewModel.isSelectionMode {
+                        albumSelectionFloatingDock
+                            .padding(.horizontal, 16)
+                            .padding(.bottom, currentPlayingSong != nil ? 82 : 14)
+                            .transition(.move(edge: .bottom).combined(with: .opacity))
                     }
                 }
+
+                BreezeDetailIntroAnchoredOverlay(
+                    isPresented: $showIntroPopup,
+                    title: viewModel.album?.name ?? "专辑简介",
+                    subtitle: [viewModel.album?.artist, viewModel.album?.publishDate].compactMap { ($0?.isEmpty == false) ? $0 : nil }.joined(separator: " · "),
+                    introText: viewModel.album?.intro ?? "",
+                    accentColor: stageAccentColor
+                )
             }
         }
         .toolbar(.hidden, for: .navigationBar)
@@ -1026,6 +1243,14 @@ public struct AlbumDetailView: View {
             if viewModel.songs.isEmpty {
                 await viewModel.loadAlbum()
             }
+        }
+        .task(id: viewModel.effectiveCoverUrl) {
+            await coverPalette.loadIfNeeded(
+                coverURL: viewModel.effectiveCoverUrl,
+                fallbackDominant: palette.brandPrimarySRGB,
+                fallbackSecondary: palette.amberAccentSRGB,
+                fallbackTertiary: palette.violetAccentSRGB
+            )
         }
         .sheet(item: $actionSheetSong) { song in
             SongActionSheet(
@@ -1074,107 +1299,127 @@ public struct AlbumDetailView: View {
 
     private func albumHeroCard(centered: Bool) -> some View {
         let info = viewModel.album
-        return VStack(alignment: centered ? .center : .leading, spacing: 14) {
-            if centered {
+        let totalDur = BreezeDetailStageMath.formatTotalDurationLabel(durationsMs: viewModel.songs.map(\.durationMs))
+
+        return VStack(alignment: .center, spacing: 14) {
+            // Signature Transparent Acrylic Jewel Case + Iridescent Optical Disc (1:1 Android AlbumJewelCaseArtwork)
+            BreezeAlbumJewelCaseArtwork(
+                albumId: viewModel.albumId,
+                dominantSRGB: coverPalette.dominantSRGB,
+                secondarySRGB: coverPalette.secondarySRGB,
+                tertiarySRGB: coverPalette.tertiarySRGB,
+                caseSize: adaptiveLayout.useTwoPaneDetailLayout ? 148 : 156,
+                discSize: adaptiveLayout.useTwoPaneDetailLayout ? 138 : 146,
+                peekDistance: adaptiveLayout.useTwoPaneDetailLayout ? 58 : 64,
+                scrollOffsetPt: scrollOffsetPt
+            ) {
+                if let intro = info?.intro, !intro.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    withAnimation(.spring(duration: 0.28, bounce: 0.12)) {
+                        showIntroPopup = true
+                    }
+                }
+            } coverContent: {
                 BreezeLibraryArtworkView(
                     urlString: viewModel.effectiveCoverUrl,
-                    size: 180,
-                    cornerRadius: 18,
+                    size: adaptiveLayout.useTwoPaneDetailLayout ? 148 : 156,
+                    cornerRadius: 0,
                     fallbackSymbol: "opticaldisc",
                     targetPixelSize: 480
                 )
-                albumMetaBlock(info: info, centered: true)
-            } else {
-                HStack(alignment: .top, spacing: 14) {
-                    BreezeLibraryArtworkView(
-                        urlString: viewModel.effectiveCoverUrl,
-                        size: 112,
-                        cornerRadius: 16,
-                        fallbackSymbol: "opticaldisc",
-                        targetPixelSize: 320
-                    )
-                    VStack(alignment: .leading, spacing: 5) {
-                        albumMetaBlock(info: info, centered: false)
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                }
             }
+            .padding(.top, 4)
 
-            if let intro = info?.intro, !intro.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(intro)
-                        .breezeFont(.bodySmall)
-                        .foregroundStyle(palette.textSecondary)
-                        .lineLimit(viewModel.isIntroExpanded ? nil : 2)
-                    Button(viewModel.isIntroExpanded ? "收起简介" : "展开专辑简介") {
-                        withAnimation(BreezeMotion.categoryContent) {
-                            viewModel.isIntroExpanded.toggle()
+            VStack(spacing: 6) {
+                albumMetaBlock(info: info, centered: true, totalDurationLabel: totalDur)
+
+                if let intro = info?.intro, !intro.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    BreezeDetailIntroTeaserRow(
+                        introText: intro,
+                        accentColor: stageAccentColor
+                    ) {
+                        withAnimation(.spring(duration: 0.28, bounce: 0.12)) {
+                            showIntroPopup = true
                         }
                     }
-                    .breezeFont(.labelSmall)
-                    .foregroundStyle(palette.brandPrimary)
-                    .buttonStyle(.plain)
+                    .padding(.top, 2)
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
             }
 
-            HStack(spacing: 10) {
-                Button {
-                    let list = viewModel.filteredSongs
-                    guard !list.isEmpty else { return }
-                    BreezeHaptics.mediumImpact()
-                    onPlaySongs(list, 0)
-                } label: {
-                    Label("播放专辑 (\(viewModel.songs.count))", systemImage: "play.fill")
-                        .breezeFont(.labelLarge)
-                        .foregroundStyle(.white)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 10)
-                        .background(palette.brandPrimary, in: Capsule())
-                }
-                .buttonStyle(.plain)
-                .disabled(viewModel.filteredSongs.isEmpty)
+            // Primary Play All + Shuffle + Collect & Comment Badge Flanks
+            VStack(spacing: 10) {
+                HStack(spacing: 12) {
+                    BreezeDetailWidePrimaryPlayButton(
+                        label: "播放专辑（\(viewModel.songs.count)）",
+                        accentSRGB: coverPalette.dominantSRGB,
+                        secondaryAccentSRGB: coverPalette.secondarySRGB,
+                        isEnabled: !viewModel.filteredSongs.isEmpty,
+                        height: 46
+                    ) {
+                        let list = viewModel.filteredSongs
+                        guard !list.isEmpty else { return }
+                        onPlaySongs(list, 0)
+                    }
 
-                Button {
-                    viewModel.toggleCollectAlbum()
-                } label: {
-                    Image(systemName: viewModel.isCollected ? "heart.fill" : "heart")
-                        .font(.system(size: 17, weight: .bold))
-                        .foregroundStyle(viewModel.isCollected ? palette.coralAccent : palette.textPrimary)
-                        .frame(width: 42, height: 42)
-                        .background(palette.elevatedCardSurface, in: Circle())
+                    BreezeDetailShuffleIconButton(
+                        tint: stageAccentColor,
+                        size: 46,
+                        isEnabled: !viewModel.filteredSongs.isEmpty
+                    ) {
+                        let list = viewModel.filteredSongs.shuffled()
+                        guard !list.isEmpty else { return }
+                        onPlaySongs(list, 0)
+                    }
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel(viewModel.isCollected ? "取消收藏专辑" : "收藏专辑")
+                .frame(maxWidth: 320)
 
-                Button {
-                    BreezeHaptics.lightImpact()
-                    onOpenComments(ResourceCommentTarget(
-                        type: .album,
-                        resourceId: viewModel.albumId,
-                        title: info?.name ?? "专辑评论",
-                        subtitle: info?.artist ?? "",
-                        coverUrl: viewModel.effectiveCoverUrl
-                    ))
-                } label: {
-                    Image(systemName: "bubble.left.and.bubble.right.fill")
-                        .font(.system(size: 16, weight: .semibold))
-                        .foregroundStyle(palette.textPrimary)
-                        .frame(width: 42, height: 42)
-                        .background(palette.elevatedCardSurface, in: Circle())
+                HStack(spacing: 12) {
+                    BreezeDetailSoftFlankPillButton(
+                        icon: viewModel.isCollected ? "heart.fill" : "heart",
+                        label: viewModel.isCollected ? "已收藏" : "收藏专辑",
+                        tint: viewModel.isCollected ? palette.coralAccent : stageAccentColor,
+                        isActive: viewModel.isCollected
+                    ) {
+                        viewModel.toggleCollectAlbum()
+                    }
+
+                    BreezeDetailSoftFlankPillButton(
+                        icon: "bubble.left.and.bubble.right.fill",
+                        label: "专辑评论",
+                        badgeCount: viewModel.commentCount,
+                        tint: stageAccentColor
+                    ) {
+                        onOpenComments(ResourceCommentTarget(
+                            type: .album,
+                            resourceId: viewModel.albumId,
+                            title: info?.name ?? "专辑评论",
+                            subtitle: info?.artist ?? "",
+                            coverUrl: viewModel.effectiveCoverUrl
+                        ))
+                    }
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel("专辑评论")
+            }
+
+            if !adaptiveLayout.useTwoPaneDetailLayout {
+                Rectangle()
+                    .fill(palette.divider.opacity(0.45))
+                    .frame(height: 0.5)
+                    .padding(.top, 2)
             }
         }
-        .padding(16)
-        .background(palette.cardSurface, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+        .frame(maxWidth: .infinity)
+        .padding(adaptiveLayout.useTwoPaneDetailLayout ? 18 : 2)
+        .background {
+            if adaptiveLayout.useTwoPaneDetailLayout {
+                RoundedRectangle(cornerRadius: 26, style: .continuous)
+                    .fill(palette.cardSurface)
+            }
+        }
     }
 
     @ViewBuilder
-    private func albumMetaBlock(info: AlbumDetail?, centered: Bool) -> some View {
+    private func albumMetaBlock(info: AlbumDetail?, centered: Bool, totalDurationLabel: String = "") -> some View {
         Text(info?.name ?? "精选专辑")
-            .breezeFont(.headlineSmall)
+            .font(.system(size: 21, weight: .heavy, design: .rounded))
             .foregroundStyle(palette.textPrimary)
             .multilineTextAlignment(centered ? .center : .leading)
             .lineLimit(2)
@@ -1185,42 +1430,136 @@ public struct AlbumDetailView: View {
                     onOpenArtist(aid, artist)
                 }
             } label: {
-                Text(artist)
-                    .breezeFont(.titleSmall)
-                    .foregroundStyle(palette.amberAccent)
+                HStack(spacing: 4) {
+                    Text(artist)
+                        .font(.system(size: 14, weight: .bold))
+                        .foregroundStyle(stageAccentColor)
+                    if let aid = info?.artistId, !aid.isEmpty {
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 10, weight: .bold))
+                            .foregroundStyle(stageAccentColor.opacity(0.72))
+                    }
+                }
             }
             .buttonStyle(.plain)
         }
 
         let publishBits = [
-            info?.publishDate.isEmpty == false ? "发行：\(info!.publishDate)" : nil,
+            info?.publishDate.isEmpty == false ? info!.publishDate : nil,
             info?.company.isEmpty == false ? info!.company : nil,
-            info?.language.isEmpty == false ? info!.language : nil
+            info?.language.isEmpty == false ? info!.language : nil,
+            totalDurationLabel.isEmpty ? nil : totalDurationLabel
         ].compactMap { $0 }
         if !publishBits.isEmpty {
             Text(publishBits.joined(separator: " · "))
-                .breezeFont(.labelSmall)
+                .font(.system(size: 11.5, weight: .medium))
                 .foregroundStyle(palette.textSecondary)
                 .multilineTextAlignment(centered ? .center : .leading)
+                .lineLimit(2)
         }
     }
 
     private var albumSearchBar: some View {
         HStack(spacing: 8) {
-            Image(systemName: "magnifyingglass")
-                .foregroundStyle(palette.textTertiary)
-            TextField("筛选专辑内曲目", text: $viewModel.searchQuery)
-                .breezeFont(.bodySmall)
-            if !viewModel.searchQuery.isEmpty {
-                Button { viewModel.searchQuery = "" } label: {
-                    Image(systemName: "xmark.circle.fill").foregroundStyle(palette.textTertiary)
+            HStack(spacing: 8) {
+                Image(systemName: "magnifyingglass")
+                    .foregroundStyle(palette.textTertiary)
+                TextField("筛选专辑内曲目", text: $viewModel.searchQuery)
+                    .breezeFont(.bodySmall)
+                if !viewModel.searchQuery.isEmpty {
+                    Button { viewModel.searchQuery = "" } label: {
+                        Image(systemName: "xmark.circle.fill").foregroundStyle(palette.textTertiary)
+                    }
+                    .buttonStyle(.plain)
                 }
-                .buttonStyle(.plain)
             }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+            .background(palette.elevatedCardSurface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+
+            Menu {
+                ForEach(AlbumTrackSortMode.allCases) { mode in
+                    Button {
+                        BreezeHaptics.selection()
+                        viewModel.sortMode = mode
+                    } label: {
+                        if viewModel.sortMode == mode {
+                            Label(mode.label, systemImage: "checkmark")
+                        } else {
+                            Text(mode.label)
+                        }
+                    }
+                }
+            } label: {
+                Label(viewModel.sortMode.label, systemImage: "arrow.up.arrow.down")
+                    .breezeFont(.labelMedium)
+                    .foregroundStyle(viewModel.sortMode == .trackOrder ? palette.textPrimary : palette.brandPrimary)
+                    .padding(.horizontal, 11)
+                    .padding(.vertical, 8)
+                    .background(
+                        viewModel.sortMode == .trackOrder
+                            ? palette.elevatedCardSurface
+                            : palette.brandPrimary.opacity(palette.isDark ? 0.16 : 0.11),
+                        in: Capsule()
+                    )
+            }
+            .accessibilityLabel("专辑曲目排序")
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 8)
-        .background(palette.elevatedCardSurface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+    }
+
+    private var albumSelectionFloatingDock: some View {
+        let count = viewModel.selectedSongs.count
+        return BreezeFrostedSurface(variant: .floatingCapsule, cornerRadius: 24) {
+            HStack(spacing: 8) {
+                albumDockButton(icon: "checkmark.circle", label: "全选") {
+                    viewModel.toggleSelectAll()
+                }
+                albumDockButton(icon: "text.insert", label: "下一首", enabled: count > 0) {
+                    onPlayNext(viewModel.selectedSongs)
+                    viewModel.exitSelectionMode()
+                }
+                if let onAddToPlaylist {
+                    albumDockButton(icon: "text.badge.plus", label: "加歌单", enabled: count > 0) {
+                        onAddToPlaylist(viewModel.selectedSongs)
+                        viewModel.exitSelectionMode()
+                    }
+                }
+                if isMusicDownloadEnabled, let onDownloadSong {
+                    albumDockButton(icon: "arrow.down.circle", label: "下载", tint: palette.mintAccent, enabled: count > 0) {
+                        for s in viewModel.selectedSongs {
+                            onDownloadSong(s)
+                        }
+                        viewModel.exitSelectionMode()
+                    }
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 10)
+        }
+    }
+
+    private func albumDockButton(
+        icon: String,
+        label: String,
+        tint: Color? = nil,
+        enabled: Bool = true,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button {
+            BreezeHaptics.selection()
+            action()
+        } label: {
+            VStack(spacing: 4) {
+                Image(systemName: icon)
+                    .font(.system(size: 18, weight: .semibold))
+                Text(label)
+                    .breezeFont(.labelSmall)
+            }
+            .foregroundStyle(enabled ? (tint ?? palette.textPrimary) : palette.textTertiary)
+            .frame(maxWidth: .infinity)
+        }
+        .buttonStyle(.plain)
+        .disabled(!enabled)
     }
 
     @ViewBuilder
@@ -1240,34 +1579,51 @@ public struct AlbumDetailView: View {
         } else {
             let list = viewModel.filteredSongs
             ForEach(Array(list.enumerated()), id: \.element.id) { idx, song in
+                let selKey = BreezeLibraryFormatters.selectionKey(for: song)
                 BreezeSongItemRow(
                     song: song,
                     indexNumber: idx + 1,
                     isCurrentPlaying: BreezeLibraryFormatters.isSameSong(song, currentPlayingSong),
                     isPlaying: isPlaying,
-                    onTap: { onPlaySongs(list, idx) },
+                    isSelectionMode: viewModel.isSelectionMode,
+                    isSelected: viewModel.selectedKeys.contains(selKey),
+                    onTap: {
+                        if viewModel.isSelectionMode {
+                            viewModel.toggleSelection(for: song)
+                        } else {
+                            onPlaySongs(list, idx)
+                        }
+                    },
                     onMoreTap: { actionSheetSong = song }
                 )
+                .breezeDragRangeSelectRow(
+                    key: selKey,
+                    index: idx,
+                    coordinateSpaceName: Self.dragSelectSpaceName,
+                    enabled: viewModel.isSelectionMode
+                )
                 .contextMenu {
-                    Button("立即播放", systemImage: "play.fill") {
-                        onPlaySongs(list, idx)
-                    }
-                    Button("下一首播放", systemImage: "text.insert") {
-                        onPlayNext([song])
-                    }
-                    if let onAddToPlaylist {
-                        Button("添加到歌单", systemImage: "text.badge.plus") {
-                            onAddToPlaylist([song])
+                    if !viewModel.isSelectionMode {
+                        Button("立即播放", systemImage: "play.fill") {
+                            onPlaySongs(list, idx)
                         }
-                    }
-                    if !song.artistId.isEmpty {
-                        Button("查看歌手", systemImage: "person.wave.2") {
-                            onOpenArtist(song.artistId, song.artist)
+                        Button("下一首播放", systemImage: "text.insert") {
+                            onPlayNext([song])
                         }
-                    }
-                    if let onShareSong {
-                        Button("分享", systemImage: "square.and.arrow.up") {
-                            onShareSong(song)
+                        if let onAddToPlaylist {
+                            Button("添加到歌单", systemImage: "text.badge.plus") {
+                                onAddToPlaylist([song])
+                            }
+                        }
+                        if !song.artistId.isEmpty {
+                            Button("查看歌手", systemImage: "person.wave.2") {
+                                onOpenArtist(song.artistId, song.artist)
+                            }
+                        }
+                        if let onShareSong {
+                            Button("分享", systemImage: "square.and.arrow.up") {
+                                onShareSong(song)
+                            }
                         }
                     }
                 }

@@ -1462,17 +1462,20 @@ public struct AddToPlaylistSheet: View {
 
     public let songs: [Song]
     public let playlists: [Playlist]
+    public let roles: CoverColorRoles?
     public let onSelectPlaylist: (Playlist) -> Void
     public let onCreateNewPlaylist: () -> Void
 
     public init(
         songs: [Song],
         playlists: [Playlist],
+        roles: CoverColorRoles? = nil,
         onSelectPlaylist: @escaping (Playlist) -> Void,
         onCreateNewPlaylist: @escaping () -> Void
     ) {
         self.songs = songs
         self.playlists = playlists
+        self.roles = roles
         self.onSelectPlaylist = onSelectPlaylist
         self.onCreateNewPlaylist = onCreateNewPlaylist
     }
@@ -1486,6 +1489,12 @@ public struct AddToPlaylistSheet: View {
     }
 
     public var body: some View {
+        let accent = roles?.controlAccent ?? palette.brandPrimary
+        let rowBg: Color = {
+            guard let roles else { return palette.cardSurface }
+            return roles.isDark ? Color.white.opacity(0.08) : Color.white.opacity(0.84)
+        }()
+
         NavigationStack {
             List {
                 if let first = songs.first {
@@ -1510,7 +1519,7 @@ public struct AddToPlaylistSheet: View {
                                     .lineLimit(2)
                             }
                         }
-                        .listRowBackground(palette.cardSurface)
+                        .listRowBackground(rowBg)
                     }
                 }
 
@@ -1523,20 +1532,20 @@ public struct AddToPlaylistSheet: View {
                         HStack(spacing: 12) {
                             Image(systemName: "plus.square.fill")
                                 .font(.system(size: 24, weight: .semibold))
-                                .foregroundStyle(palette.brandPrimary)
+                                .foregroundStyle(accent)
                                 .frame(width: 44, height: 44)
-                                .background(palette.brandPrimary.opacity(0.14), in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+                                .background(accent.opacity(0.16), in: RoundedRectangle(cornerRadius: 11, style: .continuous))
                             VStack(alignment: .leading, spacing: 2) {
                                 Text("新建歌单")
                                     .breezeFont(.titleMedium)
-                                    .foregroundStyle(palette.brandPrimary)
+                                    .foregroundStyle(accent)
                                 Text("支持创建云端歌单或零云同步纯本地歌单")
                                     .breezeFont(.labelSmall)
                                     .foregroundStyle(palette.textSecondary)
                             }
                         }
                     }
-                    .listRowBackground(palette.cardSurface)
+                    .listRowBackground(rowBg)
                 }
 
                 Section("自建歌单与本地歌单") {
@@ -1544,7 +1553,7 @@ public struct AddToPlaylistSheet: View {
                         Text("暂无自建歌单，请先点击上方「新建歌单」")
                             .breezeFont(.bodyMedium)
                             .foregroundStyle(palette.textSecondary)
-                            .listRowBackground(palette.cardSurface)
+                            .listRowBackground(rowBg)
                     } else {
                         ForEach(eligiblePlaylists) { pl in
                             Button {
@@ -1577,13 +1586,19 @@ public struct AddToPlaylistSheet: View {
                                     Spacer()
                                 }
                             }
-                            .listRowBackground(palette.cardSurface)
+                            .listRowBackground(rowBg)
                         }
                     }
                 }
             }
             .scrollContentBackground(.hidden)
-            .background(palette.sheetSurface.ignoresSafeArea())
+            .background {
+                if let roles {
+                    roles.sheetBackgroundGradient.ignoresSafeArea()
+                } else {
+                    palette.sheetSurface.ignoresSafeArea()
+                }
+            }
             .navigationTitle("添加到歌单")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

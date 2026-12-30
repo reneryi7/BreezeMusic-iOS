@@ -5,6 +5,33 @@ import WidgetKit
 
 // MARK: - Interactive Playback & Shortcut Intents (Shared Between Main App & Widget Extension)
 
+/// Coordinates command handoff from Widget / Live Activity / Control Center intents to the main app
+/// and awaits command consumption before returning `.result()`, preventing premature iOS background
+/// process suspension before playback state and shared App Group snapshots settle.
+private enum BreezeInteractiveIntentAwaiter {
+    static let pollIntervalNanoseconds: UInt64 = 45_000_000      // 45ms
+    static let maxPollIterations: Int = 26                        // ~1.17s cap
+    static let postConsumeSettleNanoseconds: UInt64 = 60_000_000  // 60ms for snapshot write
+
+    static func dispatchAndAwaitCompletion(
+        action: BreezeWidgetControlAction,
+        source: String = "widget_intent"
+    ) async {
+        let bridge = BreezeAppGroupBridge.shared
+        let command = bridge.enqueueWidgetCommand(action, source: source)
+
+        for _ in 0 ..< maxPollIterations {
+            if !bridge.hasPendingWidgetCommand(id: command.id) {
+                try? await Task.sleep(nanoseconds: postConsumeSettleNanoseconds)
+                break
+            }
+            try? await Task.sleep(nanoseconds: pollIntervalNanoseconds)
+        }
+
+        WidgetCenter.shared.reloadAllTimelines()
+    }
+}
+
 /// Shared interactive intents invoked from Home Screen Widgets, Lock Screen Widgets,
 /// iOS 18 Control Center controls, and Dynamic Island / Lock Screen Live Activities.
 /// Compiled into both `BreezeMusic` and `BreezeWidgets` so `AudioPlaybackIntent` actions
@@ -19,8 +46,7 @@ struct BreezeTogglePlayIntent: AudioPlaybackIntent {
     init() {}
 
     func perform() async throws -> some IntentResult {
-        BreezeAppGroupBridge.shared.enqueueWidgetCommand(.playPause, source: "widget_intent")
-        WidgetCenter.shared.reloadAllTimelines()
+        await BreezeInteractiveIntentAwaiter.dispatchAndAwaitCompletion(action: .playPause)
         return .result()
     }
 }
@@ -34,8 +60,7 @@ struct BreezeNextTrackIntent: AudioPlaybackIntent {
     init() {}
 
     func perform() async throws -> some IntentResult {
-        BreezeAppGroupBridge.shared.enqueueWidgetCommand(.next, source: "widget_intent")
-        WidgetCenter.shared.reloadAllTimelines()
+        await BreezeInteractiveIntentAwaiter.dispatchAndAwaitCompletion(action: .next)
         return .result()
     }
 }
@@ -49,8 +74,7 @@ struct BreezePreviousTrackIntent: AudioPlaybackIntent {
     init() {}
 
     func perform() async throws -> some IntentResult {
-        BreezeAppGroupBridge.shared.enqueueWidgetCommand(.previous, source: "widget_intent")
-        WidgetCenter.shared.reloadAllTimelines()
+        await BreezeInteractiveIntentAwaiter.dispatchAndAwaitCompletion(action: .previous)
         return .result()
     }
 }
@@ -64,8 +88,7 @@ struct BreezeToggleFavoriteIntent: AudioPlaybackIntent {
     init() {}
 
     func perform() async throws -> some IntentResult {
-        BreezeAppGroupBridge.shared.enqueueWidgetCommand(.toggleFavorite, source: "widget_intent")
-        WidgetCenter.shared.reloadAllTimelines()
+        await BreezeInteractiveIntentAwaiter.dispatchAndAwaitCompletion(action: .toggleFavorite)
         return .result()
     }
 }
@@ -79,8 +102,7 @@ struct BreezeCyclePlayModeIntent: AudioPlaybackIntent {
     init() {}
 
     func perform() async throws -> some IntentResult {
-        BreezeAppGroupBridge.shared.enqueueWidgetCommand(.cycleMode, source: "widget_intent")
-        WidgetCenter.shared.reloadAllTimelines()
+        await BreezeInteractiveIntentAwaiter.dispatchAndAwaitCompletion(action: .cycleMode)
         return .result()
     }
 }

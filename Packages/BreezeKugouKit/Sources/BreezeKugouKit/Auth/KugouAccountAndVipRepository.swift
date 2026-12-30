@@ -4,12 +4,12 @@ import BreezeCore
 // MARK: - KugouAccountAndVipRepository
 
 /// Unified repository handling:
-/// 1. Account detail & avatar refresh (`/v1/get_union_info` + fallback);
+/// 1. Account detail & avatar refresh (`POST /v3/get_my_info` -> `/usercenter.kugou.com/v3/get_my_info` -> `POST /v1/get_my_userinfo`);
 /// 2. Concept Edition daily VIP status, single-day dual claim/upgrade, and monthly records;
-/// 3. Dual-channel Standard (`1005`) / Concept (`3116`) listening grade calibration (`/v2/get_grade_info`).
+/// 3. Multi-channel listening grade calibration (`/v4/get_grade_info` AES+RSA + `POST /v2/get_grade_info` 3116/1005 + `/v3/get_my_info` + `/v1/get_my_userinfo`).
 public actor KugouAccountAndVipRepository {
     private static let standardAppID = 1005
-    private static let standardClientVer = 12369
+    private static let standardClientVer = 20489
 
     private let transport: KugouTransport
     private let sessionManager: KugouSessionManager
@@ -27,41 +27,106 @@ public actor KugouAccountAndVipRepository {
         self.verificationCoordinator = verificationCoordinator
     }
 
-    // MARK: - Account Profile Detail
+    // MARK: - Account Profile Detail (3-Tier Official Channels Aligned with Android AccountRepository.kt)
 
     public func fetchAccountProfile(expectedContext: AccountContext? = nil) async throws -> AccountProfile {
         try await sessionManager.authenticated(expectedContext: expectedContext) { session in
-            let resp = try await self.transport.callAdvanced(
-                path: "/v1/get_union_info",
-                session: session,
-                query: [
-                    "userid": session.userId,
-                    "token": session.token
-                ],
-                host: "https://gateway.kugou.com",
-                method: "GET",
-                headers: ["x-router": "usercenter.kugou.com"],
-                sign: true,
-                includeDefaultParams: true,
-                idempotent: true
-            )
-            try resp.throwIfInvalidSession()
+            let dev = await self.sessionManager.deviceIdentity()
+            let nowSec = Int64(Date().timeIntervalSince1970)
+            let uidNum = Int64(session.userId) ?? 0
+            let rsaP = try KugouSigner.rsaEncryptRaw(
+                KugouJSON.object([
+                    "token": .string(session.token),
+                    "clienttime": .int(nowSec)
+                ]).toJSONString(),
+                useStandardKey: false
+            ).uppercased()
 
-            let node = resp.data.obj("data") ?? resp.data
-            let nickname = node.text("nickname")
-                ?? node.text("username")
-                ?? node.text("user_name")
-                ?? "酷狗用户_\(session.userId)"
-            let avatar = KugouSongParser.imageUrl(
-                node.text("pic")
-                    ?? node.text("user_pic")
-                    ?? node.text("avatar")
-                    ?? node.text("head_img")
-            )
-            let profile = AccountProfile(userId: session.userId, nickname: nickname, avatarUrl: avatar)
+            let v3Body: KugouJSON = .object([
+                "visit_time": .int(nowSec),
+                "usertype": .int(1),
+                "p": .string(rsaP),
+                "userid": .int(uidNum)
+            ])
+
+            let primaryResp: KugouApiResponse?
+            do {
+                primaryResp = try await self.transport.callAdvanced(
+                    path: "/v3/get_my_info",
+                    session: session,
+                    query: ["plat": "1"],
+                    body: v3Body,
+                    host: KugouTransport.defaultGatewayHost,
+                    method: "POST",
+                    headers: ["x-router": "usercenter.kugou.com"],
+                    sign: true,
+                    includeDefaultParams: true,
+                    device: dev,
+                    idempotent: true
+                )
+            } catch {
+                if let apiErr = error as? KugouApiError, apiErr.isInvalidSession { throw apiErr }
+                primaryResp = nil
+            }
+            if let primaryResp, primaryResp.isInvalidSession {
+                try primaryResp.requireSuccess()
+            }
+
+            let resolvedResp: KugouApiResponse
+            if let primaryResp, primaryResp.success {
+                resolvedResp = primaryResp
+            } else {
+                let fallbackResp = try? await self.transport.callAdvanced(
+                    path: "/usercenter.kugou.com/v3/get_my_info",
+                    session: session,
+                    query: ["plat": "1"],
+                    body: v3Body,
+                    host: KugouTransport.defaultGatewayHost,
+                    method: "POST",
+                    sign: true,
+                    includeDefaultParams: true,
+                    device: dev,
+                    idempotent: true
+                )
+                if let fallbackResp {
+                    try fallbackResp.throwIfInvalidSession()
+                }
+                if let fallbackResp, fallbackResp.success {
+                    resolvedResp = fallbackResp
+                } else if let relationNode = try await self.queryRelationUserInfo(session: session, device: dev, useStandard: false)
+                    ?? (try await self.queryRelationUserInfo(session: session, device: dev, useStandard: true)) {
+                    let profile = Self.parseProfile(from: relationNode, userId: session.userId)
+                    await self.sessionManager.updateProfile(profile)
+                    return profile
+                } else if let primaryResp {
+                    resolvedResp = try primaryResp.requireSuccess(fallback: "获取个人资料失败")
+                } else if let fallbackResp {
+                    resolvedResp = try fallbackResp.requireSuccess(fallback: "获取个人资料失败")
+                } else {
+                    throw KugouApiError(message: "个人资料加载失败")
+                }
+            }
+
+            let node = resolvedResp.data.obj("data") ?? resolvedResp.data
+            let profile = Self.parseProfile(from: node, userId: session.userId)
             await self.sessionManager.updateProfile(profile)
             return profile
         }
+    }
+
+    private static func parseProfile(from node: KugouJSON, userId: String) -> AccountProfile {
+        let nickname = node.text("nickname")
+            ?? node.text("user_name")
+            ?? node.text("username")
+            ?? "酷狗用户_\(userId)"
+        let avatar = KugouSongParser.imageUrl(
+            node.text("pic")
+                ?? node.text("avatar")
+                ?? node.text("user_pic")
+                ?? node.text("head")
+                ?? node.text("head_img")
+        )
+        return AccountProfile(userId: userId, nickname: nickname, avatarUrl: avatar)
     }
 
     // MARK: - Concept Edition VIP Status & Daily Dual Renewal
@@ -110,7 +175,6 @@ public actor KugouAccountAndVipRepository {
         }
     }
 
-    /// Queries the current month's daily Concept Edition VIP claim records.
     public func fetchMonthVipRecords(expectedContext: AccountContext? = nil) async throws -> [VipDayRecord] {
         try await sessionManager.authenticated(expectedContext: expectedContext) { session in
             let resp = try await self.transport.callAdvanced(
@@ -139,7 +203,6 @@ public actor KugouAccountAndVipRepository {
         }
     }
 
-    /// Claims today's primary Concept Edition VIP (`/youth/v1/recharge/receive_vip_listen_song`).
     public func claimDailyVip(expectedContext: AccountContext? = nil) async throws -> VipClaimResult {
         try await sessionManager.authenticated(expectedContext: expectedContext) { session in
             let resp = try await self.transport.callAdvanced(
@@ -171,7 +234,6 @@ public actor KugouAccountAndVipRepository {
         }
     }
 
-    /// Claims today's secondary Concept Edition VIP upgrade renewal (`/youth/v1/recharge/upgrade_vip_reward`).
     public func claimDailyVipUpgrade(expectedContext: AccountContext? = nil) async throws -> VipClaimResult {
         try await sessionManager.authenticated(expectedContext: expectedContext) { session in
             let resp = try await self.transport.callAdvanced(
@@ -200,8 +262,6 @@ public actor KugouAccountAndVipRepository {
         }
     }
 
-    /// Runs the full single-day dual Concept Edition VIP renewal sequence (primary claim + upgrade renewal)
-    /// and updates `completedDay` in `KugouSessionManager` once done.
     public func ensureTodayVipClaimed(expectedContext: AccountContext? = nil) async throws -> VipClaimResult {
         let primary = try await claimDailyVip(expectedContext: expectedContext)
         if primary.outcome == .needsVerification || primary.outcome == .failed {
@@ -229,7 +289,7 @@ public actor KugouAccountAndVipRepository {
         return primary
     }
 
-    // MARK: - Dual-Channel Listening Grade Calibration (/v2/get_grade_info)
+    // MARK: - 4-Channel Listening Grade Calibration (/v4 + /v2 3116/1005 + /v3/get_my_info + /v1/get_my_userinfo)
 
     public func resolveStandardClientLocalDiffSec(userId: String, rawServerSeconds: Int64) -> Int64 {
         let previous = cachedLocalDiffByUser[userId] ?? 0
@@ -239,8 +299,6 @@ public actor KugouAccountAndVipRepository {
         return cachedLocalDiffByUser[userId] ?? 0
     }
 
-    /// Queries `/v2/get_grade_info` across Standard (`appid=1005`) and Concept (`appid=3116`) channels
-    /// and returns a calibrated `ListeningGradeInfo`.
     public func fetchUserGradeInfo(
         dSec: Int64? = nil,
         diffSec: Int64? = nil,
@@ -248,37 +306,100 @@ public actor KugouAccountAndVipRepository {
     ) async throws -> ListeningGradeInfo {
         try await sessionManager.authenticated(expectedContext: expectedContext) { session in
             let dev = await self.sessionManager.deviceIdentity()
+            let isReport = (dSec ?? 0) > 0 && (diffSec ?? 0) > 0
 
-            // Try Concept channel (3116) and Standard channel (1005) concurrently for authoritative duration calibration
-            async let conceptResp = try? self.queryGradeChannel(
+            async let v4Task: KugouJSON? = await self.queryV4GradeCascade(
                 session: session,
                 device: dev,
-                appID: KugouSigner.appID,
-                clientVersion: KugouSigner.clientVersion,
-                salt: KugouSigner.androidSalt,
                 dSec: dSec,
-                diffSec: diffSec
+                diffSec: diffSec,
+                isReport: isReport
             )
-            async let standardResp = try? self.queryGradeChannel(
+            async let v2LiteTask: KugouJSON? = await self.queryV2GradeCascade(
                 session: session,
                 device: dev,
-                appID: Self.standardAppID,
-                clientVersion: Self.standardClientVer,
-                salt: KugouSigner.standardSalt,
+                useStandardApp: false,
                 dSec: dSec,
-                diffSec: diffSec
+                diffSec: diffSec,
+                isReport: isReport
             )
+            async let v2StdTask: KugouJSON? = await self.queryV2GradeCascade(
+                session: session,
+                device: dev,
+                useStandardApp: true,
+                dSec: dSec,
+                diffSec: diffSec,
+                isReport: isReport
+            )
+            async let myInfoTask: KugouJSON? = isReport
+                ? nil
+                : (try? await self.queryMyInfoLite(session: session, device: dev))
+            async let relationTask: KugouJSON? = isReport
+                ? nil
+                : (try? await self.queryRelationUserInfo(session: session, device: dev, useStandard: false))
 
-            let concept = await conceptResp
-            let standard = await standardResp
+            let v4Node = await v4Task
+            let v2LiteNode = await v2LiteTask
+            let v2StdNode = await v2StdTask
+            let myInfoNode = await myInfoTask
+            let relationNode = await relationTask
 
-            guard let chosen = Self.selectBestGradeInfo(concept: concept, standard: standard) else {
-                throw KugouApiError(message: "未能获取听歌等级信息")
+            let parsedCandidates: [ListeningGradeInfo] = [v4Node, v2StdNode, v2LiteNode]
+                .compactMap { $0 }
+                .compactMap { Self.parseGradeNode($0) }
+
+            let profileMinutes = [myInfoNode, relationNode].compactMap { $0 }.flatMap { node -> [Int64] in
+                [
+                    node.int64("r_duration"),
+                    node.int64("duration"),
+                    node.int64("dura_With_M"),
+                    node.int64("listen_duration"),
+                    node.int64("user_duration")
+                ].compactMap { $0 }
+            }.max() ?? 0
+
+            let profileLevel = [myInfoNode, relationNode].compactMap { $0 }.flatMap { node -> [Int] in
+                [
+                    node.number("user_grade"),
+                    node.number("user_y_grade"),
+                    node.number("p_grade"),
+                    node.number("grade")
+                ].compactMap { $0 }
+            }.max() ?? 0
+
+            if let best = Self.selectBestGradeInfo(from: parsedCandidates, profileMinutes: profileMinutes, profileLevel: profileLevel) {
+                if best.totalListenSeconds > 0 {
+                    await self.recordObservedSeconds(userId: session.userId, seconds: best.totalListenSeconds)
+                }
+                return best
             }
-            if chosen.totalListenSeconds > 0 {
-                await self.recordObservedSeconds(userId: session.userId, seconds: chosen.totalListenSeconds)
+
+            if profileMinutes > 0 || profileLevel > 0 {
+                let totalSec = profileMinutes * 60
+                let computed = ListeningGradeInfo.computeLevelProgressAndRemain(
+                    level: profileLevel,
+                    totalMinutes: profileMinutes,
+                    totalSeconds: totalSec > 0 ? totalSec : nil,
+                    score: profileMinutes,
+                    nextScore: 0,
+                    currentBaseScore: 0,
+                    remainSecondsFromServer: 0
+                )
+                return ListeningGradeInfo(
+                    level: max(0, profileLevel),
+                    score: max(0, profileMinutes),
+                    totalListenMinutes: max(0, profileMinutes),
+                    todayListenMinutes: 0,
+                    nextLevelScore: 0,
+                    currentBaseScore: 0,
+                    progressPercent: computed.progressPercent,
+                    totalListenSeconds: max(0, totalSec),
+                    nextLevelRemainMinutes: computed.remainMinutes,
+                    rawServerDsec: max(0, totalSec)
+                )
             }
-            return chosen
+
+            throw KugouApiError(message: "未能获取听歌等级信息")
         }
     }
 
@@ -289,53 +410,307 @@ public actor KugouAccountAndVipRepository {
         }
     }
 
-    private func queryGradeChannel(
-        session: KugouSession,
-        device: DeviceIdentity,
-        appID: Int,
-        clientVersion: Int,
-        salt: String,
-        dSec: Int64?,
-        diffSec: Int64?
-    ) async throws -> ListeningGradeInfo? {
+    private func queryMyInfoLite(session: KugouSession, device: DeviceIdentity) async throws -> KugouJSON? {
         let nowSec = Int64(Date().timeIntervalSince1970)
-        var query: [String: String] = [
-            "appid": String(appID),
-            "clientver": String(clientVersion),
-            "clienttime": String(nowSec),
-            "mid": device.mid,
-            "uuid": "-",
-            "dfid": device.dfid.isEmpty ? "-" : device.dfid,
-            "userid": session.userId,
-            "token": session.token
-        ]
-        if let dSec, dSec >= 0 { query["d_sec"] = String(dSec) }
-        if let diffSec, diffSec >= 0 { query["diff_sec"] = String(diffSec) }
-
+        let uidNum = Int64(session.userId) ?? 0
+        let rsaP = try KugouSigner.rsaEncryptRaw(
+            KugouJSON.object(["token": .string(session.token), "clienttime": .int(nowSec)]).toJSONString(),
+            useStandardKey: false
+        ).uppercased()
         let resp = try await transport.callAdvanced(
-            path: "/v2/get_grade_info",
+            path: "/v3/get_my_info",
             session: session,
-            query: query,
+            query: ["plat": "1"],
+            body: .object([
+                "visit_time": .int(nowSec),
+                "usertype": .int(1),
+                "p": .string(rsaP),
+                "userid": .int(uidNum)
+            ]),
             host: KugouTransport.defaultGatewayHost,
-            method: "GET",
+            method: "POST",
             headers: ["x-router": "usercenter.kugou.com"],
             sign: true,
-            webSign: false,
-            signSalt: salt,
-            includeDefaultParams: false,
+            includeDefaultParams: true,
             device: device,
             idempotent: true
         )
         try resp.throwIfInvalidSession()
-        guard resp.success else { return nil }
+        return resp.success ? (resp.data.obj("data") ?? resp.data) : nil
+    }
 
-        let d = resp.data
-        let level = d.number("level") ?? d.number("grade") ?? 0
+    private func queryRelationUserInfo(
+        session: KugouSession,
+        device: DeviceIdentity,
+        useStandard: Bool
+    ) async throws -> KugouJSON? {
+        let nowSec = Int64(Date().timeIntervalSince1970)
+        let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
+        let appId = useStandard ? Self.standardAppID : KugouSigner.appID
+        let clientVer = useStandard ? Self.standardClientVer : KugouSigner.clientVersion
+        let key = useStandard
+            ? KugouSigner.paramsKeyStandard(clientTime: nowMs, appID: appId, clientVersion: clientVer)
+            : KugouSigner.paramsKey(clientTime: nowMs)
+        let pkMs = try KugouSigner.rsaEncryptRaw(
+            KugouJSON.object(["clienttime": .int(nowMs), "token": .string(session.token)]).toJSONString(),
+            useStandardKey: useStandard
+        ).uppercased()
+
+        let bodyObj: KugouJSON = .object([
+            "p": .string(pkMs),
+            "appid": .int(Int64(appId)),
+            "mid": .string(device.mid),
+            "clientver": .int(Int64(clientVer)),
+            "source": .int(0),
+            "clienttime": .int(nowMs),
+            "uuid": .string("-"),
+            "userid": .int(Int64(session.userId) ?? 0),
+            "key": .string(key)
+        ])
+        let bodyStr = bodyObj.toJSONString(sortedKeys: true)
+
+        var query: [String: String] = [:]
+        if useStandard {
+            query = [
+                "dfid": device.dfid.isEmpty ? "-" : device.dfid,
+                "mid": device.mid,
+                "uuid": "-",
+                "appid": String(appId),
+                "clientver": String(clientVer),
+                "clienttime": String(nowSec),
+                "token": session.token,
+                "userid": session.userId
+            ]
+            query["signature"] = KugouSigner.signature(query, body: bodyStr, web: false, salt: KugouSigner.standardSalt)
+        }
+
+        let resp = try await transport.callAdvanced(
+            path: "/v1/get_my_userinfo",
+            session: session,
+            query: query,
+            rawBodyString: bodyStr,
+            host: KugouTransport.defaultGatewayHost,
+            method: "POST",
+            headers: ["x-router": "relation.user.kugou.com"],
+            sign: !useStandard,
+            includeDefaultParams: !useStandard,
+            device: device,
+            idempotent: true
+        )
+        try resp.throwIfInvalidSession()
+        return resp.success ? (resp.data.obj("data") ?? resp.data) : nil
+    }
+
+    private func queryV4GradeCascade(
+        session: KugouSession,
+        device: DeviceIdentity,
+        dSec: Int64?,
+        diffSec: Int64?,
+        isReport: Bool
+    ) async -> KugouJSON? {
+        func callV4(useStandardApp: Bool, viaGateway: Bool) async -> KugouJSON? {
+            do {
+                let nowSec = Int64(Date().timeIntervalSince1970)
+                let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
+                let uidNum = Int64(session.userId) ?? 0
+                let v4AppId = useStandardApp ? String(Self.standardAppID) : String(KugouSigner.appID)
+                let v4ClientVer = useStandardApp ? String(Self.standardClientVer) : String(KugouSigner.clientVersion)
+                let v4Salt = useStandardApp ? KugouSigner.standardSalt : KugouSigner.androidSalt
+                let reqDsec = isReport ? (dSec ?? 0) : 0
+                let reqDiffSec = isReport ? (diffSec ?? 0) : 0
+                let md5Val = KugouSigner.md5("\(reqDsec)\(reqDiffSec)11")
+
+                let aesSeed = KugouSigner.random(16)
+                let seedMd5 = KugouSigner.md5(aesSeed)
+                let paramsPlain = KugouJSON.object([
+                    "userid": .int(uidNum),
+                    "token": .string(session.token),
+                    "user_type": .int(29),
+                    "user_y_type": .int(1),
+                    "md5": .string(md5Val)
+                ]).toJSONString()
+                let paramsEnc = try KugouSigner.aesHex(
+                    paramsPlain,
+                    key: String(seedMd5.prefix(32)),
+                    iv: String(seedMd5.dropFirst(16).prefix(16))
+                )
+                let pk = try KugouSigner.rsaEncryptRaw(
+                    KugouJSON.object(["clienttime_ms": .int(nowMs), "key": .string(aesSeed)]).toJSONString(),
+                    useStandardKey: useStandardApp
+                ).uppercased()
+
+                let v4Body: KugouJSON = .object([
+                    "plat": .int(1),
+                    "userid": .int(uidNum),
+                    "clienttime_ms": .int(nowMs),
+                    "type": .int(0),
+                    "d_sec": .int(reqDsec),
+                    "diff_sec": .int(reqDiffSec),
+                    "y_type": .int(1),
+                    "m_type": .int(1),
+                    "pk": .string(pk),
+                    "params": .string(paramsEnc),
+                    "medal": .bool(true)
+                ])
+                let v4BodyStr = v4Body.toJSONString(sortedKeys: true)
+
+                var query: [String: String] = [
+                    "appid": v4AppId,
+                    "clienttime": String(nowSec),
+                    "clientver": v4ClientVer,
+                    "dfid": device.dfid.isEmpty ? "-" : device.dfid,
+                    "mid": device.mid,
+                    "userid": session.userId,
+                    "uuid": device.guid.isEmpty ? "-" : device.guid
+                ]
+                query["signature"] = KugouSigner.signature(query, body: v4BodyStr, web: false, salt: v4Salt)
+
+                var headers: [String: String] = [
+                    "Content-Type": "application/json; charset=UTF-8",
+                    "User-Agent": "Android15-1070-\(v4ClientVer)-201-0-get_user_grade_info-wifi",
+                    "KG-DEVID": device.mid,
+                    "KG-CLIENTTIMEMS": String(nowMs),
+                    "KG-RC": "1"
+                ]
+                if viaGateway {
+                    headers["x-router"] = "userinfoservice.kugou.com"
+                }
+
+                let resp = try await transport.callAdvanced(
+                    path: "/v4/get_grade_info",
+                    session: session,
+                    query: query,
+                    rawBodyString: v4BodyStr,
+                    host: viaGateway ? KugouTransport.defaultGatewayHost : "https://userinfoservice.kugou.com",
+                    method: "POST",
+                    headers: headers,
+                    sign: false,
+                    includeDefaultParams: false,
+                    device: device,
+                    idempotent: !isReport
+                )
+                let st = resp.data.number("status") ?? resp.status
+                let ec = resp.data.number("error_code") ?? resp.code
+                if st == 1 && (ec == nil || ec == 0) {
+                    return resp.data.obj("data") ?? resp.data
+                }
+                return nil
+            } catch {
+                return nil
+            }
+        }
+
+        if let r = await callV4(useStandardApp: false, viaGateway: false) { return r }
+        if let r = await callV4(useStandardApp: false, viaGateway: true) { return r }
+        return await callV4(useStandardApp: true, viaGateway: false)
+    }
+
+    private func queryV2GradeCascade(
+        session: KugouSession,
+        device: DeviceIdentity,
+        useStandardApp: Bool,
+        dSec: Int64?,
+        diffSec: Int64?,
+        isReport: Bool
+    ) async -> KugouJSON? {
+        func callV2(reportMode: Bool, includeTokenInQueryP: Bool) async -> KugouJSON? {
+            do {
+                let nowSec = Int64(Date().timeIntervalSince1970)
+                let uidNum = Int64(session.userId) ?? 0
+                let v2AppId = useStandardApp ? String(Self.standardAppID) : String(KugouSigner.appID)
+                let v2ClientVer = useStandardApp ? Self.standardClientVer : 10597
+                let v2Salt = useStandardApp ? KugouSigner.standardSalt : KugouSigner.androidSalt
+                let key = KugouSigner.md5("\(v2AppId)\(v2Salt)\(v2ClientVer)\(nowSec)")
+
+                let pInner: KugouJSON
+                if reportMode {
+                    let md5Val = KugouSigner.md5("\(dSec ?? 0)\(diffSec ?? 0)00")
+                    pInner = .object(["token": .string(session.token), "md5": .string(md5Val)])
+                } else if includeTokenInQueryP {
+                    pInner = .object(["clienttime": .int(nowSec), "token": .string(session.token), "userid": .int(uidNum)])
+                } else {
+                    pInner = .object(["clienttime": .int(nowSec), "userid": .int(uidNum)])
+                }
+                let p = try KugouSigner.rsaEncryptRaw(pInner.toJSONString(), useStandardKey: useStandardApp).uppercased()
+
+                var bodyMap: [String: KugouJSON] = [
+                    "mid": .string(device.mid),
+                    "type": .int(1),
+                    "uuid": .string(device.guid.isEmpty ? "-" : device.guid),
+                    "userid": .int(uidNum),
+                    "p": .string(p),
+                    "appid": .string(v2AppId),
+                    "clientver": .string(String(v2ClientVer)),
+                    "clienttime": .int(nowSec),
+                    "key": .string(key)
+                ]
+                if reportMode {
+                    bodyMap["d_sec"] = .int(dSec ?? 0)
+                    bodyMap["diff_sec"] = .int(diffSec ?? 0)
+                    bodyMap["y_type"] = .int(0)
+                    bodyMap["m_type"] = .int(0)
+                }
+
+                let tHash = String(format: "%07x", Int(Date().timeIntervalSince1970 * 1000) & 0x0FFF_FFFF)
+                let headers: [String: String] = [
+                    "Content-Type": "text/plain; charset=ISO-8859-1",
+                    "User-Agent": "Android15-1070-\(v2ClientVer)-201-0-get_user_grade_info-wifi",
+                    "KG-THash": tHash,
+                    "KG-Rec": "1",
+                    "KG-RC": "1",
+                    "x-router": "userinfo.user.kugou.com"
+                ]
+
+                let resp = try await transport.callAdvanced(
+                    path: "/v2/get_grade_info",
+                    session: session,
+                    query: ["dfid": device.dfid.isEmpty ? "-" : device.dfid],
+                    body: .object(bodyMap),
+                    host: KugouTransport.defaultGatewayHost,
+                    method: "POST",
+                    headers: headers,
+                    sign: false,
+                    includeDefaultParams: false,
+                    device: device,
+                    idempotent: !reportMode
+                )
+                let st = resp.data.number("status") ?? resp.status
+                let ec = resp.data.number("error_code") ?? resp.code
+                if st == 1 && (ec == nil || ec == 0) {
+                    return resp.data.obj("data") ?? resp.data
+                }
+                return nil
+            } catch {
+                return nil
+            }
+        }
+
+        if useStandardApp {
+            if isReport {
+                if let r = await callV2(reportMode: true, includeTokenInQueryP: false) { return r }
+            }
+            return await callV2(reportMode: false, includeTokenInQueryP: false)
+        } else {
+            if let r = await callV2(reportMode: isReport, includeTokenInQueryP: false) { return r }
+            if !isReport {
+                return await callV2(reportMode: false, includeTokenInQueryP: true)
+            }
+            return nil
+        }
+    }
+
+    private static func parseGradeNode(_ d: KugouJSON) -> ListeningGradeInfo? {
+        let level = d.number("level") ?? d.number("grade") ?? d.number("user_grade") ?? d.number("p_grade") ?? 0
         let rawSec = d.int64("d_sec")
             ?? d.int64("listen_time")
             ?? d.int64("total_time")
+            ?? d.int64("total_sec")
             ?? 0
-        let totalMins = d.int64("total_minutes") ?? (rawSec > 0 ? rawSec / 60 : 0)
+        let totalMins = d.int64("total_minutes")
+            ?? d.int64("r_duration")
+            ?? (rawSec > 0 ? rawSec / 60 : 0)
+        guard level > 0 || rawSec > 0 || totalMins > 0 else { return nil }
+
         let todayMins = d.int64("today_minutes") ?? ((d.int64("today_time") ?? 0) / 60)
         let score = d.int64("score") ?? totalMins
         let nextScore = d.int64("next_level_score") ?? d.int64("next_score") ?? 0
@@ -360,25 +735,46 @@ public actor KugouAccountAndVipRepository {
             nextLevelScore: max(0, nextScore),
             currentBaseScore: max(0, baseScore),
             progressPercent: computed.progressPercent,
-            totalListenSeconds: max(0, rawSec),
+            totalListenSeconds: max(0, rawSec > 0 ? rawSec : totalMins * 60),
             nextLevelRemainMinutes: computed.remainMinutes,
             rawServerDsec: max(0, rawSec)
         )
     }
 
     private static func selectBestGradeInfo(
-        concept: ListeningGradeInfo?,
-        standard: ListeningGradeInfo?
+        from candidates: [ListeningGradeInfo],
+        profileMinutes: Int64,
+        profileLevel: Int
     ) -> ListeningGradeInfo? {
-        switch (concept, standard) {
-        case (nil, nil): return nil
-        case let (c?, nil): return c
-        case let (nil, s?): return s
-        case let (c?, s?):
-            // Prefer the channel reporting higher authoritative listening seconds or level
-            if s.totalListenSeconds > c.totalListenSeconds { return s }
-            if c.totalListenSeconds > s.totalListenSeconds { return c }
-            return s.level >= c.level ? s : c
+        guard var best = candidates.max(by: { lhs, rhs in
+            if lhs.totalListenSeconds != rhs.totalListenSeconds {
+                return lhs.totalListenSeconds < rhs.totalListenSeconds
+            }
+            return lhs.level < rhs.level
+        }) else {
+            return nil
         }
+
+        if profileMinutes > best.totalListenMinutes {
+            let newSec = max(best.totalListenSeconds, profileMinutes * 60)
+            let effLevel = max(best.level, profileLevel)
+            let computed = ListeningGradeInfo.computeLevelProgressAndRemain(
+                level: effLevel,
+                totalMinutes: profileMinutes,
+                totalSeconds: newSec,
+                score: max(best.score, profileMinutes),
+                nextScore: best.nextLevelScore,
+                currentBaseScore: best.currentBaseScore,
+                remainSecondsFromServer: 0
+            )
+            best.level = effLevel
+            best.totalListenMinutes = profileMinutes
+            best.totalListenSeconds = newSec
+            best.progressPercent = computed.progressPercent
+            best.nextLevelRemainMinutes = computed.remainMinutes
+        } else if profileLevel > best.level {
+            best.level = profileLevel
+        }
+        return best
     }
 }

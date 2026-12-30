@@ -6,6 +6,7 @@ import SwiftUI
 /// 「每日推荐」独立详情页（30 首精准对齐 · 7 天官方历史 / 10 天本地快照切换 · 自动黑名单过滤 · iPad 横屏双栏自适应）。
 public struct DailyRecommendView: View {
     @Environment(\.breezeThemePalette) private var palette
+    @Environment(\.breezeIsEnglishUI) private var isEnglish
     @Environment(\.breezeAdaptiveLayout) private var adaptiveLayout
     @Environment(\.breezeBottomContentInset) private var bottomContentInset
     @Environment(\.accessibilityReduceMotion) private var reducedMotion
@@ -20,11 +21,52 @@ public struct DailyRecommendView: View {
     public var onSongMoreClick: (Song) -> Void
 
     @State private var isScrolled: Bool = false
+    @State private var scrollOffsetPt: CGFloat = 0
     @State private var refreshSpinCount: Int = 0
     @State private var collectedNotice: String?
+    @State private var coverPalette = BreezeDetailCoverPaletteModel(
+        fallbackDominant: SRGBColor(rgbHex: 0xFF6B6B),
+        fallbackSecondary: SRGBColor(rgbHex: 0xFF9F68),
+        fallbackTertiary: SRGBColor(rgbHex: 0x6C8CFF)
+    )
 
     private static let topAnchorId = "daily_recommend_top_anchor"
     private static let scrollCoordinateSpaceName = "daily_recommend_scroll_space"
+    private static let englishMonthAbbrs = [
+        "JAN", "FEB", "MAR", "APR", "MAY", "JUN",
+        "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"
+    ]
+
+    private var stageAccentColor: Color {
+        coverPalette.readableAccent(isDark: palette.isDark)
+    }
+
+    private var activeMonthAbbr: String {
+        let monthIdx = (Int(activeDateComponents.month) ?? 1) - 1
+        if monthIdx >= 0 && monthIdx < Self.englishMonthAbbrs.count {
+            return Self.englishMonthAbbrs[monthIdx]
+        }
+        return "MIX"
+    }
+
+    private var totalDurationLabel: String {
+        BreezeDetailStageMath.formatTotalDurationLabel(durationsMs: activeSongs.map(\.durationMs))
+    }
+
+    private var dailyEyebrowText: String {
+        var bits = ["DAILY MIX"]
+        if !activeSongs.isEmpty { bits.append(breezeText("\(activeSongs.count) 首", "\(activeSongs.count) tracks", isEnglish: isEnglish)) }
+        if !totalDurationLabel.isEmpty { bits.append(totalDurationLabel) }
+        return bits.joined(separator: " · ")
+    }
+
+    private var showTopBarTitle: Bool {
+        adaptiveLayout.useTwoPaneDetailLayout || scrollOffsetPt > 150
+    }
+
+    private var showCollapsedPlayPill: Bool {
+        !adaptiveLayout.useTwoPaneDetailLayout && scrollOffsetPt > 225 && !activeSongs.isEmpty
+    }
 
     public init(
         viewModel: DiscoverViewModel,
@@ -89,25 +131,35 @@ public struct DailyRecommendView: View {
 
     public var body: some View {
         BreezeStageBackground {
-            ZStack {
-                VStack(spacing: 0) {
-                    topHeaderBar
-                    contentArea
-                }
+            ZStack(alignment: .top) {
+                BreezeDetailAmbientHeaderWash(
+                    dominant: coverPalette.dominant,
+                    secondary: coverPalette.secondary,
+                    tertiary: coverPalette.tertiary,
+                    isDark: palette.isDark,
+                    maxHeight: 420
+                )
 
-                if let toast = collectedNotice ?? viewModel.toastMessage {
-                    VStack {
-                        Spacer()
-                        Text(toast)
-                            .font(.system(size: 13, weight: .semibold))
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 16)
-                            .padding(.vertical, 10)
-                            .background(Color.black.opacity(0.76), in: Capsule())
-                            .padding(.bottom, max(24, bottomContentInset + 4))
+                ZStack {
+                    VStack(spacing: 0) {
+                        topHeaderBar
+                        contentArea
                     }
-                    .allowsHitTesting(false)
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
+
+                    if let toast = collectedNotice ?? viewModel.toastMessage {
+                        VStack {
+                            Spacer()
+                            Text(toast)
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 16)
+                                .padding(.vertical, 10)
+                                .background(Color.black.opacity(0.76), in: Capsule())
+                                .padding(.bottom, max(24, bottomContentInset + 4))
+                        }
+                        .allowsHitTesting(false)
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                    }
                 }
             }
         }
@@ -123,6 +175,14 @@ public struct DailyRecommendView: View {
             async let historyTask: Void = viewModel.loadDailyHistoryEntries(force: false)
             _ = await (dailyTask, historyTask)
         }
+        .task(id: activeSongs.first?.coverUrl ?? "") {
+            await coverPalette.loadIfNeeded(
+                coverURL: activeSongs.first?.coverUrl,
+                fallbackDominant: SRGBColor(rgbHex: 0xFF6B6B),
+                fallbackSecondary: SRGBColor(rgbHex: 0xFF9F68),
+                fallbackTertiary: palette.brandPrimarySRGB
+            )
+        }
         .onDisappear {
             if viewModel.selectedDailyHistory != nil {
                 Task { @MainActor in
@@ -132,75 +192,80 @@ public struct DailyRecommendView: View {
         }
     }
 
-    // MARK: - Top Navigation Bar (Borderless Android Parity)
+    // MARK: - Top Navigation Bar (Seamless Stage TopBar + Width-Decoupled Marquee + Collapsed Play Pill)
 
     private var topHeaderBar: some View {
-        HStack(spacing: 10) {
-            Button {
-                BreezeHaptics.selection()
-                if let onBack {
-                    onBack()
-                } else {
-                    dismiss()
+        let heroTitle = isHistoryMode
+            ? breezeText("历史日推 · \(activeDateDisplayLabel)", "Past Daily · \(activeDateDisplayLabel)", isEnglish: isEnglish)
+            : breezeText("今日推荐", "Daily Mix", isEnglish: isEnglish)
+        return BreezeSeamlessTopBar(
+            isScrolled: isScrolled && !adaptiveLayout.useTwoPaneDetailLayout,
+            matchStageBackdrop: true,
+            showScrolledDivider: true
+        ) {
+            HStack(spacing: 8) {
+                Button {
+                    BreezeHaptics.selection()
+                    if let onBack {
+                        onBack()
+                    } else {
+                        dismiss()
+                    }
+                } label: {
+                    Image(systemName: "chevron.left")
+                        .font(.system(size: 19, weight: .semibold))
+                        .foregroundStyle(palette.textPrimary)
+                        .frame(width: 40, height: 42, alignment: .leading)
+                        .contentShape(Rectangle())
                 }
-            } label: {
-                Image(systemName: "chevron.left")
-                    .font(.system(size: 19, weight: .semibold))
-                    .foregroundStyle(palette.textPrimary)
-                    .frame(width: 44, height: 44, alignment: .leading)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.88))
-            .accessibilityLabel("返回")
-            .accessibilityIdentifier("breeze.daily.back")
+                .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.88))
+                .accessibilityLabel(breezeText("返回", "Back", isEnglish: isEnglish))
+                .accessibilityIdentifier("breeze.daily.back")
 
-            VStack(alignment: .leading, spacing: 1) {
-                Text(isHistoryMode ? "历史日推" : "每日推荐")
-                    .font(.system(size: 19, weight: .heavy, design: .rounded))
-                    .foregroundStyle(palette.textPrimary)
-                    .lineLimit(1)
-                if isHistoryMode {
-                    Text(activeDateDisplayLabel)
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(palette.coralAccent)
-                        .lineLimit(1)
-                }
-            }
-
-            Spacer(minLength: 6)
-
-            if !viewModel.dailyHistoryEntries.isEmpty {
-                dateHistoryMenuButton
-            }
-
-            Button {
-                BreezeHaptics.lightImpact()
-                refreshSpinCount += 1
-                Task {
-                    await performRefresh()
-                }
-            } label: {
-                BreezeFluidRefreshIcon(
-                    tint: palette.coralAccent,
-                    isRefreshing: isBusy,
-                    spinTrigger: refreshSpinCount,
-                    size: 19
+                BreezeDetailScrollRevealedMarqueeTitle(
+                    title: heroTitle,
+                    isVisible: showTopBarTitle,
+                    color: palette.textPrimary,
+                    fontSize: 18
                 )
-                .frame(width: 36, height: 36)
-                .contentShape(Rectangle())
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+                BreezeDetailTopBarCollapsedPlayPill(
+                    isVisible: showCollapsedPlayPill,
+                    accentSRGB: coverPalette.dominantSRGB
+                ) {
+                    playAllSongs()
+                }
+
+                if !viewModel.dailyHistoryEntries.isEmpty {
+                    dateHistoryMenuButton
+                }
+
+                Button {
+                    BreezeHaptics.lightImpact()
+                    refreshSpinCount += 1
+                    Task {
+                        await performRefresh()
+                    }
+                } label: {
+                    BreezeFluidRefreshIcon(
+                        tint: stageAccentColor,
+                        isRefreshing: isBusy,
+                        spinTrigger: refreshSpinCount,
+                        size: 18.5
+                    )
+                    .frame(width: 34, height: 34)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.88))
+                .disabled(isBusy)
+                .accessibilityLabel(breezeText("刷新每日推荐", "Refresh Daily Mix", isEnglish: isEnglish))
             }
-            .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.88))
-            .disabled(isBusy)
-            .accessibilityLabel("刷新每日推荐")
+            .padding(.horizontal, adaptiveLayout.horizontalContentPadding)
+            .padding(.top, 8)
+            .padding(.bottom, 8)
+            .animation(.spring(duration: 0.28, bounce: 0.10), value: showCollapsedPlayPill)
         }
-        .padding(.horizontal, adaptiveLayout.horizontalContentPadding)
-        .padding(.top, 8)
-        .padding(.bottom, 10)
-        .background(
-            isScrolled
-                ? palette.surface.opacity(palette.isDark ? 0.90 : 0.94)
-                : Color.clear
-        )
     }
 
     private var dateHistoryMenuButton: some View {
@@ -274,34 +339,49 @@ public struct DailyRecommendView: View {
 
     private var twoPanePadLayout: some View {
         HStack(alignment: .top, spacing: 24) {
-            // Left Fixed Cover & Summary Board
+            // Left Fixed Cover & Summary Board (3-Card Stage + Frosted Glass Date Stamp)
             ScrollView(.vertical, showsIndicators: false) {
-                VStack(spacing: 18) {
-                    DiscoverStaggeredThreeCovers(
-                        songs: Array(activeSongs.prefix(3)),
-                        primarySize: 116,
-                        secondarySize: 98,
-                        tertiarySize: 84
-                    )
-                    .padding(.top, 8)
-
-                    HStack(alignment: .firstTextBaseline, spacing: 4) {
-                        Text(activeDateComponents.day)
-                            .font(.system(size: 44, weight: .black).monospacedDigit())
-                            .foregroundStyle(palette.coralAccent)
-                        Text("/ \(activeDateComponents.month)")
-                            .font(.system(size: 19, weight: .bold).monospacedDigit())
-                            .foregroundStyle(palette.textSecondary)
+                VStack(spacing: 16) {
+                    BreezeDailyThreeCardStageArtwork(
+                        coverURLs: activeSongs.prefix(3).map(\.coverUrl),
+                        monthAbbr: activeMonthAbbr,
+                        dayText: activeDateComponents.day,
+                        accentColor: coverPalette.dominant,
+                        primarySize: 154,
+                        wingSize: 114,
+                        wingOffsetX: 48,
+                        scrollProgress: 0
+                    ) { url, size, corner in
+                        DiscoverArtworkView(
+                            urlString: url,
+                            size: size,
+                            cornerRadius: corner,
+                            fallbackIcon: "music.note",
+                            fallbackTint: stageAccentColor
+                        )
                     }
+                    .padding(.top, 6)
 
-                    Text(
-                        isHistoryMode
-                            ? "历史日推回溯 · \(activeDateDisplayLabel)"
-                            : "循着你的听歌轨迹 · 每日 0:00 焕新"
-                    )
-                    .font(.system(size: 12.5, weight: .medium))
-                    .foregroundStyle(palette.textSecondary)
-                    .multilineTextAlignment(.center)
+                    VStack(spacing: 5) {
+                        Text(dailyEyebrowText)
+                            .font(.system(size: 11, weight: .heavy, design: .rounded).monospacedDigit())
+                            .tracking(0.8)
+                            .foregroundStyle(stageAccentColor)
+
+                        Text(isHistoryMode ? "历史日推 · \(activeDateDisplayLabel)" : "今日推荐")
+                            .font(.system(size: 21, weight: .heavy, design: .rounded))
+                            .foregroundStyle(palette.textPrimary)
+                            .multilineTextAlignment(.center)
+
+                        Text(
+                            isHistoryMode
+                                ? "回溯 \(activeDateDisplayLabel) 的专属推荐"
+                                : "循着你的听歌轨迹 · 每日 0:00 焕新"
+                        )
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(palette.textSecondary)
+                        .multilineTextAlignment(.center)
+                    }
 
                     if !isHistoryMode && viewModel.dailyFilteredOutCount > 0 {
                         filteredHardBlockPill
@@ -380,10 +460,19 @@ public struct DailyRecommendView: View {
                             .id(Self.topAnchorId)
                             .background(
                                 GeometryReader { geo in
-                                    Color.clear.preference(
-                                        key: DailyScrollOffsetPreferenceKey.self,
-                                        value: geo.frame(in: .named(Self.scrollCoordinateSpaceName)).minY
-                                    )
+                                    let offset = max(0, -geo.frame(in: .named(Self.scrollCoordinateSpaceName)).minY)
+                                    Color.clear
+                                        .preference(
+                                            key: DailyScrollOffsetPreferenceKey.self,
+                                            value: -offset
+                                        )
+                                        .onChange(of: offset) { _, next in
+                                            scrollOffsetPt = next
+                                            let crossed = next > 40
+                                            if crossed != isScrolled {
+                                                isScrolled = crossed
+                                            }
+                                        }
                                 }
                             )
 
@@ -441,61 +530,84 @@ public struct DailyRecommendView: View {
     // MARK: - Subviews
 
     private var compactOpenHeroHeader: some View {
-        HStack(alignment: .center, spacing: 18) {
-            DiscoverStaggeredThreeCovers(
-                songs: Array(activeSongs.prefix(3)),
-                primarySize: 88,
-                secondarySize: 76,
-                tertiarySize: 64
-            )
+        let heroProgress = Double(min(max(scrollOffsetPt, 0), 300) / 300.0)
+        return VStack(spacing: 12) {
+            // Centered 3-Card Stage + Frosted Glass Calendar Stamp (1:1 Android DailyCenteredAlbumStageArtwork)
+            BreezeDailyThreeCardStageArtwork(
+                coverURLs: activeSongs.prefix(3).map(\.coverUrl),
+                monthAbbr: activeMonthAbbr,
+                dayText: activeDateComponents.day,
+                accentColor: coverPalette.dominant,
+                primarySize: 166,
+                wingSize: 122,
+                wingOffsetX: 56,
+                scrollProgress: heroProgress
+            ) { url, size, corner in
+                DiscoverArtworkView(
+                    urlString: url,
+                    size: size,
+                    cornerRadius: corner,
+                    fallbackIcon: "music.note",
+                    fallbackTint: stageAccentColor
+                )
+            }
 
-            VStack(alignment: .leading, spacing: 6) {
-                HStack(alignment: .firstTextBaseline, spacing: 4) {
-                    Text(activeDateComponents.day)
-                        .font(.system(size: 38, weight: .black).monospacedDigit())
-                        .foregroundStyle(palette.coralAccent)
-                    Text("/ \(activeDateComponents.month)")
-                        .font(.system(size: 16, weight: .bold).monospacedDigit())
-                        .foregroundStyle(palette.textSecondary)
-                }
+            VStack(spacing: 5) {
+                Text(dailyEyebrowText)
+                    .font(.system(size: 11, weight: .heavy, design: .rounded).monospacedDigit())
+                    .tracking(0.9)
+                    .foregroundStyle(stageAccentColor)
+
+                Text(isHistoryMode ? "历史日推 · \(activeDateDisplayLabel)" : "今日推荐")
+                    .font(.system(size: 23, weight: .heavy, design: .rounded))
+                    .foregroundStyle(palette.textPrimary)
+                    .multilineTextAlignment(.center)
 
                 Text(
                     isHistoryMode
-                        ? "历史日推 · \(activeDateDisplayLabel)"
-                        : "循着你的听歌轨迹 · 每日 0:00 更新"
+                        ? "回溯 \(activeDateComponents.month) 月 \(activeDateComponents.day) 日的专属推荐"
+                        : "循着你的听歌轨迹 · 每日 0:00 焕新"
                 )
-                .font(.system(size: 12, weight: .medium))
+                .font(.system(size: 12.5, weight: .medium))
                 .foregroundStyle(palette.textSecondary)
-                .lineLimit(2)
-
-                actionButtonsStack(fullWidth: false)
-                    .padding(.top, 4)
+                .multilineTextAlignment(.center)
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
+
+            actionButtonsStack(fullWidth: false)
+                .padding(.top, 4)
+
+            Rectangle()
+                .fill(palette.divider.opacity(0.45))
+                .frame(height: 0.5)
+                .padding(.top, 4)
         }
-        .padding(.vertical, 6)
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 2)
     }
 
     @ViewBuilder
     private func actionButtonsStack(fullWidth: Bool) -> some View {
         if fullWidth {
             VStack(spacing: 10) {
-                Button {
-                    playAllSongs()
-                } label: {
-                    HStack(spacing: 6) {
-                        Image(systemName: "play.fill")
-                            .font(.system(size: 13.5, weight: .bold))
-                        Text("播放全部（\(activeSongs.count)）")
-                            .font(.system(size: 14, weight: .heavy))
+                HStack(spacing: 10) {
+                    BreezeDetailWidePrimaryPlayButton(
+                        label: "播放全部（\(activeSongs.count)）",
+                        accentSRGB: coverPalette.dominantSRGB,
+                        secondaryAccentSRGB: coverPalette.secondarySRGB,
+                        isEnabled: !activeSongs.isEmpty,
+                        height: 46
+                    ) {
+                        playAllSongs()
                     }
-                    .foregroundStyle(.white)
-                    .frame(maxWidth: .infinity)
-                    .frame(height: 44)
-                    .background(palette.coralAccent, in: RoundedRectangle(cornerRadius: 15, style: .continuous))
+
+                    BreezeDetailShuffleIconButton(
+                        tint: stageAccentColor,
+                        size: 46,
+                        isEnabled: !activeSongs.isEmpty
+                    ) {
+                        shufflePlaySongs()
+                    }
                 }
-                .buttonStyle(.plain)
-                .disabled(activeSongs.isEmpty)
 
                 Button {
                     collectAllAction()
@@ -506,65 +618,56 @@ public struct DailyRecommendView: View {
                         Text("收藏全部歌曲")
                             .font(.system(size: 13.5, weight: .bold))
                     }
-                    .foregroundStyle(palette.coralAccent)
+                    .foregroundStyle(stageAccentColor)
                     .frame(maxWidth: .infinity)
                     .frame(height: 40)
                     .background(
-                        palette.coralAccent.opacity(palette.isDark ? 0.16 : 0.11),
-                        in: RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        stageAccentColor.opacity(palette.isDark ? 0.16 : 0.11),
+                        in: Capsule()
                     )
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.95))
                 .disabled(activeSongs.isEmpty)
             }
         } else {
             HStack(spacing: 12) {
-                Button {
+                BreezeDetailWidePrimaryPlayButton(
+                    label: "播放全部",
+                    accentSRGB: coverPalette.dominantSRGB,
+                    secondaryAccentSRGB: coverPalette.secondarySRGB,
+                    isEnabled: !activeSongs.isEmpty,
+                    height: 48
+                ) {
                     playAllSongs()
-                } label: {
-                    HStack(spacing: 8) {
-                        ZStack {
-                            Circle()
-                                .fill(palette.coralAccent)
-                                .frame(width: 36, height: 36)
-                                .shadow(color: palette.coralAccent.opacity(0.32), radius: 7, x: 0, y: 3)
-                            Image(systemName: "play.fill")
-                                .font(.system(size: 13.5, weight: .bold))
-                                .foregroundStyle(.white)
-                                .offset(x: 1)
-                        }
-                        Text("播放全部")
-                            .font(.system(size: 15, weight: .heavy, design: .rounded))
-                            .foregroundStyle(palette.textPrimary)
-                    }
-                    .contentShape(Rectangle())
                 }
-                .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.94))
-                .disabled(activeSongs.isEmpty)
-                .opacity(activeSongs.isEmpty ? 0.45 : 1.0)
+
+                BreezeDetailShuffleIconButton(
+                    tint: stageAccentColor,
+                    size: 48,
+                    isEnabled: !activeSongs.isEmpty
+                ) {
+                    shufflePlaySongs()
+                }
 
                 if onCollectAllSongs != nil {
                     Button {
                         collectAllAction()
                     } label: {
-                        HStack(spacing: 4) {
-                            Image(systemName: "folder.badge.plus")
-                                .font(.system(size: 12, weight: .semibold))
-                            Text("收藏")
-                                .font(.system(size: 12.5, weight: .bold))
-                        }
-                        .foregroundStyle(palette.coralAccent)
-                        .padding(.horizontal, 11)
-                        .padding(.vertical, 7)
-                        .background(
-                            palette.coralAccent.opacity(palette.isDark ? 0.16 : 0.11),
-                            in: Capsule()
-                        )
+                        Image(systemName: "folder.badge.plus")
+                            .font(.system(size: 17, weight: .bold))
+                            .foregroundStyle(stageAccentColor)
+                            .frame(width: 48, height: 48)
+                            .background(
+                                stageAccentColor.opacity(palette.isDark ? 0.18 : 0.12),
+                                in: Circle()
+                            )
                     }
-                    .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.94))
+                    .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.90))
                     .disabled(activeSongs.isEmpty)
+                    .accessibilityLabel("收藏全部歌曲")
                 }
             }
+            .frame(maxWidth: 320)
         }
     }
 
@@ -765,6 +868,14 @@ public struct DailyRecommendView: View {
         guard let first = activeSongs.first else { return }
         BreezeHaptics.mediumImpact()
         onPlaySongs(first, activeSongs, sourceKey)
+    }
+
+    private func shufflePlaySongs() {
+        guard !activeSongs.isEmpty else { return }
+        let shuffled = activeSongs.shuffled()
+        guard let first = shuffled.first else { return }
+        BreezeHaptics.mediumImpact()
+        onPlaySongs(first, shuffled, sourceKey)
     }
 
     private func collectAllAction() {

@@ -40,8 +40,32 @@ final class KugouSignerTests: XCTestCase {
         let pKey = KugouSigner.paramsKey(clientTime: 1_700_000_000, mid: "12345")
         XCTAssertEqual(
             pKey,
-            KugouSigner.md5("3116\(KugouSigner.standardSalt)11440123451700000000")
+            KugouSigner.md5("3116\(KugouSigner.androidSalt)11440170000000012345")
         )
+
+        let stdKey = KugouSigner.paramsKeyStandard(clientTime: 1_700_000_000, extra: "12345")
+        XCTAssertEqual(
+            stdKey,
+            KugouSigner.md5("1005\(KugouSigner.standardSalt)12029170000000012345")
+        )
+
+        let stdSig = KugouSigner.signatureStandard(["b": "2", "a": "1"], body: "{\"k\":1}")
+        XCTAssertEqual(
+            stdSig,
+            KugouSigner.md5("\(KugouSigner.standardSalt)a=1b=2{\"k\":1}\(KugouSigner.standardSalt)")
+        )
+
+        let hex16 = "0123456789abcdef0123456789abcdef"
+        let decimalMid = KugouSigner.hex32ToDecimalString(hex16)
+        XCTAssertEqual(decimalMid, "1512366075204170929049582354406559215")
+
+        let aesCipherHex = try? KugouSigner.aesHex(
+            "{\"ok\":true}",
+            key: "1234567890abcdef",
+            iv: "abcdef1234567890"
+        )
+        XCTAssertNotNil(aesCipherHex)
+        XCTAssertGreaterThan(aesCipherHex?.count ?? 0, 0)
 
         let cloudKey = KugouSigner.signCloudKey(hash: "ABCDEF0123456789ABCDEF0123456789")
         XCTAssertEqual(cloudKey.count, 32)

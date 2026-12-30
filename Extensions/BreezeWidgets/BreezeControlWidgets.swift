@@ -1,6 +1,7 @@
 #if canImport(WidgetKit)
 import AppIntents
 import BreezeCore
+import BreezeDesignSystem
 import SwiftUI
 import WidgetKit
 
@@ -12,13 +13,17 @@ struct BreezeRecognizeControlWidget: ControlWidget {
     static let kind: String = "com.concept.music.ios.control.recognize"
 
     var body: some ControlWidgetConfiguration {
+        let isEnglish = BreezeLanguageManager.readSharedLanguageMode().resolveIsEnglish()
         StaticControlConfiguration(kind: Self.kind) {
             ControlWidgetButton(action: BreezeOpenRecognizeIntent()) {
-                Label("听歌识曲", systemImage: "waveform.and.magnifyingglass")
+                Label(
+                    breezeText("听歌识曲", "Identify Song", isEnglish: isEnglish),
+                    systemImage: "waveform.and.magnifyingglass"
+                )
             }
         }
-        .displayName("微风听歌识曲")
-        .description("下拉控制中心或通过操作按钮一键开启免登录听歌识曲。")
+        .displayName(LocalizedStringResource(stringLiteral: breezeText("微风听歌识曲", "Breeze Song ID", isEnglish: isEnglish)))
+        .description(LocalizedStringResource(stringLiteral: breezeText("下拉控制中心或通过操作按钮一键开启免登录听歌识曲。", "Launch instant login-free audio recognition from Control Center.", isEnglish: isEnglish)))
     }
 }
 
@@ -28,13 +33,17 @@ struct BreezePlayPauseControlWidget: ControlWidget {
     static let kind: String = "com.concept.music.ios.control.playpause"
 
     var body: some ControlWidgetConfiguration {
+        let isEnglish = BreezeLanguageManager.readSharedLanguageMode().resolveIsEnglish()
         StaticControlConfiguration(kind: Self.kind) {
             ControlWidgetButton(action: BreezeTogglePlayIntent()) {
-                Label("微风播停", systemImage: "playpause.fill")
+                Label(
+                    breezeText("微风播停", "Play / Pause", isEnglish: isEnglish),
+                    systemImage: "playpause.fill"
+                )
             }
         }
-        .displayName("微风播放控制")
-        .description("从控制中心快速播放或暂停微风音乐。")
+        .displayName(LocalizedStringResource(stringLiteral: breezeText("微风播放控制", "Breeze Play / Pause", isEnglish: isEnglish)))
+        .description(LocalizedStringResource(stringLiteral: breezeText("从控制中心快速播放或暂停微风音乐。", "Quickly play or pause BreezeMusic from Control Center.", isEnglish: isEnglish)))
     }
 }
 #endif

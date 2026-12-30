@@ -186,6 +186,7 @@ public struct BreezeAudioMatchEntryButton: View {
 /// - 严格绑定 `.onDisappear` 与 `scenePhase != .active` 瞬间释放麦克风并还原 `.playback` 音频会话。
 public struct AudioRecognizeView: View {
     @Environment(\.breezeThemePalette) private var palette
+    @Environment(\.breezeIsEnglishUI) private var isEnglish
     @Environment(\.breezeAdaptiveLayout) private var adaptiveLayout
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -344,9 +345,9 @@ public struct AudioRecognizeView: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.88))
-            .accessibilityLabel("返回")
+            .accessibilityLabel(breezeText("返回", "Back", isEnglish: isEnglish))
 
-            Text("听歌识曲")
+            Text(breezeText("听歌识曲", "Song Recognition", isEnglish: isEnglish))
                 .font(.system(size: 20, weight: .heavy, design: .rounded))
                 .foregroundStyle(palette.textPrimary)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -369,7 +370,7 @@ public struct AudioRecognizeView: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.90))
-            .accessibilityLabel("最近识曲历史")
+            .accessibilityLabel(breezeText("最近识曲历史", "Recognition History", isEnglish: isEnglish))
 
             Button {
                 BreezeHaptics.selection()

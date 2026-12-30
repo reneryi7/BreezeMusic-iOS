@@ -34,13 +34,16 @@ public struct SettingsStorageAndCacheView: View {
 
         BreezeSettingsPageContainer(
             title: breezeText("存储与缓存管理", "Storage & Cache", isEnglish: isEnglish),
-            showsBackButton: !embeddedInSplit
+            showsBackButton: !embeddedInSplit,
+            targetSectionId: viewModel.pendingScrollTargetSectionId,
+            onDidScrollToTargetSection: { viewModel.consumePendingScrollTargetSectionId() }
         ) {
             // 1. 分项存储占用总览卡
             BreezeSettingsSectionCard(
                 title: breezeText("分项存储占用", "Storage Breakdown", isEnglish: isEnglish),
                 symbolName: "internaldrive.fill",
-                accentColor: palette.brandPrimary
+                accentColor: palette.brandPrimary,
+                sectionId: "storage.cache_overview"
             ) {
                 HStack(alignment: .firstTextBaseline) {
                     VStack(alignment: .leading, spacing: 3) {
@@ -202,7 +205,8 @@ public struct SettingsStorageAndCacheView: View {
             BreezeSettingsSectionCard(
                 title: breezeText("本地曲库与云盘偏好", "Local & Cloud Preferences", isEnglish: isEnglish),
                 symbolName: "folder.fill",
-                accentColor: palette.mintAccent
+                accentColor: palette.mintAccent,
+                sectionId: "storage.local_cloud"
             ) {
                 VStack(alignment: .leading, spacing: 8) {
                     Text(breezeText("本地 / 云盘默认首开页", "Default Local/Cloud Tab", isEnglish: isEnglish))
@@ -382,13 +386,16 @@ public struct SettingsPermissionsView: View {
     public var body: some View {
         BreezeSettingsPageContainer(
             title: breezeText("权限与隐私中心", "Privacy & Permissions", isEnglish: isEnglish),
-            showsBackButton: !embeddedInSplit
+            showsBackButton: !embeddedInSplit,
+            targetSectionId: viewModel.pendingScrollTargetSectionId,
+            onDidScrollToTargetSection: { viewModel.consumePendingScrollTargetSectionId() }
         ) {
             // 1. 隐私承诺总览卡
             BreezeSettingsSectionCard(
                 title: breezeText("微风零追踪隐私承诺", "Zero-Tracking Privacy Commitment", isEnglish: isEnglish),
                 symbolName: "checkmark.shield.fill",
-                accentColor: palette.mintAccent
+                accentColor: palette.mintAccent,
+                sectionId: "permissions.core"
             ) {
                 HStack(spacing: 8) {
                     Text(breezeText("当前已启用能力", "Enabled Capabilities", isEnglish: isEnglish))
@@ -685,7 +692,9 @@ public struct SettingsDownloadView: View {
 
         BreezeSettingsPageContainer(
             title: breezeText("下载管理", "Downloads", isEnglish: isEnglish),
-            showsBackButton: !embeddedInSplit
+            showsBackButton: !embeddedInSplit,
+            targetSectionId: viewModel.pendingScrollTargetSectionId,
+            onDidScrollToTargetSection: { viewModel.consumePendingScrollTargetSectionId() }
         ) {
             // 1. 音质与格式策略
             BreezeSettingsSectionCard(
@@ -696,7 +705,8 @@ public struct SettingsDownloadView: View {
                     "下载时将按所选音质请求音频流，如音源无对应高阶档位则自动无损顺延。",
                     "Downloads request the selected tier and automatically fall back to the highest available stream.",
                     isEnglish: isEnglish
-                )
+                ),
+                sectionId: "download.quality"
             ) {
                 BreezeFlowChipLayout(horizontalSpacing: 8, verticalSpacing: 8) {
                     ForEach(AudioQuality.allCases, id: \.self) { q in
@@ -1093,13 +1103,16 @@ public struct SettingsVipGuardianView: View {
 
         BreezeSettingsPageContainer(
             title: breezeText("VIP 每日守护", "VIP Daily Guardian", isEnglish: isEnglish),
-            showsBackButton: !embeddedInSplit
+            showsBackButton: !embeddedInSplit,
+            targetSectionId: viewModel.pendingScrollTargetSectionId,
+            onDidScrollToTargetSection: { viewModel.consumePendingScrollTargetSectionId() }
         ) {
             // 第 1 层
             BreezeSettingsSectionCard(
                 title: breezeText("第 1 层 · 前台零延迟补签", "Tier 1 · Instant Foreground Catch-Up", isEnglish: isEnglish),
                 symbolName: "crown.fill",
-                accentColor: palette.vipGold
+                accentColor: palette.vipGold,
+                sectionId: "vip.status"
             ) {
                 HStack(spacing: 12) {
                     Image(systemName: isDone ? "crown.fill" : "clock.badge.exclamationmark")
@@ -1320,7 +1333,9 @@ public struct SettingsAboutAndFeedbackView: View {
     public var body: some View {
         BreezeSettingsPageContainer(
             title: breezeText("关于微风与更新", "About & Updates", isEnglish: isEnglish),
-            showsBackButton: !embeddedInSplit
+            showsBackButton: !embeddedInSplit,
+            targetSectionId: viewModel.pendingScrollTargetSectionId,
+            onDidScrollToTargetSection: { viewModel.consumePendingScrollTargetSectionId() }
         ) {
             // 1. 品牌头卡
             VStack(spacing: 12) {
@@ -1371,7 +1386,8 @@ public struct SettingsAboutAndFeedbackView: View {
             BreezeSettingsSectionCard(
                 title: breezeText("版本检查与侧载通道", "Update & Sideload Channels", isEnglish: isEnglish),
                 symbolName: "arrow.triangle.2.circlepath.circle.fill",
-                accentColor: palette.brandPrimary
+                accentColor: palette.brandPrimary,
+                sectionId: "about.update"
             ) {
                 Button {
                     BreezeHaptics.lightImpact()
@@ -1442,7 +1458,8 @@ public struct SettingsAboutAndFeedbackView: View {
             BreezeSettingsSectionCard(
                 title: breezeText("更新日志与问题反馈", "Changelog & Feedback", isEnglish: isEnglish),
                 symbolName: "doc.text.magnifyingglass",
-                accentColor: palette.violetAccent
+                accentColor: palette.violetAccent,
+                sectionId: "about.more"
             ) {
                 if embeddedInSplit {
                     Button {

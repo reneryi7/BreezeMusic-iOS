@@ -293,6 +293,7 @@ public final class BreezePasteControlHostView: UIView {
 /// Subtle floating glass top banner shown when `SmartClipboardMonitor` detects a probable web URL.
 public struct SmartClipboardBannerView: View {
     @Environment(\.breezeThemePalette) private var palette
+    @Environment(\.breezeIsEnglishUI) private var isEnglish
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     let monitor: SmartClipboardMonitor
@@ -315,14 +316,18 @@ public struct SmartClipboardBannerView: View {
                 }
 
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("检测到剪贴板链接")
+                    Text(breezeText("检测到剪贴板链接", "Music Link Detected", isEnglish: isEnglish))
                         .font(.subheadline.weight(.bold))
                         .foregroundStyle(palette.textPrimary)
                         .lineLimit(1)
-                    Text("轻点右侧原生粘贴按钮即可零弹窗解析酷狗曲目或歌单")
-                        .font(.caption2)
-                        .foregroundStyle(palette.textSecondary)
-                        .lineLimit(1)
+                    Text(breezeText(
+                        "轻点右侧原生粘贴按钮即可零弹窗解析酷狗曲目或歌单",
+                        "Tap Paste to import track or playlist without permission alerts",
+                        isEnglish: isEnglish
+                    ))
+                    .font(.caption2)
+                    .foregroundStyle(palette.textSecondary)
+                    .lineLimit(1)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
 
@@ -350,7 +355,7 @@ public struct SmartClipboardBannerView: View {
                         .background(palette.textSecondary.opacity(0.12), in: Circle())
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("忽略剪贴板链接")
+                .accessibilityLabel(breezeText("忽略剪贴板链接", "Dismiss clipboard banner", isEnglish: isEnglish))
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 10)

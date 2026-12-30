@@ -17,8 +17,12 @@ public struct SettingsPlaybackPreferences: Codable, Hashable, Sendable {
     public var cellularDataSaverEnabled: Bool
     public var cellularMaxQuality: AudioQuality
     public var volumeNormalizationEnabled: Bool
+    public var nightLoudnessCompensationEnabled: Bool
     public var antiClipEnabled: Bool
     public var crossfadeSeconds: Int
+    public var manualSkipCrossfadeEnabled: Bool
+    public var fadeOnPlayPauseEnabled: Bool
+    public var usbDirectAudioEnabled: Bool
     public var autoResumeOnLaunch: Bool
     public var climaxPreviewEnabled: Bool
     public var audioFocusMode: AudioFocusMode
@@ -32,8 +36,12 @@ public struct SettingsPlaybackPreferences: Codable, Hashable, Sendable {
         cellularDataSaverEnabled: Bool = true,
         cellularMaxQuality: AudioQuality = .high,
         volumeNormalizationEnabled: Bool = true,
+        nightLoudnessCompensationEnabled: Bool = false,
         antiClipEnabled: Bool = true,
         crossfadeSeconds: Int = 0,
+        manualSkipCrossfadeEnabled: Bool = false,
+        fadeOnPlayPauseEnabled: Bool = true,
+        usbDirectAudioEnabled: Bool = false,
         autoResumeOnLaunch: Bool = true,
         climaxPreviewEnabled: Bool = false,
         audioFocusMode: AudioFocusMode = .exclusive,
@@ -46,8 +54,12 @@ public struct SettingsPlaybackPreferences: Codable, Hashable, Sendable {
         self.cellularDataSaverEnabled = cellularDataSaverEnabled
         self.cellularMaxQuality = cellularMaxQuality
         self.volumeNormalizationEnabled = volumeNormalizationEnabled
+        self.nightLoudnessCompensationEnabled = nightLoudnessCompensationEnabled
         self.antiClipEnabled = antiClipEnabled
         self.crossfadeSeconds = min(max(crossfadeSeconds, 0), 12)
+        self.manualSkipCrossfadeEnabled = manualSkipCrossfadeEnabled
+        self.fadeOnPlayPauseEnabled = fadeOnPlayPauseEnabled
+        self.usbDirectAudioEnabled = usbDirectAudioEnabled
         self.autoResumeOnLaunch = autoResumeOnLaunch
         self.climaxPreviewEnabled = climaxPreviewEnabled
         self.audioFocusMode = audioFocusMode
@@ -55,6 +67,29 @@ public struct SettingsPlaybackPreferences: Codable, Hashable, Sendable {
         self.avrcpLockScreenLyricEnabled = avrcpLockScreenLyricEnabled
         self.localCloudDefaultTab = localCloudDefaultTab
         self.localMissingLyricOnlineFillEnabled = localMissingLyricOnlineFillEnabled
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(
+            defaultOnlineQuality: try c.decodeIfPresent(AudioQuality.self, forKey: .defaultOnlineQuality) ?? .lossless,
+            cellularDataSaverEnabled: try c.decodeIfPresent(Bool.self, forKey: .cellularDataSaverEnabled) ?? true,
+            cellularMaxQuality: try c.decodeIfPresent(AudioQuality.self, forKey: .cellularMaxQuality) ?? .high,
+            volumeNormalizationEnabled: try c.decodeIfPresent(Bool.self, forKey: .volumeNormalizationEnabled) ?? true,
+            nightLoudnessCompensationEnabled: try c.decodeIfPresent(Bool.self, forKey: .nightLoudnessCompensationEnabled) ?? false,
+            antiClipEnabled: try c.decodeIfPresent(Bool.self, forKey: .antiClipEnabled) ?? true,
+            crossfadeSeconds: try c.decodeIfPresent(Int.self, forKey: .crossfadeSeconds) ?? 0,
+            manualSkipCrossfadeEnabled: try c.decodeIfPresent(Bool.self, forKey: .manualSkipCrossfadeEnabled) ?? false,
+            fadeOnPlayPauseEnabled: try c.decodeIfPresent(Bool.self, forKey: .fadeOnPlayPauseEnabled) ?? true,
+            usbDirectAudioEnabled: try c.decodeIfPresent(Bool.self, forKey: .usbDirectAudioEnabled) ?? false,
+            autoResumeOnLaunch: try c.decodeIfPresent(Bool.self, forKey: .autoResumeOnLaunch) ?? true,
+            climaxPreviewEnabled: try c.decodeIfPresent(Bool.self, forKey: .climaxPreviewEnabled) ?? false,
+            audioFocusMode: try c.decodeIfPresent(AudioFocusMode.self, forKey: .audioFocusMode) ?? .exclusive,
+            pauseOnHeadphoneUnplug: try c.decodeIfPresent(Bool.self, forKey: .pauseOnHeadphoneUnplug) ?? true,
+            avrcpLockScreenLyricEnabled: try c.decodeIfPresent(Bool.self, forKey: .avrcpLockScreenLyricEnabled) ?? true,
+            localCloudDefaultTab: try c.decodeIfPresent(LocalCloudDefaultTab.self, forKey: .localCloudDefaultTab) ?? .local,
+            localMissingLyricOnlineFillEnabled: try c.decodeIfPresent(Bool.self, forKey: .localMissingLyricOnlineFillEnabled) ?? true
+        )
     }
 }
 
@@ -129,12 +164,18 @@ public final class SettingsViewModel {
     public var searchQuery: String = ""
     public var selectedCategory: SettingsCategory? = .appearance
     public var detailSubPagePath: [SettingsSubPageTarget] = []
+    public var pendingScrollTargetSectionId: String? = nil
 
     public var permissions: AppPermissionState
     public var lyricPreferences: LyricDisplayPreferences
     public var playbackPreferences: SettingsPlaybackPreferences
     public var widgetConfig: BreezeWidgetConfig
     public var widgetPreviewSnapshot: WidgetPlaybackSnapshot
+
+    public var playbackSpeed: Float = 1.0
+    public var pitchSemitones: Float = 0.0
+    public var linkPitchToSpeed: Bool = false
+    public var sleepTimer: SleepTimerState = SleepTimerState()
 
     public var recommendationBinding: SettingsRecommendationBinding
     public var recommendationFeedbackMessage: String?
@@ -145,6 +186,7 @@ public final class SettingsViewModel {
     public private(set) var isClearingCache: Bool = false
 
     public private(set) var downloadSnapshot: MusicDownloadSnapshot = MusicDownloadSnapshot()
+    public var usbDirectState: UsbDirectAudioState = UsbDirectAudioState()
     public private(set) var updateCheckState: AppUpdateCheckState = .idle
     public var presentingUpdateInfo: AppReleaseUpdateInfo?
 
@@ -167,6 +209,15 @@ public final class SettingsViewModel {
 
     @ObservationIgnored public var onOpenAudioEffectStudio: (() -> Void)?
     @ObservationIgnored public var onOpenCarDrivingModePreview: (() -> Void)?
+    @ObservationIgnored public var onSetUsbDirectEnabled: ((Bool) -> Void)?
+    @ObservationIgnored public var onRefreshUsbDirectDevices: (() -> Void)?
+    @ObservationIgnored public var onSetPlaybackSpeed: ((Float) -> Void)?
+    @ObservationIgnored public var onSetPitchSemitones: ((Float) -> Void)?
+    @ObservationIgnored public var onSetLinkPitchToSpeed: ((Bool) -> Void)?
+    @ObservationIgnored public var onResetSpeedAndPitch: (() -> Void)?
+    @ObservationIgnored public var onStartSleepTimer: ((Int, Bool) -> Void)?
+    @ObservationIgnored public var onSetSleepTimerStopAfterCurrentSong: ((Bool) -> Void)?
+    @ObservationIgnored public var onCancelSleepTimer: (() -> Void)?
     @ObservationIgnored public var onPermissionsChanged: ((AppPermissionState) -> Void)?
     @ObservationIgnored public var onPlaybackPreferencesChanged: ((SettingsPlaybackPreferences) -> Void)?
     @ObservationIgnored public var onLyricPreferencesChanged: ((LyricDisplayPreferences) -> Void)?
@@ -251,6 +302,22 @@ public final class SettingsViewModel {
             rawQuery: searchQuery,
             musicDownloadEnabled: isMusicDownloadEnabled
         )
+    }
+
+    public func consumePendingScrollTargetSectionId() {
+        pendingScrollTargetSectionId = nil
+    }
+
+    public func applyLivePlaybackControlState(
+        speed: Float,
+        pitchSemitones: Float,
+        linkPitchToSpeed: Bool,
+        sleepTimer: SleepTimerState
+    ) {
+        self.playbackSpeed = min(max(speed, 0.5), 2.0)
+        self.pitchSemitones = min(max(pitchSemitones, -12.0), 12.0)
+        self.linkPitchToSpeed = linkPitchToSpeed
+        self.sleepTimer = sleepTimer
     }
 
     public func showToast(_ message: String) {
@@ -984,6 +1051,7 @@ public struct SettingsRootView: View {
                 .autocorrectionDisabled()
                 .submitLabel(.search)
                 .focused($isSearchFocused)
+                .accessibilityIdentifier("breeze.settings.searchField")
 
                 if !viewModel.searchQuery.isEmpty {
                     Button {
@@ -1139,21 +1207,34 @@ public struct SettingsRootView: View {
                         let accent = iconAccentColor(for: entry.category)
                         Button {
                             BreezeHaptics.selection()
+                            viewModel.pendingScrollTargetSectionId = entry.sectionId
                             navigate(to: entry.target, isMasterSidebar: isMasterSidebar)
                         } label: {
                             HStack(spacing: 12) {
                                 categoryIconBadge(for: entry.category)
 
                                 VStack(alignment: .leading, spacing: 3) {
-                                    Text(highlightedSearchText(entry.title, query: viewModel.searchQuery, highlightColor: accent))
-                                        .font(.system(size: 14.5, weight: .bold))
-                                        .foregroundStyle(palette.textPrimary)
-                                        .lineLimit(1)
-                                    Text(highlightedSearchText(entry.subtitle, query: viewModel.searchQuery, highlightColor: accent))
-                                        .font(.system(size: 11.8))
-                                        .foregroundStyle(palette.textSecondary)
-                                        .lineLimit(1)
-                                    Text(entry.breadcrumb)
+                                    Text(
+                                        highlightedSearchText(
+                                            entry.localizedTitle(isEnglish: isEnglish),
+                                            query: viewModel.searchQuery,
+                                            highlightColor: accent
+                                        )
+                                    )
+                                    .font(.system(size: 14.5, weight: .bold))
+                                    .foregroundStyle(palette.textPrimary)
+                                    .lineLimit(1)
+                                    Text(
+                                        highlightedSearchText(
+                                            entry.localizedSubtitle(isEnglish: isEnglish),
+                                            query: viewModel.searchQuery,
+                                            highlightColor: accent
+                                        )
+                                    )
+                                    .font(.system(size: 11.8))
+                                    .foregroundStyle(palette.textSecondary)
+                                    .lineLimit(1)
+                                    Text(entry.localizedBreadcrumb(isEnglish: isEnglish))
                                         .font(.system(size: 11, weight: .semibold))
                                         .foregroundStyle(accent)
                                         .lineLimit(1)
@@ -1169,6 +1250,7 @@ public struct SettingsRootView: View {
                             .padding(.vertical, 12)
                             .contentShape(Rectangle())
                         }
+                        .accessibilityIdentifier("breeze.settings.searchResult.\(entry.id)")
                         .buttonStyle(BreezeSoftPressButtonStyle(pressedScale: 0.985))
 
                         if idx < entries.count - 1 {

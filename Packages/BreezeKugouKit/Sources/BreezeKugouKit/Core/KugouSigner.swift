@@ -238,14 +238,32 @@ public enum KugouSigner: Sendable {
         }
     }
 
-    /// `paramsKey`: `md5("\(appID)\(standardSalt)\(clientVersion)\(mid)\(clientTime)")`
+    /// `paramsKey`: `md5("\(appID)\(androidSalt)\(clientVersion)\(clientTime)\(extra)")` (aligned with KuGouMusicApi / Android `KugouSigner.paramsKey`).
     public static func paramsKey(
         clientTime: Int64,
         mid: String = "",
         appID: Int = KugouSigner.appID,
         clientVersion: Int = KugouSigner.clientVersion
     ) -> String {
-        md5("\(appID)\(standardSalt)\(clientVersion)\(mid)\(clientTime)")
+        md5("\(appID)\(androidSalt)\(clientVersion)\(clientTime)\(mid)")
+    }
+
+    /// Standard edition `paramsKeyStandard`: `md5("\(appID)\(standardSalt)\(clientVersion)\(clientTime)\(extra)")`.
+    public static func paramsKeyStandard(
+        clientTime: Int64,
+        extra: String = "",
+        appID: Int = 1005,
+        clientVersion: Int = 20489
+    ) -> String {
+        md5("\(appID)\(standardSalt)\(clientVersion)\(clientTime)\(extra)")
+    }
+
+    /// Standard edition parameter signature (`STANDARD_SALT`, sorted by key).
+    public static func signatureStandard(
+        _ params: [String: String],
+        body: String = ""
+    ) -> String {
+        signature(params, body: body, web: false, salt: standardSalt)
     }
 
     /// Playback URL signing key: `md5(hash.lowercased() + "185672dd44712f60bb1736df5a377e82" + appID + mid + userId)`
@@ -486,6 +504,18 @@ public enum KugouSigner: Sendable {
         return String(decoding: plain, as: UTF8.self)
     }
 
+    /// Raw AES-CBC-PKCS7 encryption matching Android `KugouSigner.aes(plainText, key, iv)` (UTF-8 key/iv -> lowercase hex).
+    public static func aesHex(_ plainText: String, key: String, iv: String) throws -> String {
+        let encrypted = try aesEncrypt(
+            Data(plainText.utf8),
+            key: Data(key.utf8),
+            iv: Data(iv.utf8),
+            mode: .cbc,
+            padding: .pkcs7
+        )
+        return bytesToHex(Array(encrypted))
+    }
+
     public static func aes128CbcEncryptBase64(_ plainText: String, key: String, iv: String) throws -> String {
         let encrypted = try aesEncrypt(
             Data(plainText.utf8),
@@ -605,16 +635,16 @@ public enum KugouSigner: Sendable {
         try rsaEncryptRaw(text, useStandardKey: useStandardKey)
     }
 
-    /// RSA PKCS#1 v1.5 encryption returning lowercase hex (supports 117-byte multi-block chunking for 1024-bit keys).
-    public static func rsaEncryptPKCS1(_ text: String, lite: Bool = true) throws -> String {
+    /// RSA PKCS#1 v1.5 encryption returning raw encrypted bytes (used by CSCC `/v2/gen` Base64 payload).
+    public static func rsaEncryptPKCS1Bytes(_ text: String, lite: Bool = true) throws -> Data {
         let keyBase64 = lite ? publicKey : publicKeyStandard
         let secKey = try createPublicSecKey(fromBase64DER: keyBase64)
         let blockSize = SecKeyGetBlockSize(secKey)
         let maxChunkSize = max(1, blockSize - 11)
         let rawBytes = Array(text.utf8)
         let totalChunks = max(1, (rawBytes.count + maxChunkSize - 1) / maxChunkSize)
-        var outHex = ""
-        outHex.reserveCapacity(totalChunks * max(blockSize, 128) * 2)
+        var outData = Data()
+        outData.reserveCapacity(totalChunks * max(blockSize, 128))
 
         for chunkIdx in 0 ..< totalChunks {
             let start = chunkIdx * maxChunkSize
@@ -630,9 +660,15 @@ public enum KugouSigner: Sendable {
                 let reason = error?.takeRetainedValue().localizedDescription ?? "unknown"
                 throw KugouCryptoError.rsaEncryptionFailed(reason)
             }
-            outHex.append(bytesToHex(Array(cipher)))
+            outData.append(cipher)
         }
-        return outHex
+        return outData
+    }
+
+    /// RSA PKCS#1 v1.5 encryption returning lowercase hex (supports 117-byte multi-block chunking for 1024-bit keys).
+    public static func rsaEncryptPKCS1(_ text: String, lite: Bool = true) throws -> String {
+        let data = try rsaEncryptPKCS1Bytes(text, lite: lite)
+        return bytesToHex(Array(data))
     }
 
     /// RSA OAEP-SHA256 encryption returning Base64 (matches Android `KugouSigner.rsaOaepBase64`).
@@ -742,6 +778,31 @@ public enum KugouSigner: Sendable {
             i += 2
         }
         return Data(bytes)
+    }
+
+    /// Converts an arbitrary-length unsigned hex string (e.g. 32-char `t_mid`) into its exact base-10 decimal string
+    /// (e.g. 39-digit Kugou `mid`) without third-party BigInt dependencies.
+    public static func hex32ToDecimalString(_ hex: String) -> String? {
+        let clean = hex.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty else { return nil }
+        var digits: [UInt8] = [0]
+        for scalar in clean.utf8 {
+            guard let nibble = hexNibble(scalar) else { return nil }
+            var carry = Int(nibble)
+            for i in 0 ..< digits.count {
+                let val = Int(digits[i]) * 16 + carry
+                digits[i] = UInt8(val % 10)
+                carry = val / 10
+            }
+            while carry > 0 {
+                digits.append(UInt8(carry % 10))
+                carry /= 10
+            }
+        }
+        while digits.count > 1 && digits.last == 0 {
+            digits.removeLast()
+        }
+        return String(digits.reversed().map { Character(UnicodeScalar(48 + $0)) })
     }
 
     private static func hexNibble(_ ascii: UInt8) -> UInt8? {

@@ -141,6 +141,7 @@ public struct CarDrivingStageActions {
 /// Full-screen, glare-free, oversized-touch driving stage designed for phone mounts
 /// in both portrait and landscape orientations. Strictly phone-side UI + 64-bit cabin DSP.
 public struct CarDrivingModeView: View {
+    @Environment(\.breezeIsEnglishUI) private var isEnglish
     public let stageState: CarDrivingStageState
     public let actions: CarDrivingStageActions
 
@@ -269,7 +270,7 @@ public struct CarDrivingModeView: View {
                 HStack(spacing: 5) {
                     Image(systemName: "chevron.down")
                         .font(.system(size: 15, weight: .bold))
-                    Text("退出")
+                    Text(breezeText("退出", "Exit", isEnglish: isEnglish))
                         .font(.system(size: 15, weight: .bold))
                 }
                 .foregroundStyle(.white)
@@ -278,7 +279,7 @@ public struct CarDrivingModeView: View {
                 .background(Color.white.opacity(0.12), in: Capsule())
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("退出驾驶模式")
+            .accessibilityLabel(breezeText("退出驾驶模式", "Exit Driving Mode", isEnglish: isEnglish))
             .accessibilityIdentifier("breeze.carmode.exit")
 
             Spacer(minLength: 6)
@@ -319,7 +320,7 @@ public struct CarDrivingModeView: View {
                         .background(Color.white.opacity(0.12), in: Circle())
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("快捷切源")
+                .accessibilityLabel(breezeText("快捷切源", "Quick Sources", isEnglish: isEnglish))
             }
         }
     }
@@ -346,11 +347,11 @@ public struct CarDrivingModeView: View {
                 carCoverArtwork(size: coverEdge)
 
                 VStack(spacing: 5) {
-                    Text(stageState.song?.title ?? "未在播放")
+                    Text(stageState.song?.title ?? breezeText("未在播放", "Not Playing", isEnglish: isEnglish))
                         .font(.system(size: 25, weight: .heavy))
                         .foregroundStyle(.white)
                         .lineLimit(1)
-                    Text(stageState.song?.artist ?? "轻点右上切源开始驾驶音乐")
+                    Text(stageState.song?.artist ?? breezeText("轻点右上切源开始驾驶音乐", "Tap Quick Sources to start listening", isEnglish: isEnglish))
                         .font(.system(size: 16.5, weight: .semibold))
                         .foregroundStyle(Color.white.opacity(0.72))
                         .lineLimit(1)

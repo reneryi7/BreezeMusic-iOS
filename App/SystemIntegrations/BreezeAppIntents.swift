@@ -165,8 +165,22 @@ public final class BreezeDeepLinkRouter {
             return await executor()
         }
 
-        // Direct cold-start headless fallback using BreezeKugouKit Keychain session
-        let client = KugouClient()
+        // Direct cold-start headless fallback enforcing AppPermissionCenter gates
+        let permissions = AppPermissionCenter()
+        guard permissions.isEnabled(.backgroundPlaybackAndVip) else {
+            return VipClaimResult(
+                outcome: .pending,
+                message: "「后台播放与每日领 VIP」已在权限中心关闭，请前往设置开启"
+            )
+        }
+        guard permissions.isEnabled(.networkAccess) else {
+            return VipClaimResult(
+                outcome: .failed,
+                message: "网络访问权限已关闭，无法执行每日领 VIP"
+            )
+        }
+
+        let client = KugouClient(networkGate: permissions.networkGate)
         guard let activeContext = await client.sessionManager.context() else {
             return VipClaimResult(outcome: .failed, message: "尚未登录酷狗账号，请先打开微风音乐完成登录")
         }

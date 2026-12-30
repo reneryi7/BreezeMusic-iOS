@@ -341,6 +341,57 @@ final class BreezeMusicUITests: XCTestCase {
         XCTAssertEqual(lightApp.state, .runningForeground)
     }
 
+    @MainActor
+    func testIPhoneSettingsSearchJumpAndWidgetStudioFlow() throws {
+        try XCTSkipIf(
+            UIDevice.current.userInterfaceIdiom == .pad,
+            "Compact Settings inline search & Widget Studio smoke flow runs on iPhone Simulator."
+        )
+
+        XCUIDevice.shared.orientation = .portrait
+        let app = launchBreezeApp(theme: "dark", seedDemoPlayer: true)
+
+        let libraryTab = app.buttons["breeze.tab.library"].firstMatch
+        XCTAssertTrue(libraryTab.waitForExistence(timeout: 15), "Library tab should appear")
+        tapSafely(libraryTab, description: "Library tab for Settings search test")
+
+        let librarySettingsButton = app.buttons["breeze.library.settings"].firstMatch
+        tapSafely(librarySettingsButton, description: "Open Settings from Library")
+        waitForSettingsScreen(in: app)
+
+        // 1. Inline search for newly indexed Sleep Timer entry and jump directly to Playback Control
+        let searchField = app.textFields["breeze.settings.searchField"].firstMatch
+        XCTAssertTrue(searchField.waitForExistence(timeout: 8), "Settings inline search field should exist")
+        searchField.tap()
+        searchField.typeText("定时")
+
+        let sleepTimerResult = app.buttons["breeze.settings.searchResult.sleep_timer"].firstMatch
+        XCTAssertTrue(
+            sleepTimerResult.waitForExistence(timeout: 8),
+            "Searching '定时' must match sleep_timer in SettingsSearchCatalog"
+        )
+        tapSafely(sleepTimerResult, description: "Sleep Timer search result row")
+        Thread.sleep(forTimeInterval: 0.55)
+
+        // Pop back to Settings root via back chevron
+        let backButton = app.buttons["返回"].firstMatch
+        if backButton.waitForExistence(timeout: 5) {
+            tapSafely(backButton, description: "Return from Playback Control to Settings")
+        }
+        waitForSettingsScreen(in: app)
+
+        // Clear search query to inspect Widget Studio
+        let clearSearch = app.buttons["清除搜索"].firstMatch
+        if clearSearch.exists {
+            tapSafely(clearSearch, description: "Clear settings search query")
+        }
+
+        let widgetsCategoryRow = app.buttons["breeze.settings.category.widgets"].firstMatch
+        scrollIntoSafeTapZoneAndTap(widgetsCategoryRow, in: app, description: "Settings Widget Studio row")
+        Thread.sleep(forTimeInterval: 0.55)
+        XCTAssertEqual(app.state, .runningForeground)
+    }
+
     // MARK: - Helpers
 
     @MainActor

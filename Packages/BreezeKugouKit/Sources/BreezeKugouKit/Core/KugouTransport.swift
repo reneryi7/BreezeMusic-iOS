@@ -814,6 +814,37 @@ public final class KugouTransport: Sendable {
         throw KugouApiError(message: "重定向次数超过上限")
     }
 
+    /// Executes a direct non-redirecting HTTP GET/POST request with explicit raw body bytes (e.g. CSCC `d.kugou.com`).
+    public func requestRawBytes(
+        url: String,
+        method: String = "GET",
+        body: Data? = nil,
+        headers: [String: String] = [:],
+        maxBytes: Int = 512 * 1024
+    ) async throws -> (httpCode: Int, data: Data) {
+        try await ensureNetworkAllowed()
+        try Task.checkCancellation()
+
+        guard let targetURL = URL(string: url) else {
+            throw KugouApiError(message: "非法 URL: \(url)", isSecurityBlocked: true)
+        }
+        guard isSafePublicOrTestURL(targetURL) else {
+            throw KugouApiError(message: "已拦截非公网/私网目标地址: \(targetURL.host ?? "")", isSecurityBlocked: true)
+        }
+
+        var req = URLRequest(url: targetURL)
+        req.httpMethod = method.uppercased()
+        if let body, req.httpMethod != "GET" && req.httpMethod != "HEAD" {
+            req.httpBody = body
+        }
+        for (k, v) in headers {
+            req.setValue(v, forHTTPHeaderField: k)
+        }
+
+        let (data, httpResp) = try await executeRequestWithGate(req, maxBytes: maxBytes)
+        return (httpResp.statusCode, data)
+    }
+
     // MARK: - Internal Routing, Signing & Security Helpers
 
     private struct GatewayRoute {

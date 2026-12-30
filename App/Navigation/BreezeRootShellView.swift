@@ -916,6 +916,7 @@ private struct BreezeRootShellContentView: View {
                 },
                 onAccountChanged: {
                     Task { @MainActor in
+                        await container.kugouClient.csccReporter.onAccountChanged()
                         await container.libraryHomeViewModel.refreshAll()
                         await container.playbackStore.refreshCloudLikedSongsIndex()
                         await container.syncRecommendationBindingToSettings()
@@ -1104,6 +1105,7 @@ private struct BreezeRootShellContentView: View {
             AddToPlaylistSheet(
                 songs: songs,
                 playlists: container.libraryHomeViewModel.allManageablePlaylists,
+                roles: activeCoverRoles,
                 onSelectPlaylist: { target in
                     container.activeModal = nil
                     container.addSongs(songs, to: target)
@@ -1113,6 +1115,7 @@ private struct BreezeRootShellContentView: View {
                 }
             )
             .breezeTheme(manager: container.themeManager)
+            .breezeAnimatedCoverColorRoles(targetRoles: activeCoverRoles)
 
         case .createPlaylist(let pendingSongs):
             CreateOrEditPlaylistSheet(
@@ -1142,6 +1145,7 @@ private struct BreezeRootShellContentView: View {
         case .shareActivity(let item):
             BreezeShareSheetView(
                 item: item,
+                roles: activeCoverRoles,
                 onCopyToast: { msg in
                     container.showToast(msg)
                 },
@@ -1150,6 +1154,7 @@ private struct BreezeRootShellContentView: View {
                 }
             )
             .breezeTheme(manager: container.themeManager)
+            .breezeAnimatedCoverColorRoles(targetRoles: activeCoverRoles)
         }
     }
 
@@ -1446,6 +1451,7 @@ private struct LocalAndCloudRouteHostView: View {
             currentPlayingSong: container.playbackStore.currentSong,
             isPlaying: container.playbackStore.isPlaying,
             isMusicDownloadEnabled: container.permissionCenter.isEnabled(.musicDownloadAndLyricSave),
+            isLocalFilesPermissionEnabled: { container.permissionCenter.isEnabled(.localFilesAndBookmarks) },
             onPlaySongs: { songs, index in
                 container.playbackStore.playQueue(
                     songs: songs,
@@ -1599,21 +1605,23 @@ public struct BreezeKeyboardCommands: Commands {
     }
 
     public var body: some Commands {
-        CommandMenu("播放控制") {
+        let isEnglish = BreezeLanguageManager.shared.isEnglish
+
+        CommandMenu(breezeText("播放控制", "Playback", isEnglish: isEnglish)) {
             if let container {
-                Button("播放 / 暂停") {
+                Button(breezeText("播放 / 暂停", "Play / Pause", isEnglish: isEnglish)) {
                     container.playbackStore.togglePlayPause()
                 }
                 .keyboardShortcut(.space, modifiers: [])
                 .disabled(container.playbackStore.currentSong == nil)
 
-                Button("下一首") {
+                Button(breezeText("下一首", "Next Track", isEnglish: isEnglish)) {
                     container.playbackStore.playNext(isManualSkip: true)
                 }
                 .keyboardShortcut(.rightArrow, modifiers: .command)
                 .disabled(container.playbackStore.queue.isEmpty)
 
-                Button("上一首") {
+                Button(breezeText("上一首", "Previous Track", isEnglish: isEnglish)) {
                     container.playbackStore.playPrevious()
                 }
                 .keyboardShortcut(.leftArrow, modifiers: .command)
@@ -1621,7 +1629,11 @@ public struct BreezeKeyboardCommands: Commands {
 
                 Divider()
 
-                Button(container.isNowPlayingPresented ? "收起全屏播放页" : "展开全屏播放页") {
+                Button(
+                    container.isNowPlayingPresented
+                        ? breezeText("收起全屏播放页", "Collapse Now Playing", isEnglish: isEnglish)
+                        : breezeText("展开全屏播放页", "Expand Now Playing", isEnglish: isEnglish)
+                ) {
                     container.toggleNowPlaying()
                 }
                 .keyboardShortcut("l", modifiers: .command)
@@ -1629,21 +1641,21 @@ public struct BreezeKeyboardCommands: Commands {
             }
         }
 
-        CommandMenu("导航与工具") {
+        CommandMenu(breezeText("导航与工具", "Navigation & Tools", isEnglish: isEnglish)) {
             if let container {
-                Button("搜索曲库") {
+                Button(breezeText("搜索曲库", "Search Library", isEnglish: isEnglish)) {
                     container.navigate(to: .search)
                 }
                 .keyboardShortcut("f", modifiers: .command)
 
-                Button("听歌识曲") {
+                Button(breezeText("听歌识曲", "Audio Recognition", isEnglish: isEnglish)) {
                     container.openAudioRecognize(autoStart: true)
                 }
                 .keyboardShortcut("k", modifiers: .command)
 
                 Divider()
 
-                Button("设置中心") {
+                Button(breezeText("设置中心", "Settings", isEnglish: isEnglish)) {
                     container.navigate(to: .settings(initialCategory: nil))
                 }
                 .keyboardShortcut(",", modifiers: .command)

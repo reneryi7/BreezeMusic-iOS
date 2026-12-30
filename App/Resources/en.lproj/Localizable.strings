@@ -1,0 +1,8 @@
+/* BreezeMusic-iOS Base Localizable Strings (English) */
+"app.name" = "BreezeMusic";
+"tab.discover" = "Discover";
+"tab.library" = "Library";
+"action.play_all" = "Play All";
+"action.search" = "Search";
+"action.settings" = "Settings";
+"action.recognize" = "Song ID";

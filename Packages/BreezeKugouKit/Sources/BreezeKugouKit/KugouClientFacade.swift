@@ -20,6 +20,7 @@ public final class KugouClient: Sendable {
     public let searchAndCatalog: KugouSearchAndCatalogRepository
     public let playlistsAndAssets: KugouPlaylistAndAssetsRepository
     public let comments: KugouCommentsRepository
+    public let officialEffects: KugouOfficialEffectsRepository
     public let audioMatch: KugouAudioMatchRepository
     public let cloudDisk: KugouCloudDiskRepository
     public let share: KugouShareService
@@ -100,6 +101,7 @@ public final class KugouClient: Sendable {
             catalogRepo: searchAndCatalog
         )
         let comments = KugouCommentsRepository(transport: transport, sessionManager: sessionManager)
+        let officialEffects = KugouOfficialEffectsRepository(transport: transport, sessionManager: sessionManager)
         let audioMatch = KugouAudioMatchRepository(
             transport: transport,
             sessionManager: sessionManager,
@@ -131,17 +133,67 @@ public final class KugouClient: Sendable {
         self.searchAndCatalog = searchAndCatalog
         self.playlistsAndAssets = playlistsAndAssets
         self.comments = comments
+        self.officialEffects = officialEffects
         self.audioMatch = audioMatch
         self.cloudDisk = cloudDisk
         self.share = share
 
-        // Wire single-flight 20010/20018 session token refresher automatically without retain cycle
-        Task { [weak auth] in
+        // Wire single-flight 20010/20018 session token refresher & cross-repo catalog hooks automatically without retain cycles
+        Task { [weak auth, weak playback, weak searchAndCatalog, weak discoverAndRank, weak curationAndRadio, weak playlistsAndAssets] in
             await sessionManager.setTokenRefresher { [weak auth] staleSession, device in
                 guard let auth else {
                     throw CancellationError()
                 }
                 return try await auth.refreshToken(for: staleSession, device: device)
+            }
+            if let playback {
+                await playback.setCatalogLookupHandlers(
+                    enrichPrivilege: { [weak searchAndCatalog] songs in
+                        guard let searchAndCatalog else { return songs }
+                        return await searchAndCatalog.enrichSongsPrivilegeLite(songs)
+                    },
+                    searchSongs: { [weak searchAndCatalog] keyword, page, pageSize in
+                        guard let searchAndCatalog else { return [] }
+                        return (try? await searchAndCatalog.searchSongs(keyword: keyword, page: page, pageSize: pageSize).songs) ?? []
+                    }
+                )
+            }
+            if let discoverAndRank {
+                await discoverAndRank.setCatalogHandlers(
+                    enrichPrivilege: { [weak searchAndCatalog] songs in
+                        guard let searchAndCatalog else { return songs }
+                        return await searchAndCatalog.enrichSongsPrivilegeLite(songs)
+                    },
+                    searchSongs: { [weak searchAndCatalog] keyword, page, pageSize in
+                        guard let searchAndCatalog else { return [] }
+                        return (try? await searchAndCatalog.searchSongs(keyword: keyword, page: page, pageSize: pageSize).songs) ?? []
+                    },
+                    searchAlbums: { [weak searchAndCatalog] keyword, page, pageSize in
+                        guard let searchAndCatalog else { return [] }
+                        return (try? await searchAndCatalog.searchAlbums(keyword: keyword, page: page, pageSize: pageSize)) ?? []
+                    },
+                    albumSongs: { [weak searchAndCatalog] albumId in
+                        guard let searchAndCatalog else { return [] }
+                        return (try? await searchAndCatalog.fetchAlbumSongsAll(albumId: albumId)) ?? []
+                    }
+                )
+            }
+            if let curationAndRadio {
+                await curationAndRadio.setCatalogHandlers(
+                    enrichPrivilege: { [weak searchAndCatalog] songs in
+                        guard let searchAndCatalog else { return songs }
+                        return await searchAndCatalog.enrichSongsPrivilegeLite(songs)
+                    },
+                    searchSongs: { [weak searchAndCatalog] keyword, page, pageSize in
+                        guard let searchAndCatalog else { return [] }
+                        return (try? await searchAndCatalog.searchSongs(keyword: keyword, page: page, pageSize: pageSize).songs) ?? []
+                    },
+                    playlistSongs: { [weak playlistsAndAssets] playlistId in
+                        guard let playlistsAndAssets else { return [] }
+                        let stub = Playlist(id: playlistId, title: "", globalCollectionId: playlistId)
+                        return (try? await playlistsAndAssets.fetchPlaylistSongsDetailed(playlist: stub).songs) ?? []
+                    }
+                )
             }
         }
     }

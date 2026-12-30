@@ -67,6 +67,8 @@ public final class PlaybackStore: PlayerStageViewModelProtocol {
     @ObservationIgnored public let pipEngine: PipFloatingLyricEngine
     @ObservationIgnored public let liveActivityManager: LiveActivityLyricsManager
     @ObservationIgnored public let localStatsStore: BreezeLocalListenStatsStore
+    @ObservationIgnored public let usbDirectManager: UsbDirectAudioManager
+    @ObservationIgnored public let officialEffectAssetStore: OfficialEffectAssetStore
     @ObservationIgnored private let persistenceStore: AtomicFileStore
 
     // MARK: - Observable Playback & Queue State
@@ -107,6 +109,8 @@ public final class PlaybackStore: PlayerStageViewModelProtocol {
     public private(set) var playbackPreferences: SettingsPlaybackPreferences = SettingsPlaybackPreferences()
 
     public private(set) var audioEffectConfig: AudioEffectConfig = AudioEffectConfig()
+    public private(set) var officialEffectCatalog: OfficialEffectCatalogState = OfficialEffectCatalogState()
+    public private(set) var usbDirectState: UsbDirectAudioState = UsbDirectAudioState()
     public private(set) var ambientMixerState: AmbientMixerState = AmbientMixerState()
     public private(set) var focusPodState: FocusPodState = FocusPodState()
     public private(set) var carState: CarInterconnectState = CarInterconnectState()
@@ -134,7 +138,9 @@ public final class PlaybackStore: PlayerStageViewModelProtocol {
     @ObservationIgnored public var onLikedSongsChanged: (([Song]) -> Void)?
     @ObservationIgnored public var onLyricPreferencesUpdated: ((LyricDisplayPreferences) -> Void)?
     @ObservationIgnored public var onPlaybackPreferencesUpdated: ((SettingsPlaybackPreferences) -> Void)?
+    @ObservationIgnored public var onPlaybackControlStateUpdated: ((Float, Float, Bool, SleepTimerState) -> Void)?
     @ObservationIgnored public var onCarModeStateUpdated: ((CarInterconnectState) -> Void)?
+    @ObservationIgnored public var onUsbDirectStateUpdated: ((UsbDirectAudioState) -> Void)?
 
     // MARK: - Internal Bookkeeping, Single-Flight Tasks & Settlement
 
@@ -146,8 +152,13 @@ public final class PlaybackStore: PlayerStageViewModelProtocol {
     @ObservationIgnored nonisolated(unsafe) private var widgetCoverSyncTask: Task<Void, Never>?
     @ObservationIgnored nonisolated(unsafe) private var persistDebounceTask: Task<Void, Never>?
     @ObservationIgnored nonisolated(unsafe) private var effectPersistTask: Task<Void, Never>?
+    @ObservationIgnored nonisolated(unsafe) private var officialEffectApplyTask: Task<Void, Never>?
+    @ObservationIgnored nonisolated(unsafe) private var standbyPreloadTask: Task<Void, Never>?
     @ObservationIgnored private var fmRefillInFlight: Bool = false
     @ObservationIgnored private var hasRestoredPersistedState: Bool = false
+    @ObservationIgnored private var autoSkippedSongIdsInChain: Set<String> = []
+    @ObservationIgnored private var lastManualSkipDirection: Int = 1
+    @ObservationIgnored private var commentCountNeedsRetry: Bool = false
 
     // Liked songs cache for O(1) heart state lookup and cloud toggle
     @ObservationIgnored private var likedPlaylistId: Int64 = 0
@@ -217,11 +228,18 @@ public final class PlaybackStore: PlayerStageViewModelProtocol {
         self.pipEngine = pipEngine ?? .shared
         self.liveActivityManager = liveActivityManager ?? .shared
         self.localStatsStore = localStatsStore ?? .shared
+        self.usbDirectManager = UsbDirectAudioManager()
+        self.officialEffectAssetStore = OfficialEffectAssetStore(
+            isNetworkAllowed: { [weak permissionCenter] in
+                await MainActor.run { permissionCenter?.isNetworkAccessEnabled ?? true }
+            }
+        )
         self.persistenceStore = persistenceStore
 
         self.ambientMixerState = ambientAndFocusCoordinator.ambientState
         self.focusPodState = ambientAndFocusCoordinator.focusState
         self.carState = carSessionCoordinator.state
+        self.usbDirectState = usbDirectManager.state
 
         if let savedEffect = persistenceStore.readCodable(AudioEffectConfig.self, fromRelativePath: Self.effectConfigFileName) {
             self.audioEffectConfig = savedEffect
@@ -229,6 +247,7 @@ public final class PlaybackStore: PlayerStageViewModelProtocol {
 
         wireInternalSubsystems()
         startNetworkPathMonitoring()
+        rehydrateSavedOfficialEffectIfNeeded()
     }
 
     deinit {
@@ -240,6 +259,8 @@ public final class PlaybackStore: PlayerStageViewModelProtocol {
         widgetCoverSyncTask?.cancel()
         persistDebounceTask?.cancel()
         effectPersistTask?.cancel()
+        officialEffectApplyTask?.cancel()
+        standbyPreloadTask?.cancel()
         activeScopedFolderURL?.stopAccessingSecurityScopedResource()
     }
 
@@ -274,6 +295,8 @@ public final class PlaybackStore: PlayerStageViewModelProtocol {
         // 2. Apply restored 64-bit DSP config & car cold-start self-healing
         engine.updateAudioEffectConfig(audioEffectConfig)
         engine.setCrossfadeSeconds(playbackPreferences.crossfadeSeconds)
+        engine.setManualSkipCrossfadeEnabled(playbackPreferences.manualSkipCrossfadeEnabled)
+        engine.setFadeOnPlayPauseEnabled(playbackPreferences.fadeOnPlayPauseEnabled)
         audioSessionController.startObserving()
         audioSessionController.configurePlaybackSession(focusMode: playbackPreferences.audioFocusMode)
         nowPlayingController.registerRemoteCommands()
@@ -282,7 +305,7 @@ public final class PlaybackStore: PlayerStageViewModelProtocol {
         carSessionCoordinator.performColdStartEvaluation(currentPorts: initialPorts)
         carState = carSessionCoordinator.state
 
-        // 3. Restore persisted queue & last track metadata (respects `autoResumeOnLaunch`)
+        // 3. Always restore persisted queue & last track metadata; `autoResumeOnLaunch` only controls auto-play
         let store = persistenceStore
         let envelope = await Task.detached(priority: .utility) {
             store.readCodable(PersistedPlaybackEnvelope.self, fromRelativePath: Self.persistenceFileName)
@@ -306,8 +329,9 @@ public final class PlaybackStore: PlayerStageViewModelProtocol {
             engine.setPlaybackSpeed(self.playbackSpeed)
             engine.setPitchSemitones(self.pitchSemitones)
             engine.setClimaxModeEnabled(self.climaxModeEnabled)
+            onPlaybackControlStateUpdated?(self.playbackSpeed, self.pitchSemitones, self.linkPitchToSpeed, self.sleepTimer)
 
-            if playbackPreferences.autoResumeOnLaunch && !restoredQueue.isEmpty {
+            if !restoredQueue.isEmpty {
                 let safeIdx = min(max(snap.currentIndex, 0), restoredQueue.count - 1)
                 let restoredSong = snap.currentSong?.sanitized() ?? restoredQueue[safeIdx]
                 self.queue = restoredQueue
@@ -332,6 +356,19 @@ public final class PlaybackStore: PlayerStageViewModelProtocol {
                 prewarmCoverAndPalette(for: restoredSong)
                 loadLyricsForCurrentSong(restoredSong)
                 syncWidgetSnapshot(forceReload: false, includeCoverUpdate: true)
+
+                // Only start actual audio playback automatically when `autoResumeOnLaunch` is enabled
+                // and we are not running in automated UI test mode.
+                let isUITestMode = ProcessInfo.processInfo.arguments.contains("-BreezeUITestMode")
+                let canAutoPlayRestoredTrack = restoredSong.isLocalSong || permissionCenter.isNetworkAccessEnabled
+                if playbackPreferences.autoResumeOnLaunch && !isUITestMode && canAutoPlayRestoredTrack {
+                    startLoadingTrack(
+                        song: restoredSong,
+                        startPositionMs: positionMs,
+                        autoPlay: true,
+                        allowCrossfade: false
+                    )
+                }
             }
         }
 
@@ -342,19 +379,27 @@ public final class PlaybackStore: PlayerStageViewModelProtocol {
     public func applyPlaybackPreferences(_ prefs: SettingsPlaybackPreferences) {
         let focusChanged = playbackPreferences.audioFocusMode != prefs.audioFocusMode
         let volNormChanged = playbackPreferences.volumeNormalizationEnabled != prefs.volumeNormalizationEnabled
+        let nightLoudnessChanged = playbackPreferences.nightLoudnessCompensationEnabled != prefs.nightLoudnessCompensationEnabled
         let antiClipChanged = playbackPreferences.antiClipEnabled != prefs.antiClipEnabled
         playbackPreferences = prefs
 
         preferredQuality = prefs.defaultOnlineQuality
         engine.setCrossfadeSeconds(prefs.crossfadeSeconds)
+        engine.setManualSkipCrossfadeEnabled(prefs.manualSkipCrossfadeEnabled)
+        engine.setFadeOnPlayPauseEnabled(prefs.fadeOnPlayPauseEnabled)
+        engine.setRepeatOneMode(playMode == .repeatOne)
+        if usbDirectManager.state.isPreferenceEnabled != prefs.usbDirectAudioEnabled {
+            usbDirectManager.setPreferenceEnabled(prefs.usbDirectAudioEnabled)
+        }
         if climaxModeEnabled != prefs.climaxPreviewEnabled {
             climaxModeEnabled = prefs.climaxPreviewEnabled
             engine.setClimaxModeEnabled(prefs.climaxPreviewEnabled)
         }
 
-        if volNormChanged || antiClipChanged {
+        if volNormChanged || nightLoudnessChanged || antiClipChanged {
             var nextEffect = audioEffectConfig
             nextEffect.volumeNormalizationEnabled = prefs.volumeNormalizationEnabled
+            nextEffect.equalLoudnessCompensation = prefs.nightLoudnessCompensationEnabled
             nextEffect.antiClippingEnabled = prefs.antiClipEnabled
             updateAudioEffectConfig(nextEffect)
             if volNormChanged {
@@ -496,6 +541,8 @@ public final class PlaybackStore: PlayerStageViewModelProtocol {
 
         climaxUnlockedForCurrentSong = false
         accompanyModeEnabled = false
+        autoSkippedSongIdsInChain.removeAll()
+        lastManualSkipDirection = 1
         engine.resetConsecutiveSkipCounter()
 
         startLoadingTrack(
@@ -582,42 +629,71 @@ public final class PlaybackStore: PlayerStageViewModelProtocol {
     }
 
     public func playNext(isManualSkip: Bool = true, allowCrossfade: Bool = false) {
+        playNextInternal(isManualSkip: isManualSkip, allowCrossfade: allowCrossfade, isAutoSkip: false)
+    }
+
+    private func playNextInternal(isManualSkip: Bool, allowCrossfade: Bool, isAutoSkip: Bool) {
         guard !queue.isEmpty else { return }
 
+        if isManualSkip && !isAutoSkip {
+            lastManualSkipDirection = 1
+            autoSkippedSongIdsInChain.removeAll()
+            engine.resetConsecutiveSkipCounter()
+        }
+
         // Handle Repeat One on natural completion
-        if !isManualSkip && playMode == .repeatOne, let current = currentSong {
+        if !isManualSkip && !isAutoSkip && playMode == .repeatOne, let current = currentSong {
             activeTrackWasRepeated = true
             settleActiveTrackIfNeeded(isNaturalComplete: true, isManualSkip: false, isRepeat: true)
             startLoadingTrack(song: current, startPositionMs: 0, autoPlay: true, allowCrossfade: false)
             return
         }
 
-        settleActiveTrackIfNeeded(isNaturalComplete: !isManualSkip, isManualSkip: isManualSkip)
+        settleActiveTrackIfNeeded(isNaturalComplete: !isManualSkip && !isAutoSkip, isManualSkip: isManualSkip)
 
         // Personal FM auto-refill check when advancing near tail
         if isPersonalFmQueue && (queue.count - 1 - currentIndex) <= 2 {
             triggerPersonalFmRefillIfNeeded()
         }
 
-        let nextIdx = resolveNextTrackIndex()
+        let nextIdx = resolveNextTrackIndex(skippingAlreadyFailed: isAutoSkip)
         guard queue.indices.contains(nextIdx) else { return }
 
+        let previousSongId = currentSong?.id
+        let wasPlayingBeforeSkip = isPlaying
         currentIndex = nextIdx
         let nextSong = queue[nextIdx]
         climaxUnlockedForCurrentSong = false
         accompanyModeEnabled = false
         syncActiveRecentQueueEntry()
 
+        let useManualCrossfade = isManualSkip && !isAutoSkip && CrossfadePolicy.shouldTriggerManualSkipCrossfade(
+            manualSkipEnabled: playbackPreferences.manualSkipCrossfadeEnabled,
+            isPrimaryActivelyPlaying: wasPlayingBeforeSkip,
+            currentSongKey: previousSongId,
+            targetSongKey: nextSong.id,
+            startPositionMs: 0,
+            climaxModeEnabled: climaxModeEnabled,
+            usbDirectActive: usbDirectState.isDirectActive
+        )
+        let shouldAllowCrossfade = allowCrossfade || useManualCrossfade
+        let durationOverrideMs: Int64? = useManualCrossfade ? CrossfadePolicy.manualSkipCrossfadeMs : nil
+
         startLoadingTrack(
             song: nextSong,
             startPositionMs: 0,
             autoPlay: true,
-            allowCrossfade: allowCrossfade
+            allowCrossfade: shouldAllowCrossfade,
+            crossfadeDurationOverrideMs: durationOverrideMs
         )
         schedulePersistPlaybackState()
     }
 
     public func playPrevious() {
+        playPreviousInternal(isAutoSkip: false)
+    }
+
+    private func playPreviousInternal(isAutoSkip: Bool) {
         guard !queue.isEmpty else { return }
 
         // If > 4s into track and not forced skip, rewind to start like Apple Music when queue has 1 track
@@ -626,30 +702,41 @@ public final class PlaybackStore: PlayerStageViewModelProtocol {
             return
         }
 
-        settleActiveTrackIfNeeded(isNaturalComplete: false, isManualSkip: true)
-
-        let prevIdx: Int
-        if playMode == .shuffle && queue.count > 1 {
-            var candidate = Int.random(in: 0 ..< queue.count)
-            if candidate == currentIndex {
-                candidate = (currentIndex - 1 + queue.count) % queue.count
-            }
-            prevIdx = candidate
-        } else {
-            prevIdx = (currentIndex - 1 + queue.count) % queue.count
+        if !isAutoSkip {
+            lastManualSkipDirection = -1
+            autoSkippedSongIdsInChain.removeAll()
+            engine.resetConsecutiveSkipCounter()
         }
 
+        settleActiveTrackIfNeeded(isNaturalComplete: false, isManualSkip: !isAutoSkip)
+
+        let prevIdx = resolvePreviousTrackIndex(skippingAlreadyFailed: isAutoSkip)
+        guard queue.indices.contains(prevIdx) else { return }
+
+        let previousSongId = currentSong?.id
+        let wasPlayingBeforeSkip = isPlaying
         currentIndex = prevIdx
         let prevSong = queue[prevIdx]
         climaxUnlockedForCurrentSong = false
         accompanyModeEnabled = false
         syncActiveRecentQueueEntry()
 
+        let useManualCrossfade = !isAutoSkip && CrossfadePolicy.shouldTriggerManualSkipCrossfade(
+            manualSkipEnabled: playbackPreferences.manualSkipCrossfadeEnabled,
+            isPrimaryActivelyPlaying: wasPlayingBeforeSkip,
+            currentSongKey: previousSongId,
+            targetSongKey: prevSong.id,
+            startPositionMs: 0,
+            climaxModeEnabled: climaxModeEnabled,
+            usbDirectActive: usbDirectState.isDirectActive
+        )
+
         startLoadingTrack(
             song: prevSong,
             startPositionMs: 0,
             autoPlay: true,
-            allowCrossfade: false
+            allowCrossfade: useManualCrossfade,
+            crossfadeDurationOverrideMs: useManualCrossfade ? CrossfadePolicy.manualSkipCrossfadeMs : nil
         )
         schedulePersistPlaybackState()
     }
@@ -674,6 +761,7 @@ public final class PlaybackStore: PlayerStageViewModelProtocol {
 
     public func cyclePlayMode() {
         playMode = playMode.next()
+        engine.setRepeatOneMode(playMode == .repeatOne)
         nowPlayingController.updateCommandFeedbackStates(isFavorite: isFavorite, playMode: playMode)
         syncWidgetSnapshot(forceReload: true)
         schedulePersistPlaybackState()
@@ -682,6 +770,7 @@ public final class PlaybackStore: PlayerStageViewModelProtocol {
 
     public func toggleShuffleMode() {
         playMode = (playMode == .shuffle) ? .repeatAll : .shuffle
+        engine.setRepeatOneMode(playMode == .repeatOne)
         nowPlayingController.updateCommandFeedbackStates(isFavorite: isFavorite, playMode: playMode)
         syncWidgetSnapshot(forceReload: true)
         schedulePersistPlaybackState()
@@ -693,12 +782,33 @@ public final class PlaybackStore: PlayerStageViewModelProtocol {
             if !isPlaying { togglePlayPause() }
             return
         }
+        let previousSongId = currentSong?.id
+        let wasPlayingBeforeTap = isPlaying
         settleActiveTrackIfNeeded(isNaturalComplete: false, isManualSkip: true)
         currentIndex = idx
+        let targetSong = queue[idx]
         climaxUnlockedForCurrentSong = false
         accompanyModeEnabled = false
+        autoSkippedSongIdsInChain.removeAll()
+        lastManualSkipDirection = 1
+        engine.resetConsecutiveSkipCounter()
         syncActiveRecentQueueEntry()
-        startLoadingTrack(song: queue[idx], startPositionMs: 0, autoPlay: true, allowCrossfade: false)
+        let useManualCrossfade = CrossfadePolicy.shouldTriggerManualSkipCrossfade(
+            manualSkipEnabled: playbackPreferences.manualSkipCrossfadeEnabled,
+            isPrimaryActivelyPlaying: wasPlayingBeforeTap,
+            currentSongKey: previousSongId,
+            targetSongKey: targetSong.id,
+            startPositionMs: 0,
+            climaxModeEnabled: climaxModeEnabled,
+            usbDirectActive: usbDirectState.isDirectActive
+        )
+        startLoadingTrack(
+            song: targetSong,
+            startPositionMs: 0,
+            autoPlay: true,
+            allowCrossfade: useManualCrossfade,
+            crossfadeDurationOverrideMs: useManualCrossfade ? CrossfadePolicy.manualSkipCrossfadeMs : nil
+        )
         schedulePersistPlaybackState()
     }
 
@@ -829,6 +939,7 @@ public final class PlaybackStore: PlayerStageViewModelProtocol {
         }
         pipEngine.updatePlaybackState(isPlaying: isPlaying, positionMs: positionMs, durationMs: durationMs, playbackSpeed: playbackSpeed)
         nowPlayingController.updateNowPlaying(song: currentSong, isPlaying: isPlaying, positionMs: positionMs, durationMs: durationMs, playbackRate: playbackSpeed)
+        onPlaybackControlStateUpdated?(playbackSpeed, pitchSemitones, linkPitchToSpeed, sleepTimer)
         schedulePersistPlaybackState()
     }
 
@@ -836,6 +947,7 @@ public final class PlaybackStore: PlayerStageViewModelProtocol {
         let clamped = min(max(semitones, -12.0), 12.0)
         pitchSemitones = clamped
         engine.setPitchSemitones(clamped)
+        onPlaybackControlStateUpdated?(playbackSpeed, pitchSemitones, linkPitchToSpeed, sleepTimer)
         schedulePersistPlaybackState()
     }
 
@@ -846,6 +958,7 @@ public final class PlaybackStore: PlayerStageViewModelProtocol {
             pitchSemitones = min(max(linkedSt, -12.0), 12.0)
             engine.setPitchSemitones(pitchSemitones)
         }
+        onPlaybackControlStateUpdated?(playbackSpeed, pitchSemitones, linkPitchToSpeed, sleepTimer)
         schedulePersistPlaybackState()
     }
 
@@ -857,6 +970,7 @@ public final class PlaybackStore: PlayerStageViewModelProtocol {
         engine.setPitchSemitones(0.0)
         pipEngine.updatePlaybackState(isPlaying: isPlaying, positionMs: positionMs, durationMs: durationMs, playbackSpeed: 1.0)
         nowPlayingController.updateNowPlaying(song: currentSong, isPlaying: isPlaying, positionMs: positionMs, durationMs: durationMs, playbackRate: 1.0)
+        onPlaybackControlStateUpdated?(playbackSpeed, pitchSemitones, linkPitchToSpeed, sleepTimer)
         schedulePersistPlaybackState()
     }
 
@@ -972,56 +1086,278 @@ public final class PlaybackStore: PlayerStageViewModelProtocol {
             guard targetListId > 0 else { return }
 
             if nextFav {
-                let addedCount = (try? await self.kugouClient.playlistsAndAssets.addSongsToPlaylist(listId: targetListId, songs: [song])) ?? 0
-                if addedCount > 0 {
-                    // Hydrate server-assigned `fileId` so immediate subsequent un-favorite works cleanly
-                    await self.refreshCloudLikedSongsIndex()
+                if let addResult = try? await self.kugouClient.playlistsAndAssets.addSongToPlaylistDetailed(listId: targetListId, song: song),
+                   addResult.success {
+                    if addResult.fileId > 0 {
+                        var patched = updatedSong
+                        patched.fileId = addResult.fileId
+                        for key in Self.songMatchKeys(for: song) {
+                            self.likedSongsByKey[key] = patched
+                        }
+                        if let listIdx = self.cachedLikedSongsList.firstIndex(where: { Self.isSameSong($0, song) }) {
+                            self.cachedLikedSongsList[listIdx].fileId = addResult.fileId
+                        }
+                        if let cur = self.currentSong, Self.isSameSong(cur, song) {
+                            self.currentSong?.fileId = addResult.fileId
+                        }
+                    } else {
+                        await self.refreshCloudLikedSongsIndex()
+                    }
                 }
             } else {
-                var targetFileId = existingCloudFileId
-                if targetFileId <= 0 {
-                    // Fallback: refresh cloud liked index once if local song snapshot lacked `fileId`
-                    await self.refreshCloudLikedSongsIndex()
-                    for key in Self.songMatchKeys(for: song) {
-                        if let matched = self.likedSongsByKey[key], matched.fileId > 0 {
-                            targetFileId = matched.fileId
-                            break
-                        }
-                    }
-                    // Ensure optimistic removal remains applied locally across cache, current track, remote controls & widgets
-                    for key in Self.songMatchKeys(for: song) {
-                        self.likedSongsByKey.removeValue(forKey: key)
-                    }
-                    self.cachedLikedSongsList.removeAll { Self.isSameSong($0, song) }
-                    if let cur = self.currentSong, Self.isSameSong(cur, song) {
-                        var patched = cur
-                        patched.isFavorite = false
-                        self.currentSong = patched
-                        self.isFavorite = false
-                        self.nowPlayingController.updateCommandFeedbackStates(isFavorite: false, playMode: self.playMode)
-                        self.syncWidgetSnapshot(forceReload: true, includeCoverUpdate: false)
-                        self.syncLiveActivityIfNeeded()
-                    }
-                    self.onLikedSongsChanged?(self.cachedLikedSongsList)
+                var targetSong = song
+                if targetSong.fileId <= 0 && existingCloudFileId > 0 {
+                    targetSong.fileId = existingCloudFileId
                 }
-                if targetFileId > 0 {
-                    _ = try? await self.kugouClient.playlistsAndAssets.removeSongsFromPlaylist(
-                        listId: targetListId,
-                        fileIds: [targetFileId]
-                    )
-                }
+                _ = try? await self.kugouClient.playlistsAndAssets.removeSongFromPlaylist(
+                    listId: targetListId,
+                    song: targetSong
+                )
             }
         }
     }
 
     public func updateAudioEffectConfig(_ config: AudioEffectConfig) {
         let volNormChanged = audioEffectConfig.volumeNormalizationEnabled != config.volumeNormalizationEnabled
-        audioEffectConfig = config
-        engine.updateAudioEffectConfig(config)
+        var normalized = config
+        if !normalized.isEnabled || normalized.activeSourceType != .officialOnline {
+            if !normalized.activeIrsLoadedEffectId.isEmpty {
+                normalized.activeIrsLoadedEffectId = ""
+            }
+            engine.clearImpulseResponse()
+        }
+        audioEffectConfig = normalized
+        engine.updateAudioEffectConfig(normalized)
         if volNormChanged {
-            carSessionCoordinator.notifyUserManuallyChangedVolumeNormalization(config.volumeNormalizationEnabled)
+            carSessionCoordinator.notifyUserManuallyChangedVolumeNormalization(normalized.volumeNormalizationEnabled)
         }
         schedulePersistEffectConfig()
+    }
+
+    // MARK: - Official Online Sound Effects (.irs / .wav / .vpf) & USB DAC Direct Controls
+
+    public func loadOfficialCommunityEffects(sort: Int = 3, loadMore: Bool = false) {
+        guard permissionCenter.isNetworkAccessEnabled else {
+            officialEffectCatalog.errorMessage = "当前处于离线模式，请在权限中心开启网络访问"
+            return
+        }
+        if officialEffectCatalog.communityLoading { return }
+        let sortChanged = (officialEffectCatalog.communitySort != sort)
+        let targetPage = (loadMore && !sortChanged) ? (officialEffectCatalog.communityPage + 1) : 1
+        officialEffectCatalog.communitySort = sort
+        officialEffectCatalog.communityLoading = true
+        officialEffectCatalog.errorMessage = nil
+
+        let repo = kugouClient.officialEffects
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer { self.officialEffectCatalog.communityLoading = false }
+            do {
+                let (total, items) = try await repo.fetchCommunitySoundEffects(page: targetPage, pageSize: 30, sort: sort)
+                if targetPage == 1 || sortChanged {
+                    self.officialEffectCatalog.communityItems = items
+                } else {
+                    let existing = Set(self.officialEffectCatalog.communityItems.map(\.effectId))
+                    self.officialEffectCatalog.communityItems.append(contentsOf: items.filter { !existing.contains($0.effectId) })
+                }
+                self.officialEffectCatalog.communityTotal = max(total, self.officialEffectCatalog.communityItems.count)
+                self.officialEffectCatalog.communityPage = targetPage
+            } catch {
+                self.officialEffectCatalog.errorMessage = error.localizedDescription
+            }
+        }
+    }
+
+    public func loadOfficialEarphoneCatalog(forceRefresh: Bool = false) {
+        guard permissionCenter.isNetworkAccessEnabled else {
+            officialEffectCatalog.errorMessage = "当前处于离线模式，请在权限中心开启网络访问"
+            return
+        }
+        if officialEffectCatalog.earphoneLoading { return }
+        if !forceRefresh && (!officialEffectCatalog.hotEarphoneEffects.isEmpty || !officialEffectCatalog.earphoneBrands.isEmpty) {
+            return
+        }
+        officialEffectCatalog.earphoneLoading = true
+        officialEffectCatalog.errorMessage = nil
+
+        let repo = kugouClient.officialEffects
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer { self.officialEffectCatalog.earphoneLoading = false }
+            async let commonTask: OfficialSoundEffectItem? = try? await repo.fetchCommonEarphoneEffect()
+            async let hotTask: [OfficialSoundEffectItem] = (try? await repo.fetchHotOfficialEarphoneEffects(limit: 32)) ?? []
+            async let brandsTask: [OfficialEarphoneBrand] = (try? await repo.fetchHotEarphoneBrands(limit: 24)) ?? []
+            let (commonItem, hotItems, brands) = await (commonTask, hotTask, brandsTask)
+            self.officialEffectCatalog.commonEarphoneEffect = commonItem
+            self.officialEffectCatalog.hotEarphoneEffects = hotItems
+            self.officialEffectCatalog.earphoneBrands = brands
+        }
+    }
+
+    public func selectOfficialEarphoneBrand(_ brand: OfficialEarphoneBrand) {
+        if officialEffectCatalog.selectedEarphoneBrandId == brand.brandId && !officialEffectCatalog.brandModels.isEmpty {
+            return
+        }
+        officialEffectCatalog.selectedEarphoneBrandId = brand.brandId
+        officialEffectCatalog.brandModels = []
+        officialEffectCatalog.brandModelsLoading = true
+
+        let repo = kugouClient.officialEffects
+        let brandId = brand.brandId
+        let brandName = brand.brandName
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer {
+                if self.officialEffectCatalog.selectedEarphoneBrandId == brandId {
+                    self.officialEffectCatalog.brandModelsLoading = false
+                }
+            }
+            let models = (try? await repo.fetchEarphoneBrandModels(brandId: brandId, brandName: brandName, page: 1, pageSize: 100)) ?? []
+            guard self.officialEffectCatalog.selectedEarphoneBrandId == brandId else { return }
+            self.officialEffectCatalog.brandModels = models
+        }
+    }
+
+    public func applyOfficialSoundEffect(_ item: OfficialSoundEffectItem) {
+        officialEffectApplyTask?.cancel()
+        officialEffectCatalog.applyingEffectId = item.effectId
+        let assetStore = officialEffectAssetStore
+
+        officialEffectApplyTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            let loaded = await assetStore.loadOfficialAsset(
+                effectId: item.effectId,
+                irsUrls: item.irsUrls,
+                vpfUrls: item.vpfUrls
+            )
+            guard !Task.isCancelled else { return }
+            self.officialEffectCatalog.applyingEffectId = nil
+
+            guard let loaded, loaded.hasPlayablePayload else {
+                self.onToast?("未能加载「\(item.name)」官方声学文件，请稍后重试")
+                return
+            }
+
+            if let ir = loaded.impulseResponse {
+                let installed = self.engine.setImpulseResponse(ir)
+                guard installed else {
+                    self.onToast?("卷积脉冲响应预计算失败，请尝试其他音效")
+                    return
+                }
+                var next = self.audioEffectConfig
+                next.isEnabled = true
+                next.isAbBypassActive = false
+                next.activeSourceType = .officialOnline
+                next.activeOfficialEffect = item
+                next.activeCustomEffectId = nil
+                next.activeIrsLoadedEffectId = item.effectId
+                next.isSoundFieldModified = false
+                // Start from clean neutral EQ/soundfield baseline so the pure 513-bin UPOLS IR shines
+                next.tenBandLevels = Array(repeating: 0, count: 10)
+                next.tenBandQFactors = AudioEffectConfig.defaultTenBandQ
+                next.tenBandCenterHz = AudioEffectConfig.defaultTenBandHz
+                next.tenBandFilterTypes = AudioEffectConfig.defaultTenBandTypes
+                next.bandLevels = [0, 0, 0, 0, 0]
+                next.preampGainDb = 0
+                next.highPassCutoffHz = 0
+                next.lowPassCutoffHz = 20_000
+                next = next.resettingSoundFieldToBaseline()
+                self.audioEffectConfig = next
+                self.engine.updateAudioEffectConfig(next)
+                self.schedulePersistEffectConfig()
+                self.onToast?("已启用 513-bin 卷积音效「\(item.name)」")
+            } else if let vpf = loaded.vpfProfile {
+                self.engine.clearImpulseResponse()
+                var next = self.audioEffectConfig
+                next.isEnabled = true
+                next.isAbBypassActive = false
+                next.activeSourceType = .officialOnline
+                next.activeOfficialEffect = item
+                next.activeCustomEffectId = nil
+                next.activeIrsLoadedEffectId = ""
+                next.isSoundFieldModified = false
+                next.bassCutoffHz = vpf.bassCutoffHz
+                next.bassBoostStrength = vpf.bassBoostStrength
+                next.bassPunchStrength = 0
+                next.vocalClarityStrength = vpf.vocalClarityStrength
+                next.virtualizerStrength = vpf.virtualizerStrength
+                next.soundstageDepthStrength = vpf.soundstageDepthStrength
+                next.crossfeedStrength = 0
+                next.trebleAirStrength = 0
+                next.analogWarmthStrength = 0
+                next.transientAttackStrength = 0
+                next.surroundRotationSpeed = 0
+                next.loudnessGainMb = 0
+                next.tenBandLevels = vpf.tenBandLevelsMb.count == 10 ? vpf.tenBandLevelsMb : Array(repeating: 0, count: 10)
+                next.tenBandQFactors = AudioEffectConfig.defaultTenBandQ
+                next.tenBandCenterHz = AudioEffectConfig.defaultTenBandHz
+                next.tenBandFilterTypes = AudioEffectConfig.defaultTenBandTypes
+                next.bandLevels = AudioEffectConfig.compressTenToFiveBands(next.tenBandLevels)
+                next.reverbMode = vpf.reverbMode
+                next.reverbWetMix = vpf.reverbWetMix
+                next.preampGainDb = vpf.preampGainDb
+                next.highPassCutoffHz = 0
+                next.lowPassCutoffHz = 20_000
+                self.audioEffectConfig = next
+                self.engine.updateAudioEffectConfig(next)
+                self.schedulePersistEffectConfig()
+                self.onToast?("已启用官方校准音效「\(item.name)」")
+            }
+        }
+    }
+
+    public func toggleFavoriteOfficialEffect(_ item: OfficialSoundEffectItem) {
+        var next = audioEffectConfig
+        if let idx = next.favoriteOfficialEffects.firstIndex(where: { $0.effectId == item.effectId }) {
+            next.favoriteOfficialEffects.remove(at: idx)
+            onToast?("已取消收藏「\(item.name)」")
+        } else {
+            next.favoriteOfficialEffects.insert(item, at: 0)
+            if next.favoriteOfficialEffects.count > AudioEffectConfig.maxFavoriteOfficialEffects {
+                next.favoriteOfficialEffects = Array(next.favoriteOfficialEffects.prefix(AudioEffectConfig.maxFavoriteOfficialEffects))
+            }
+            onToast?("已收藏官方音效「\(item.name)」")
+        }
+        audioEffectConfig = next
+        schedulePersistEffectConfig()
+    }
+
+    public func setUsbDirectEnabled(_ enabled: Bool) {
+        usbDirectManager.setPreferenceEnabled(enabled)
+        if playbackPreferences.usbDirectAudioEnabled != enabled {
+            playbackPreferences.usbDirectAudioEnabled = enabled
+            onPlaybackPreferencesUpdated?(playbackPreferences)
+        }
+    }
+
+    public func refreshUsbDirectDevices() {
+        usbDirectManager.refreshFromSession()
+    }
+
+    private func rehydrateSavedOfficialEffectIfNeeded() {
+        guard audioEffectConfig.isEnabled,
+              audioEffectConfig.activeSourceType == .officialOnline,
+              let official = audioEffectConfig.activeOfficialEffect,
+              !official.irsUrls.isEmpty else {
+            return
+        }
+        let assetStore = officialEffectAssetStore
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            if let loaded = await assetStore.loadOfficialAsset(
+                effectId: official.effectId,
+                irsUrls: official.irsUrls,
+                vpfUrls: official.vpfUrls
+            ), let ir = loaded.impulseResponse {
+                guard self.audioEffectConfig.activeSourceType == .officialOnline,
+                      self.audioEffectConfig.activeOfficialEffect?.effectId == official.effectId else {
+                    return
+                }
+                _ = self.engine.setImpulseResponse(ir)
+                self.audioEffectConfig.activeIrsLoadedEffectId = official.effectId
+                self.engine.updateAudioEffectConfig(self.audioEffectConfig)
+            }
+        }
     }
 
     public func updateAmbientMixerState(_ state: AmbientMixerState) {
@@ -1133,6 +1469,9 @@ public final class PlaybackStore: PlayerStageViewModelProtocol {
             lyricSyncExtras: syncExtras,
             coverStyle: themeManager.coverStyle,
             backgroundStyle: themeManager.playerBackgroundStyle,
+            landscapeCoverStyle: themeManager.landscapeCoverStyle,
+            landscapeBackgroundStyle: themeManager.landscapeBackgroundStyle,
+            landscapeImmersiveBackgroundStyle: themeManager.landscapeImmersiveBackgroundStyle,
             dynamicCoverAccentEnabled: themeManager.dynamicCoverColorEnabled,
             audioEffectConfig: audioEffectConfig,
             ambientMixerState: ambientMixerState,
@@ -1143,7 +1482,9 @@ public final class PlaybackStore: PlayerStageViewModelProtocol {
             isMusicDownloadEnabled: permissionCenter.isMusicDownloadAndLyricSaveEnabled,
             isPhotoLibraryAddAllowed: permissionCenter.isPhotoLibraryAddEnabled,
             downloadOptions: downloadOptions,
-            outputRouteLabel: outputRouteLabel
+            outputRouteLabel: outputRouteLabel,
+            usbDirectState: usbDirectState,
+            officialEffectCatalog: officialEffectCatalog
         )
     }
 
@@ -1234,6 +1575,9 @@ public final class PlaybackStore: PlayerStageViewModelProtocol {
             },
             onSelectCoverStyle: { [weak self] style in self?.themeManager.coverStyle = style },
             onSelectBackgroundStyle: { [weak self] style in self?.themeManager.playerBackgroundStyle = style },
+            onSelectLandscapeCoverStyle: { [weak self] style in self?.themeManager.landscapeCoverStyle = style },
+            onSelectLandscapeBackgroundStyle: { [weak self] style in self?.themeManager.landscapeBackgroundStyle = style },
+            onSelectLandscapeImmersiveBackgroundStyle: { [weak self] style in self?.themeManager.landscapeImmersiveBackgroundStyle = style },
             onSetDynamicCoverAccentEnabled: { [weak self] on in self?.themeManager.dynamicCoverColorEnabled = on },
             onUpdateLyricPreferences: { [weak self] prefs in self?.applyLyricPreferences(prefs, notifySettings: true) },
             onTogglePipFloatingLyric: { [weak self] in self?.togglePipFloatingLyric() },
@@ -1244,6 +1588,27 @@ public final class PlaybackStore: PlayerStageViewModelProtocol {
                 self.syncAvrcpLyricIfNeeded(force: true)
             },
             onUpdateAudioEffectConfig: { [weak self] cfg in self?.updateAudioEffectConfig(cfg) },
+            onLoadOfficialCommunityEffects: { [weak self] sort, loadMore in
+                self?.loadOfficialCommunityEffects(sort: sort, loadMore: loadMore)
+            },
+            onLoadOfficialEarphoneCatalog: { [weak self] force in
+                self?.loadOfficialEarphoneCatalog(forceRefresh: force)
+            },
+            onSelectOfficialEarphoneBrand: { [weak self] brand in
+                self?.selectOfficialEarphoneBrand(brand)
+            },
+            onApplyOfficialSoundEffect: { [weak self] item in
+                self?.applyOfficialSoundEffect(item)
+            },
+            onToggleFavoriteOfficialEffect: { [weak self] item in
+                self?.toggleFavoriteOfficialEffect(item)
+            },
+            onSetUsbDirectEnabled: { [weak self] enabled in
+                self?.setUsbDirectEnabled(enabled)
+            },
+            onRefreshUsbDirectDevices: { [weak self] in
+                self?.refreshUsbDirectDevices()
+            },
             onUpdateAmbientMixerState: { [weak self] st in self?.updateAmbientMixerState(st) },
             onApplyAmbientQuickScene: { [weak self] key in
                 self?.ambientAndFocusCoordinator.applyQuickScene(key)
@@ -1368,7 +1733,8 @@ public final class PlaybackStore: PlayerStageViewModelProtocol {
         startPositionMs: Int64,
         autoPlay: Bool,
         allowCrossfade: Bool,
-        bypassUrlCache: Bool = false
+        bypassUrlCache: Bool = false,
+        crossfadeDurationOverrideMs: Int64? = nil
     ) {
         loadGeneration &+= 1
         let myGen = loadGeneration
@@ -1443,18 +1809,45 @@ public final class PlaybackStore: PlayerStageViewModelProtocol {
                     source: resolved.audioSource,
                     startPositionMs: startPositionMs,
                     autoPlay: autoPlay,
-                    allowCrossfade: allowCrossfade
+                    allowCrossfade: allowCrossfade,
+                    crossfadeDurationOverrideMs: crossfadeDurationOverrideMs
                 )
 
                 guard !Task.isCancelled, self.loadGeneration == myGen else { return }
+                let nextUpcomingIdx = self.resolveNextTrackIndex(skippingAlreadyFailed: false)
+                if self.queue.indices.contains(nextUpcomingIdx), nextUpcomingIdx != self.currentIndex {
+                    self.engine.setNextTrackDurationHintMs(self.queue[nextUpcomingIdx].durationMs)
+                } else {
+                    self.engine.setNextTrackDurationHintMs(0)
+                }
+                self.autoSkippedSongIdsInChain.removeAll()
                 if autoPlay && self.engine.state.isPlaying {
                     self.beginPlayAccumulationClock()
+                    if !enrichedSong.isLocalSong && self.permissionCenter.isNetworkAccessEnabled {
+                        let reporter = self.kugouClient.csccReporter
+                        Task(priority: .utility) {
+                            _ = await reporter.reportSongStart(song: enrichedSong)
+                        }
+                    }
                 }
                 self.prefetchNextTrackIfPossible()
             } catch is CancellationError {
                 return
             } catch {
                 guard self.loadGeneration == myGen else { return }
+                // KTV accompaniment fallback: seamlessly revert to vocal track instead of skipping song
+                if self.accompanyModeEnabled {
+                    self.accompanyModeEnabled = false
+                    self.onToast?("未找到伴奏轨，已自动切回原唱")
+                    self.startLoadingTrack(
+                        song: song,
+                        startPositionMs: startPositionMs,
+                        autoPlay: autoPlay,
+                        allowCrossfade: false,
+                        bypassUrlCache: false
+                    )
+                    return
+                }
                 self.isBuffering = false
                 self.isPlaying = false
                 let msg = error.localizedDescription
@@ -1463,11 +1856,14 @@ public final class PlaybackStore: PlayerStageViewModelProtocol {
                     error: error,
                     message: msg
                 )
+                let reachedCap = isUnavailable
+                    ? self.engine.recordUnavailableSkipFailure()
+                    : (self.engine.state.consecutiveUnavailableSkips >= BreezeAudioPlayerEngine.maxConsecutiveUnavailableSkips)
                 self.handlePlaybackLoadFailure(
                     song: song,
                     message: msg,
                     isUnavailable: isUnavailable,
-                    reachedSkipCap: self.engine.state.consecutiveUnavailableSkips >= BreezeAudioPlayerEngine.maxConsecutiveUnavailableSkips
+                    reachedSkipCap: reachedCap
                 )
             }
         }
@@ -1648,7 +2044,8 @@ public final class PlaybackStore: PlayerStageViewModelProtocol {
 
     private func prefetchNextTrackIfPossible() {
         prefetchTask?.cancel()
-        guard permissionCenter.isNetworkAccessEnabled, queue.count > 1 else { return }
+        // Never speculatively prefetch 3MB next-track audio over metered cellular networks
+        guard permissionCenter.isNetworkAccessEnabled, !isOnCellularNetwork, queue.count > 1 else { return }
         let nextIdx = resolveNextTrackIndex()
         guard queue.indices.contains(nextIdx), nextIdx != currentIndex else { return }
         let upcoming = queue[nextIdx]
@@ -1735,9 +2132,14 @@ public final class PlaybackStore: PlayerStageViewModelProtocol {
 
         metadataTask = Task { @MainActor [weak self] in
             guard let self else { return }
-            let count = await client.comments.fetchSongCommentCount(for: song)
-            guard !Task.isCancelled, self.currentSong?.id == songId else { return }
-            self.commentCount = max(0, count)
+            if let strictCount = await client.comments.fetchSongCommentCountStrict(for: song) {
+                guard !Task.isCancelled, self.currentSong?.id == songId else { return }
+                self.commentCount = max(0, strictCount)
+                self.commentCountNeedsRetry = false
+            } else {
+                guard !Task.isCancelled, self.currentSong?.id == songId else { return }
+                self.commentCountNeedsRetry = true
+            }
 
             if let tech = await client.playback.cachedTechMeta(for: song) {
                 let quality = song.actualPlayQuality ?? song.highestQuality
@@ -2162,7 +2564,19 @@ public final class PlaybackStore: PlayerStageViewModelProtocol {
         audioSessionController.onOutputPortsChanged = { [weak self] ports, newlyAdded in
             guard let self else { return }
             self.updateRouteSummary(from: ports)
+            self.usbDirectManager.refreshFromSession(outputPorts: ports)
             self.carSessionCoordinator.updateConnectedOutputPorts(ports, newlyAddedRoute: newlyAdded, isInitialBoot: false)
+        }
+        usbDirectManager.onStateChanged = { [weak self] nextUsbState in
+            guard let self else { return }
+            self.usbDirectState = nextUsbState
+            self.onUsbDirectStateUpdated?(nextUsbState)
+        }
+        usbDirectManager.onDirectBypassChanged = { [weak self] active, negotiatedRate in
+            guard let self else { return }
+            Task { @MainActor [weak self] in
+                await self?.engine.setUsbDirectBypass(active, preferredSampleRateHz: negotiatedRate)
+            }
         }
         audioSessionController.onDuckingChanged = { [weak self] gain, spectralDuck in
             guard let self else { return }
@@ -2263,7 +2677,12 @@ public final class PlaybackStore: PlayerStageViewModelProtocol {
             if engState.durationMs > 0 {
                 durationMs = engState.durationMs
             }
-            sleepTimer = engState.sleepTimer
+            if sleepTimer != engState.sleepTimer {
+                sleepTimer = engState.sleepTimer
+                onPlaybackControlStateUpdated?(playbackSpeed, pitchSemitones, linkPitchToSpeed, sleepTimer)
+            } else {
+                sleepTimer = engState.sleepTimer
+            }
 
             if wasPlaying != isPlaying {
                 if isPlaying {
@@ -2298,8 +2717,13 @@ public final class PlaybackStore: PlayerStageViewModelProtocol {
                 playNext(isManualSkip: false, allowCrossfade: false)
             }
 
+        case .preloadStandbyRequested:
+            if playMode != .repeatOne && queue.count > 1 && !usbDirectState.isDirectActive {
+                preloadNextTrackOnStandbyDeck()
+            }
+
         case .crossfadeTriggerRequested:
-            if playMode != .repeatOne && queue.count > 1 {
+            if playMode != .repeatOne && queue.count > 1 && !usbDirectState.isDirectActive {
                 playNext(isManualSkip: false, allowCrossfade: true)
             }
 
@@ -2312,6 +2736,7 @@ public final class PlaybackStore: PlayerStageViewModelProtocol {
             )
 
         case .hardwareFormatChanged(let formatInfo):
+            usbDirectManager.updateTrackFormat(formatInfo)
             audioSessionController.configurePlaybackSession(
                 focusMode: playbackPreferences.audioFocusMode,
                 preferredSampleRate: formatInfo.sampleRate
@@ -2333,16 +2758,60 @@ public final class PlaybackStore: PlayerStageViewModelProtocol {
         isBuffering = false
         ambientAndFocusCoordinator.onMusicPlayStateChanged(isPlaying: false)
 
-        if isUnavailable && !reachedSkipCap && queue.count > 1 {
+        if let song, isUnavailable {
+            let skipKey = Self.unavailableSkipChainKey(for: song)
+            autoSkippedSongIdsInChain.insert(skipKey)
+            for idx in queue.indices where Self.isSameSong(queue[idx], song) {
+                queue[idx].copyrightUnavailable = true
+            }
+            if let cur = currentSong, Self.isSameSong(cur, song) {
+                currentSong?.copyrightUnavailable = true
+            }
+        }
+
+        let hasUntriedCandidate = queue.contains { candidate in
+            !autoSkippedSongIdsInChain.contains(Self.unavailableSkipChainKey(for: candidate))
+        }
+
+        if isUnavailable && !reachedSkipCap && queue.count > 1 && hasUntriedCandidate {
             let title = song?.title ?? "当前曲目"
-            onToast?("《\(title)》暂不可播，已自动切换下一首")
+            let skipBackward = (lastManualSkipDirection < 0)
+            onToast?(skipBackward ? "《\(title)》暂不可播，已自动切换上一首" : "《\(title)》暂不可播，已自动切换下一首")
             Task { @MainActor [weak self] in
                 try? await Task.sleep(nanoseconds: 350_000_000)
-                self?.playNext(isManualSkip: false, allowCrossfade: false)
+                guard let self else { return }
+                if skipBackward {
+                    self.playPreviousInternal(isAutoSkip: true)
+                } else {
+                    self.playNextInternal(isManualSkip: false, allowCrossfade: false, isAutoSkip: true)
+                }
             }
         } else {
-            onToast?(reachedSkipCap ? "连续多首曲目暂不可播，已暂停播放" : message)
+            autoSkippedSongIdsInChain.removeAll()
+            let finalMsg: String
+            if reachedSkipCap || (isUnavailable && !hasUntriedCandidate) {
+                finalMsg = "连续多首曲目暂不可播，已暂停播放"
+            } else {
+                finalMsg = message
+            }
+            onToast?(finalMsg)
             syncExternalNowPlayingAndLyrics(forceWidgetReload: true)
+        }
+    }
+
+    /// Retries song comment count lazily when a previous fetch hit HTTP 429/5xx or offline.
+    public func retryCommentCountIfNeeded() {
+        guard commentCountNeedsRetry, let song = currentSong, !song.isLocalSong,
+              permissionCenter.isNetworkAccessEnabled else { return }
+        let songId = song.id
+        let commentsRepo = kugouClient.comments
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            if let strictCount = await commentsRepo.fetchSongCommentCountStrict(for: song) {
+                guard self.currentSong?.id == songId else { return }
+                self.commentCount = max(0, strictCount)
+                self.commentCountNeedsRetry = false
+            }
         }
     }
 
@@ -2363,6 +2832,83 @@ public final class PlaybackStore: PlayerStageViewModelProtocol {
             highEnergy: high,
             beatImpulse: impulse
         )
+    }
+
+    /// Preloads the next song onto the standby deck (`D + 5s` ahead of crossfade) without disturbing active security scopes.
+    private func preloadNextTrackOnStandbyDeck() {
+        guard queue.count > 1, !usbDirectState.isDirectActive, !climaxModeEnabled else { return }
+        let nextIdx = resolveNextTrackIndex(skippingAlreadyFailed: true)
+        guard queue.indices.contains(nextIdx), nextIdx != currentIndex else { return }
+        let nextSong = queue[nextIdx]
+
+        standbyPreloadTask?.cancel()
+        let targetQuality = effectiveRequestedQuality(for: nextSong)
+        let allowNetwork = permissionCenter.isNetworkAccessEnabled && !isOnCellularNetwork
+        let client = kugouClient
+        let cache = streamCache
+
+        standbyPreloadTask = Task { @MainActor [weak self] in
+            guard let self, !Task.isCancelled else { return }
+            let audioSource: BreezeAudioSource?
+            if nextSong.isLocalSong {
+                if let directURL = URL(string: nextSong.localUri), directURL.isFileURL,
+                   FileManager.default.fileExists(atPath: directURL.path) {
+                    audioSource = .localFile(url: directURL, securityScoped: false)
+                } else if !nextSong.localUri.isEmpty && FileManager.default.fileExists(atPath: nextSong.localUri) {
+                    audioSource = .localFile(url: URL(fileURLWithPath: nextSong.localUri), securityScoped: false)
+                } else {
+                    audioSource = nil
+                }
+            } else {
+                let candidateHash = nextSong.hash(for: targetQuality).isEmpty ? nextSong.hash : nextSong.hash(for: targetQuality)
+                let directCacheKey = StreamDiskCache.buildCacheKey(
+                    hash: candidateHash,
+                    qualityApiValue: targetQuality.apiValue,
+                    isFreePart: false
+                )
+                if !candidateHash.isEmpty,
+                   let cachedURL = await cache.cachedFileURLIfComplete(key: directCacheKey) {
+                    audioSource = .cachedFile(url: cachedURL, cacheKey: directCacheKey)
+                } else if allowNetwork {
+                    let resolved: ResolvedPlaybackSource?
+                    if nextSong.isCloudSong {
+                        resolved = try? await client.cloudDisk.resolveUserCloudPlayback(
+                            song: nextSong,
+                            preferredQuality: targetQuality,
+                            allowCatalogFallback: true
+                        )
+                    } else {
+                        resolved = try? await client.playback.resolvePlayback(
+                            song: nextSong,
+                            preferredQuality: targetQuality,
+                            useAccompaniment: false,
+                            bypassCache: false
+                        )
+                    }
+                    if let resolved, let streamURL = URL(string: resolved.url), !resolved.url.isEmpty {
+                        let cacheKey = resolved.cacheKey.isEmpty
+                            ? StreamDiskCache.buildCacheKey(
+                                hash: resolved.resolvedHash.isEmpty ? nextSong.hash : resolved.resolvedHash,
+                                qualityApiValue: resolved.actualQuality.apiValue,
+                                isFreePart: resolved.isFreePart
+                            )
+                            : resolved.cacheKey
+                        audioSource = .remoteStream(
+                            url: streamURL,
+                            cacheKey: cacheKey,
+                            headers: resolved.headers,
+                            expectedFileSize: resolved.fileSizeByte > 0 ? resolved.fileSizeByte : nil
+                        )
+                    } else {
+                        audioSource = nil
+                    }
+                } else {
+                    audioSource = nil
+                }
+            }
+            guard !Task.isCancelled, let audioSource else { return }
+            await self.engine.preloadStandbyDeck(song: nextSong, source: audioSource)
+        }
     }
 
     private func updateRouteSummary(from ports: [AudioRoutePortDescriptor]) {
@@ -2392,26 +2938,62 @@ public final class PlaybackStore: PlayerStageViewModelProtocol {
     private func startNetworkPathMonitoring() {
         pathMonitor.pathUpdateHandler = { [weak self] path in
             let cellular = path.usesInterfaceType(.cellular) && !path.usesInterfaceType(.wifi)
+            let satisfied = (path.status == .satisfied)
             Task { @MainActor [weak self] in
-                self?.isOnCellularNetwork = cellular
+                guard let self else { return }
+                self.isOnCellularNetwork = cellular
+                if satisfied && self.commentCountNeedsRetry {
+                    self.retryCommentCountIfNeeded()
+                }
             }
         }
         pathMonitor.start(queue: pathMonitorQueue)
     }
 
-    private func resolveNextTrackIndex() -> Int {
+    private func resolveNextTrackIndex(skippingAlreadyFailed: Bool = false) -> Int {
         guard !queue.isEmpty else { return 0 }
         if queue.count == 1 { return 0 }
-        switch playMode {
-        case .repeatAll, .repeatOne:
-            return (currentIndex + 1) % queue.count
-        case .shuffle:
+        if playMode == .shuffle {
+            let untriedIndices = queue.indices.filter { idx in
+                idx != currentIndex && (!skippingAlreadyFailed || !autoSkippedSongIdsInChain.contains(Self.unavailableSkipChainKey(for: queue[idx])))
+            }
+            if let picked = untriedIndices.randomElement() {
+                return picked
+            }
+        }
+        for step in 1 ... queue.count {
+            let idx = (currentIndex + step) % queue.count
+            if !skippingAlreadyFailed || !autoSkippedSongIdsInChain.contains(Self.unavailableSkipChainKey(for: queue[idx])) {
+                return idx
+            }
+        }
+        return (currentIndex + 1) % queue.count
+    }
+
+    private func resolvePreviousTrackIndex(skippingAlreadyFailed: Bool = false) -> Int {
+        guard !queue.isEmpty else { return 0 }
+        if queue.count == 1 { return 0 }
+        if playMode == .shuffle && !skippingAlreadyFailed {
             var candidate = Int.random(in: 0 ..< queue.count)
             if candidate == currentIndex {
-                candidate = (currentIndex + 1) % queue.count
+                candidate = (currentIndex - 1 + queue.count) % queue.count
             }
             return candidate
         }
+        for step in 1 ... queue.count {
+            let idx = (currentIndex - step + queue.count) % queue.count
+            if !skippingAlreadyFailed || !autoSkippedSongIdsInChain.contains(Self.unavailableSkipChainKey(for: queue[idx])) {
+                return idx
+            }
+        }
+        return (currentIndex - 1 + queue.count) % queue.count
+    }
+
+    private static func unavailableSkipChainKey(for song: Song) -> String {
+        let h = song.hash.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if !h.isEmpty { return "h:\(h)" }
+        let cleanId = song.id.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return cleanId.isEmpty ? "t:\(song.title.lowercased())|\(song.artist.lowercased())" : "id:\(cleanId)"
     }
 
     private func archiveCurrentQueueIfDistinct(nextSourceKey: String, nextIsPersonalFm: Bool) {

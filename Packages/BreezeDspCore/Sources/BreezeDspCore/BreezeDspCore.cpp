@@ -116,6 +116,58 @@ void breeze_dsp_process_noninterleaved_f32(
     handle->processNonInterleavedF32(leftChannel, rightChannel, frameCount);
 }
 
+uint32_t breeze_dsp_convolver_max_partitions_for_rate(double sampleRate) {
+    return breeze::dsp::PartitionedFftConvolver::maxPartitionsForSampleRate(sampleRate);
+}
+
+bool breeze_dsp_set_impulse_response(
+    BreezeDspEngineHandle handle,
+    const float *leftTaps,
+    const float *rightTaps,
+    uint32_t tapCount,
+    double irSampleRateHz
+) {
+    if (handle == nullptr) {
+        return false;
+    }
+    return handle->setImpulseResponse(leftTaps, rightTaps, tapCount, irSampleRateHz);
+}
+
+void breeze_dsp_clear_impulse_response(BreezeDspEngineHandle handle) {
+    if (handle == nullptr) {
+        return;
+    }
+    handle->clearImpulseResponse();
+}
+
+bool breeze_dsp_has_impulse_response(BreezeDspEngineHandle handle) {
+    if (handle == nullptr) {
+        return false;
+    }
+    return handle->hasImpulseResponse();
+}
+
+void breeze_dsp_request_anti_pop_fade_in(BreezeDspEngineHandle handle, int32_t durationMs) {
+    if (handle == nullptr) {
+        return;
+    }
+    handle->requestAntiPopFadeIn(durationMs);
+}
+
+void breeze_dsp_arm_crossfade_gain(BreezeDspEngineHandle handle, bool fadeIn, int32_t durationMs) {
+    if (handle == nullptr) {
+        return;
+    }
+    handle->armCrossfadeGain(fadeIn, durationMs);
+}
+
+void breeze_dsp_clear_crossfade_gain(BreezeDspEngineHandle handle) {
+    if (handle == nullptr) {
+        return;
+    }
+    handle->clearCrossfadeGain();
+}
+
 /* ========================================================================= */
 /* 4-Channel Procedural Ambient Sound Synthesizer C ABI                      */
 /* ========================================================================= */

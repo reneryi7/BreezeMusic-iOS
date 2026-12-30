@@ -11,9 +11,10 @@ public enum BreezeAudioEngineModule: Sendable {
     public static let moduleName = "BreezeAudioEngine"
     public static let coreModuleName = BreezeCoreModule.moduleName
 
-    /// Registers the custom real-time safe mastering Audio Unit with AudioToolbox.
+    /// Registers the custom real-time safe mastering & per-deck crossfade Audio Units with AudioToolbox.
     public static func registerMasteringAudioUnit() {
         BreezeMasteringAUAudioUnit.registerComponent()
+        BreezeCrossfadeGainAUAudioUnit.registerComponent()
     }
 
     /// Component description for instantiating BreezeMasteringAUAudioUnit inside AVAudioEngine.

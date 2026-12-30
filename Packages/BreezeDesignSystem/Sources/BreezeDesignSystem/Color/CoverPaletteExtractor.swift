@@ -6,8 +6,9 @@ import BreezeCore
 
 // MARK: - CoverMeshColors
 
-/// 9-slot palette extracted from an album artwork via 48×48 downsampling,
-/// diagonal 3-region RGB averaging, 24-bin HSV hue histogram, and immersive edge sampling.
+/// 9-slot palette extracted from an album artwork via 64×64 OKLab 3D K-Means++ clustering,
+/// faithful monochrome channel, skin-tone deweighting, anti-olive yellow calibration,
+/// vertical composition alignment, and OKLab 2-cluster immersive edge mode extraction.
 public struct CoverMeshColors: Codable, Hashable, Sendable {
     public var meshPrimarySRGB: SRGBColor
     public var meshSecondarySRGB: SRGBColor
@@ -99,12 +100,14 @@ public struct CoverMeshColors: Codable, Hashable, Sendable {
 
 // MARK: - CoverPaletteExtractor
 
-/// Thread-safe cover artwork color extractor implementing 48×48 `CGContext` downsampling,
-/// diagonal 3-region RGB averaging, 24-bin HSV hue histogram extraction, and 0ms O(1) LRU lookup.
+/// Thread-safe cover artwork color extractor implementing 64×64 `CGContext` downsampling,
+/// 4096-slot 3D RGB grid pre-bucketing, deterministic weighted OKLab K-Means++ (`K<=10`),
+/// faithful monochrome channel, anti-olive yellow mesh calibration, OKLab 2-cluster edge modes,
+/// and 0ms O(1) LRU lookup.
 public final class CoverPaletteExtractor: @unchecked Sendable {
     public static let shared = CoverPaletteExtractor()
 
-    public static let sampleDimension = 48
+    public static let sampleDimension = 64
     public static let defaultCacheCapacity = 96
     private static let failureCooldownSeconds: TimeInterval = 60.0
 
@@ -235,206 +238,783 @@ public final class CoverPaletteExtractor: @unchecked Sendable {
         return extractFromRGBA8Bytes(rgbaBytes, width: width, height: height)
     }
 
-    /// Extracts diagonal 3-region mesh colors, 24-bin HSV hue histogram accents, and immersive edge colors.
+    /// Extracts 9-slot `CoverMeshColors` via deterministic OKLab 3D K-Means++ (`K<=10`),
+    /// faithful monochrome channel, anti-olive-green yellow calibration, vertical alignment,
+    /// and OKLab 2-cluster immersive edge mode extraction.
     public static func extractFromRGBA8Bytes(_ rgbaBytes: [UInt8], width: Int, height: Int) -> CoverMeshColors? {
         guard width > 0, height > 0, rgbaBytes.count >= width * height * 4 else { return nil }
 
-        var r1: Int64 = 0, g1: Int64 = 0, b1: Int64 = 0, count1: Int64 = 0
-        var r2: Int64 = 0, g2: Int64 = 0, b2: Int64 = 0, count2: Int64 = 0
-        var r3: Int64 = 0, g3: Int64 = 0, b3: Int64 = 0, count3: Int64 = 0
+        // 1. 4-bit/channel (4096-slot) 3D RGB grid pre-bucketing + top/bottom edge band sampling
+        let gridSize = 4096
+        var cellCounts = [Int](repeating: 0, count: gridSize)
+        var cellSumR = [Int64](repeating: 0, count: gridSize)
+        var cellSumG = [Int64](repeating: 0, count: gridSize)
+        var cellSumB = [Int64](repeating: 0, count: gridSize)
+        var cellSumY = [Double](repeating: 0, count: gridSize)
 
-        let topBandLimit = max(1, Int(Double(height) * 0.22))
-        let bottomBandStart = min(max(Int(Double(height) * 0.72), 0), height - 1)
-        var topR: Int64 = 0, topG: Int64 = 0, topB: Int64 = 0, topCnt: Int64 = 0
-        var botR: Int64 = 0, botG: Int64 = 0, botB: Int64 = 0, botCnt: Int64 = 0
-        var botLR: Int64 = 0, botLG: Int64 = 0, botLB: Int64 = 0, botLCnt: Int64 = 0
-        var botRR: Int64 = 0, botRG: Int64 = 0, botRB: Int64 = 0, botRCnt: Int64 = 0
+        let topBandLimit = max(1, Int(Double(height) * 0.18))
+        let bottomBandStart = min(max(Int(Double(height) * 0.78), 0), height - 1)
+        let denomH = Double(max(height - 1, 1))
+        let topBandDenom = Double(max(topBandLimit - 1, 1))
+        let bottomBandSpan = Double(max(height - 1 - bottomBandStart, 1))
 
-        var hueWeights = [Double](repeating: 0, count: 24)
-        var hueSatSum = [Double](repeating: 0, count: 24)
-        var hueValSum = [Double](repeating: 0, count: 24)
+        var topSamples: [EdgeOklabSample] = []
+        topSamples.reserveCapacity(width * topBandLimit)
+        var bottomSamples: [EdgeOklabSample] = []
+        bottomSamples.reserveCapacity(width * max(1, height - bottomBandStart))
+        var bottomLeftSamples: [EdgeOklabSample] = []
+        var bottomRightSamples: [EdgeOklabSample] = []
+        let halfW = width / 2
 
-        let diagThird1 = (width + height) / 3
-        let diagThird2 = ((width + height) * 2) / 3
-        let halfW = max(Double(width) * 0.5, 1.0)
-        let halfWInt = width / 2
-
+        var validPixelCount = 0
         for y in 0 ..< height {
             let rowOffset = y * width
+            let normY = Double(y) / denomH
+            let inTopBand = y < topBandLimit
+            let inBottomBand = y >= bottomBandStart
+            let topEdgeWeight = inTopBand ? (1.6 - 1.0 * (Double(y) / topBandDenom)) : 0.0
+            let bottomEdgeWeight = inBottomBand ? (0.6 + 1.0 * (Double(y - bottomBandStart) / bottomBandSpan)) : 0.0
+
             for x in 0 ..< width {
                 let byteIdx = (rowOffset + x) * 4
-                let r = Int64(rgbaBytes[byteIdx])
-                let g = Int64(rgbaBytes[byteIdx + 1])
-                let b = Int64(rgbaBytes[byteIdx + 2])
+                let a = rgbaBytes[byteIdx + 3]
+                if a < 24 { continue }
+                let r = Int(rgbaBytes[byteIdx])
+                let g = Int(rgbaBytes[byteIdx + 1])
+                let b = Int(rgbaBytes[byteIdx + 2])
 
-                let diag = x + y
-                if diag < diagThird1 {
-                    r1 += r; g1 += g; b1 += b; count1 += 1
-                } else if diag < diagThird2 {
-                    r2 += r; g2 += g; b2 += b; count2 += 1
-                } else {
-                    r3 += r; g3 += g; b3 += b; count3 += 1
-                }
+                let slot = ((r >> 4) << 8) | ((g >> 4) << 4) | (b >> 4)
+                cellCounts[slot] += 1
+                cellSumR[slot] += Int64(r)
+                cellSumG[slot] += Int64(g)
+                cellSumB[slot] += Int64(b)
+                cellSumY[slot] += normY
+                validPixelCount += 1
 
-                if y < topBandLimit {
-                    topR += r; topG += g; topB += b; topCnt += 1
+                if inTopBand {
+                    let lab = rgbBytesToOklabFast(r: r, g: g, b: b)
+                    topSamples.append(EdgeOklabSample(l: lab.l, a: lab.a, b: lab.b, weight: topEdgeWeight))
                 }
-                if y >= bottomBandStart {
-                    botR += r; botG += g; botB += b; botCnt += 1
-                    if x < halfWInt {
-                        botLR += r; botLG += g; botLB += b; botLCnt += 1
+                if inBottomBand {
+                    let lab = rgbBytesToOklabFast(r: r, g: g, b: b)
+                    let sample = EdgeOklabSample(l: lab.l, a: lab.a, b: lab.b, weight: bottomEdgeWeight)
+                    bottomSamples.append(sample)
+                    if x < halfW {
+                        bottomLeftSamples.append(sample)
                     } else {
-                        botRR += r; botRG += g; botRB += b; botRCnt += 1
+                        bottomRightSamples.append(sample)
                     }
                 }
-
-                let (hue, sat, val) = rgbBytesToHSV(r: Int(r), g: Int(g), b: Int(b))
-                if sat >= 0.16 && val >= 0.18 && val <= 0.97 {
-                    let bin = min(max(Int(hue / 15.0), 0), 23)
-                    let centerBias = 1.0 - 0.28 * (abs(Double(x) - halfW) / halfW)
-                    let weight = (sat * sat + 0.12) * (val * 0.85 + 0.15) * centerBias
-                    hueWeights[bin] += weight
-                    hueSatSum[bin] += sat * weight
-                    hueValSum[bin] += val * weight
-                }
             }
         }
 
-        // Diagonal 3-region normalized dark mesh colors
-        let c1: SRGBColor = count1 > 0
-            ? normalizeForDarkMesh(rAvg: Int(r1 / count1), gAvg: Int(g1 / count1), bAvg: Int(b1 / count1), hueShift: 0)
-            : SRGBColor(rgbHex: 0x1A2C38)
-        let c2: SRGBColor = count2 > 0
-            ? normalizeForDarkMesh(rAvg: Int(r2 / count2), gAvg: Int(g2 / count2), bAvg: Int(b2 / count2), hueShift: 24)
-            : SRGBColor(rgbHex: 0x1B1932)
-        let c3: SRGBColor = count3 > 0
-            ? normalizeForDarkMesh(rAvg: Int(r3 / count3), gAvg: Int(g3 / count3), bAvg: Int(b3 / count3), hueShift: -28)
-            : SRGBColor(rgbHex: 0x162238)
+        guard validPixelCount > 0 else { return .defaultStatic }
+        let totalWeight = Double(validPixelCount)
 
-        // 24-bin HSV hue histogram for 3-color vivid aurora accents
-        var bestBin = -1
-        var bestWeight = 0.0
-        for i in 0 ..< 24 {
-            if hueWeights[i] > bestWeight {
-                bestWeight = hueWeights[i]
-                bestBin = i
+        // 2. Convert populated 3D grid cells to OKLab + O(N) 64-bin chroma histogram for p90(C)
+        let chromaBins = 64
+        let chromaMax = 0.36
+        var chromaHist = [Int](repeating: 0, count: chromaBins)
+        var cells: [OklabGridCell] = []
+        cells.reserveCapacity(192)
+
+        var meanL = 0.0
+        var meanA = 0.0
+        var meanB = 0.0
+        var hasVividSpot = false
+
+        for slot in 0 ..< gridSize {
+            let cnt = cellCounts[slot]
+            guard cnt > 0 else { continue }
+            let invCnt = 1.0 / Double(cnt)
+            let rAvg = Int((Double(cellSumR[slot]) * invCnt).rounded())
+            let gAvg = Int((Double(cellSumG[slot]) * invCnt).rounded())
+            let bAvg = Int((Double(cellSumB[slot]) * invCnt).rounded())
+            let lab = rgbBytesToOklabFast(r: rAvg, g: gAvg, b: bAvg)
+            let c = hypot(lab.a, lab.b)
+            var hDeg = atan2(lab.b, lab.a) * (180.0 / .pi)
+            if hDeg < 0 { hDeg += 360.0 }
+            let w = Double(cnt)
+            let area = w / totalWeight
+            let avgY = cellSumY[slot] * invCnt
+
+            cells.append(OklabGridCell(
+                l: lab.l,
+                a: lab.a,
+                b: lab.b,
+                c: c,
+                hDeg: hDeg,
+                weight: w,
+                area: area,
+                avgY: avgY
+            ))
+
+            meanL += lab.l * area
+            meanA += lab.a * area
+            meanB += lab.b * area
+
+            let binIdx = min(max(Int((c / chromaMax) * Double(chromaBins - 1)), 0), chromaBins - 1)
+            chromaHist[binIdx] += cnt
+
+            if c >= 0.075 && area >= 0.008 && lab.l >= 0.16 && lab.l <= 0.94 {
+                hasVividSpot = true
             }
         }
 
-        let dominantAccent: SRGBColor
-        let secondaryAccent: SRGBColor
-        let tertiaryAccent: SRGBColor
+        // Compute p90(C) from 64-bin chroma histogram
+        let targetP90Count = Int((Double(validPixelCount) * 0.90).rounded(.up))
+        var runningCount = 0
+        var p90C = 0.0
+        for bin in 0 ..< chromaBins {
+            runningCount += chromaHist[bin]
+            if runningCount >= targetP90Count {
+                p90C = (Double(bin) + 0.5) / Double(chromaBins) * chromaMax
+                break
+            }
+        }
 
-        if bestBin != -1 {
-            let domHue = (Double(bestBin) * 15.0 + 7.5).truncatingRemainder(dividingBy: 360.0)
-            let domSat = min(max(hueSatSum[bestBin] / hueWeights[bestBin], 0.58), 0.88)
-            let domVal = min(max(hueValSum[bestBin] / hueWeights[bestBin], 0.82), 0.96)
-            dominantAccent = SRGBColor(hue: domHue, saturation: domSat, value: domVal)
+        // 3. Resolve immersive top/bottom edges via weighted OKLab 2-cluster mode (rejects text/badges)
+        let (immersiveTop, immersiveBot, immersiveBotDeep) = buildImmersiveEdges(
+            topSamples: topSamples,
+            bottomSamples: bottomSamples,
+            bottomLeftSamples: bottomLeftSamples,
+            bottomRightSamples: bottomRightSamples
+        )
 
-            var secondBin = -1
-            var secondWeight = 0.0
-            for i in 0 ..< 24 {
-                let dist = min(abs(i - bestBin), 24 - abs(i - bestBin))
-                if dist >= 2 && hueWeights[i] > secondWeight {
-                    secondWeight = hueWeights[i]
-                    secondBin = i
+        // 4. Faithful Monochrome / Low-Chroma Silver & Charcoal Channel (NEVER falls back to brand blue)
+        if p90C < 0.028 && !hasVividSpot {
+            let tintC = min(hypot(meanA, meanB), 0.012)
+            let tintH = atan2(meanB, meanA) * (180.0 / .pi)
+            let cleanH = tintH < 0 ? tintH + 360.0 : tintH
+            let monoMeshPrimary = OKLabColorMath.oklchToSrgbGamutMapped(
+                l: min(max(meanL * 0.36 + 0.14, 0.18), 0.28),
+                c: tintC * 0.70,
+                hDeg: cleanH
+            )
+            let monoMeshSecondary = OKLabColorMath.oklchToSrgbGamutMapped(
+                l: min(max(meanL * 0.30 + 0.12, 0.16), 0.25),
+                c: tintC * 0.55,
+                hDeg: cleanH
+            )
+            let monoMeshTertiary = OKLabColorMath.oklchToSrgbGamutMapped(
+                l: min(max(meanL * 0.26 + 0.10, 0.14), 0.22),
+                c: tintC * 0.45,
+                hDeg: cleanH
+            )
+            let monoDominant = OKLabColorMath.oklchToSrgbGamutMapped(
+                l: meanL >= 0.55 ? 0.80 : 0.74,
+                c: min(tintC * 0.85, 0.010),
+                hDeg: cleanH
+            )
+            let monoSecondary = OKLabColorMath.oklchToSrgbGamutMapped(
+                l: meanL >= 0.55 ? 0.70 : 0.64,
+                c: min(tintC * 0.65, 0.009),
+                hDeg: cleanH
+            )
+            let monoTertiary = OKLabColorMath.oklchToSrgbGamutMapped(
+                l: meanL >= 0.55 ? 0.60 : 0.56,
+                c: min(tintC * 0.55, 0.008),
+                hDeg: cleanH
+            )
+            return CoverMeshColors(
+                meshPrimarySRGB: monoMeshPrimary,
+                meshSecondarySRGB: monoMeshSecondary,
+                meshTertiarySRGB: monoMeshTertiary,
+                dominantAccentSRGB: monoDominant,
+                secondaryAccentSRGB: monoSecondary,
+                tertiaryAccentSRGB: monoTertiary,
+                immersiveTopSRGB: immersiveTop ?? monoMeshPrimary,
+                immersiveBottomSRGB: immersiveBot ?? monoMeshSecondary,
+                immersiveBottomDeepSRGB: immersiveBotDeep ?? monoMeshTertiary
+            )
+        }
+
+        // 5. Deterministic Weighted OKLab K-Means++ (K <= 10, max 10 iterations)
+        let rawClusters = runDeterministicOklabKMeans(cells: cells, totalWeight: totalWeight, maxK: 10, maxIterations: 10)
+        let mergedClusters = mergeSimilarClusters(rawClusters, totalWeight: totalWeight)
+        guard !mergedClusters.isEmpty else { return .defaultStatic }
+
+        // 6. Score clusters with music-cover perceptual model & skin-tone deweighting
+        let hasStrongNonSkin = mergedClusters.contains { cluster in
+            !isSkinToneOklab(l: cluster.l, c: cluster.c, hDeg: cluster.hDeg)
+                && cluster.c >= 0.055
+                && cluster.area >= 0.025
+        }
+
+        let scoredClusters = mergedClusters.map { cluster -> ScoredOklabCluster in
+            let score = scoreMusicCoverCluster(
+                cluster,
+                p90C: p90C,
+                hasStrongNonSkin: hasStrongNonSkin
+            )
+            return ScoredOklabCluster(cluster: cluster, score: score)
+        }.sorted { lhs, rhs in
+            if abs(lhs.score - rhs.score) > 1e-7 {
+                return lhs.score > rhs.score
+            }
+            return lhs.cluster.area > rhs.cluster.area
+        }
+
+        let p0 = scoredClusters[0]
+        let p1 = pickDiverseCluster(
+            from: scoredClusters,
+            excluding: [p0],
+            minScoreRatio: 0.14,
+            minArea: 0.015,
+            minHueDiffDeg: 24.0,
+            minDeltaE: 0.11
+        )
+        let p2: ScoredOklabCluster? = {
+            guard let p1 else { return nil }
+            return pickDiverseCluster(
+                from: scoredClusters,
+                excluding: [p0, p1],
+                minScoreRatio: 0.09,
+                minArea: 0.010,
+                minHueDiffDeg: 22.0,
+                minDeltaE: 0.10
+            )
+        }()
+
+        // 7. Build 3 accents & 3 dark mesh colors WITHOUT fake +36°/+288° hue fabrication
+        let acc0Lch = polishAccentOklch(cluster: p0.cluster, p90C: p90C, roleBoost: 1.00)
+        let acc1Lch: OKLCHColor
+        let acc2Lch: OKLCHColor
+
+        if let p1 {
+            acc1Lch = polishAccentOklch(cluster: p1.cluster, p90C: p90C, roleBoost: 0.96)
+            if let p2 {
+                acc2Lch = polishAccentOklch(cluster: p2.cluster, p90C: p90C, roleBoost: 0.92)
+            } else {
+                // Dual-color cover: bridge in OKLab, or use deeper tone of primary when complementary (avoid gray mud)
+                let hDiffRad = (acc0Lch.hDeg - acc1Lch.hDeg) * (.pi / 180.0)
+                if cos(hDiffRad) < -0.30 {
+                    acc2Lch = OKLCHColor(
+                        l: min(max(acc0Lch.l * 0.86, 0.46), 0.78),
+                        c: acc0Lch.c * 0.88,
+                        hDeg: acc0Lch.hDeg
+                    )
+                } else {
+                    let s0 = OKLabColorMath.oklchToSrgb(acc0Lch)
+                    let s1 = OKLabColorMath.oklchToSrgb(acc1Lch)
+                    let bridged = OKLabColorMath.lerpOklab(from: s0, to: s1, t: 0.50)
+                    acc2Lch = OKLabColorMath.srgbToOklch(bridged)
                 }
             }
-            let secHue: Double = (secondBin != -1 && secondWeight > bestWeight * 0.16)
-                ? (Double(secondBin) * 15.0 + 7.5).truncatingRemainder(dividingBy: 360.0)
-                : (domHue + 36.0).truncatingRemainder(dividingBy: 360.0)
-            let secSat: Double = (secondBin != -1 && hueWeights[secondBin] > 0)
-                ? min(max(hueSatSum[secondBin] / hueWeights[secondBin], 0.55), 0.90)
-                : min(max(domSat * 0.95, 0.55), 0.90)
-            secondaryAccent = SRGBColor(hue: secHue, saturation: secSat, value: 0.95)
-
-            var thirdBin = -1
-            var thirdWeight = 0.0
-            for i in 0 ..< 24 {
-                let dist1 = min(abs(i - bestBin), 24 - abs(i - bestBin))
-                let dist2 = secondBin != -1 ? min(abs(i - secondBin), 24 - abs(i - secondBin)) : 12
-                if dist1 >= 2 && dist2 >= 2 && hueWeights[i] > thirdWeight {
-                    thirdWeight = hueWeights[i]
-                    thirdBin = i
-                }
-            }
-            let terHue: Double = (thirdBin != -1 && thirdWeight > bestWeight * 0.10)
-                ? (Double(thirdBin) * 15.0 + 7.5).truncatingRemainder(dividingBy: 360.0)
-                : (domHue + 288.0).truncatingRemainder(dividingBy: 360.0)
-            let terSat: Double = (thirdBin != -1 && hueWeights[thirdBin] > 0)
-                ? min(max(hueSatSum[thirdBin] / hueWeights[thirdBin], 0.54), 0.88)
-                : min(max(domSat * 0.92, 0.54), 0.88)
-            tertiaryAccent = SRGBColor(hue: terHue, saturation: terSat, value: 0.94)
         } else {
-            dominantAccent = BreezeColorPalette.darkAbyss.brandPrimarySRGB
-            secondaryAccent = BreezeColorPalette.darkAbyss.cyanAccentSRGB
-            tertiaryAccent = BreezeColorPalette.darkAbyss.violetAccentSRGB
+            // Single-color cover: tasteful ±7° micro-shift (or warm amber -11°/-18° for yellow to prevent olive)
+            let isYellow = acc0Lch.hDeg >= 86.0 && acc0Lch.hDeg <= 118.0
+            let shift1 = isYellow ? -11.0 : 7.0
+            let shift2 = isYellow ? -18.0 : -7.0
+            acc1Lch = OKLCHColor(
+                l: min(max(acc0Lch.l + 0.05, 0.52), 0.86),
+                c: acc0Lch.c * 0.90,
+                hDeg: acc0Lch.hDeg + shift1
+            )
+            acc2Lch = OKLCHColor(
+                l: min(max(acc0Lch.l - 0.07, 0.44), 0.76),
+                c: acc0Lch.c * 0.84,
+                hDeg: acc0Lch.hDeg + shift2
+            )
         }
 
-        // Immersive full-bleed cover edge melting colors
-        let immersiveTop: SRGBColor = topCnt > 0
-            ? softenImmersiveEdge(
-                rAvg: Int(topR / topCnt),
-                gAvg: Int(topG / topCnt),
-                bAvg: Int(topB / topCnt),
-                maxSat: 0.70,
-                nudgeMidContrast: false
-            )
-            : c1
+        let dominantAccent = OKLabColorMath.oklchToSrgb(acc0Lch)
+        let secondaryAccent = OKLabColorMath.oklchToSrgb(acc1Lch)
+        let tertiaryAccent = OKLabColorMath.oklchToSrgb(acc2Lch)
 
-        let immersiveBot: SRGBColor = botCnt > 0
-            ? softenImmersiveEdge(
-                rAvg: Int(botR / botCnt),
-                gAvg: Int(botG / botCnt),
-                bAvg: Int(botB / botCnt),
-                maxSat: 0.58,
-                nudgeMidContrast: true
-            )
-            : c2
+        // 8. Vertical composition alignment + anti-olive-green yellow calibration for dark mesh backgrounds
+        let primaryIsLowerThanSecondary = (p1 != nil) && (p1!.cluster.avgY < p0.cluster.avgY - 0.10)
+        let upperMeshSeed = primaryIsLowerThanSecondary ? acc1Lch : acc0Lch
+        let lowerMeshSeed = primaryIsLowerThanSecondary ? acc0Lch : acc1Lch
 
-        let immersiveBotDeep: SRGBColor
-        if botLCnt > 0 && botRCnt > 0 && botCnt > 0 {
-            let leftHsv = rgbBytesToHSV(r: Int(botLR / botLCnt), g: Int(botLG / botLCnt), b: Int(botLB / botLCnt))
-            let rightHsv = rgbBytesToHSV(r: Int(botRR / botRCnt), g: Int(botRG / botRCnt), b: Int(botRB / botRCnt))
-            let pickLeft = leftHsv.saturation >= rightHsv.saturation
-            let altR = pickLeft ? Double(botLR / botLCnt) : Double(botRR / botRCnt)
-            let altG = pickLeft ? Double(botLG / botLCnt) : Double(botRG / botRCnt)
-            let altB = pickLeft ? Double(botLB / botLCnt) : Double(botRB / botRCnt)
-            let blendR = Int(Double(botR / botCnt) * 0.45 + altR * 0.55)
-            let blendG = Int(Double(botG / botCnt) * 0.45 + altG * 0.55)
-            let blendB = Int(Double(botB / botCnt) * 0.45 + altB * 0.55)
-            let baseDeep = softenImmersiveEdge(rAvg: blendR, gAvg: blendG, bAvg: blendB, maxSat: 0.56, nudgeMidContrast: true)
-            let deepHsv = baseDeep.toHSV()
-            let shiftedH = ((deepHsv.hue + (pickLeft ? -10.0 : 10.0) + 360.0).truncatingRemainder(dividingBy: 360.0))
-            let isLightBot = (0.2126 * immersiveBot.red + 0.7152 * immersiveBot.green + 0.0722 * immersiveBot.blue) >= 0.52
-            let adjustedV = isLightBot
-                ? min(max(deepHsv.value + 0.05, 0.68), 0.96)
-                : min(max(deepHsv.value - 0.06, 0.08), 0.56)
-            immersiveBotDeep = SRGBColor(
-                hue: shiftedH,
-                saturation: min(max(deepHsv.saturation * 0.92, 0.0), 0.55),
-                value: adjustedV
-            )
-        } else {
-            immersiveBotDeep = immersiveBot
-        }
+        let meshPrimary = deriveDarkMeshColor(from: upperMeshSeed, targetL: 0.29, chromaScale: 0.62)
+        let meshSecondary = deriveDarkMeshColor(from: lowerMeshSeed, targetL: 0.25, chromaScale: 0.56)
+        let meshTertiary = deriveDarkMeshColor(from: acc2Lch, targetL: 0.22, chromaScale: 0.52)
 
         return CoverMeshColors(
-            meshPrimarySRGB: c1,
-            meshSecondarySRGB: c2,
-            meshTertiarySRGB: c3,
+            meshPrimarySRGB: meshPrimary,
+            meshSecondarySRGB: meshSecondary,
+            meshTertiarySRGB: meshTertiary,
             dominantAccentSRGB: dominantAccent,
             secondaryAccentSRGB: secondaryAccent,
             tertiaryAccentSRGB: tertiaryAccent,
-            immersiveTopSRGB: immersiveTop,
-            immersiveBottomSRGB: immersiveBot,
-            immersiveBottomDeepSRGB: immersiveBotDeep
+            immersiveTopSRGB: immersiveTop ?? meshPrimary,
+            immersiveBottomSRGB: immersiveBot ?? meshSecondary,
+            immersiveBottomDeepSRGB: immersiveBotDeep ?? meshTertiary
         )
+    }
+
+    // MARK: - OKLab K-Means++ & Immersive Edge Helpers
+
+    private struct OklabGridCell {
+        let l: Double
+        let a: Double
+        let b: Double
+        let c: Double
+        let hDeg: Double
+        let weight: Double
+        let area: Double
+        let avgY: Double
+    }
+
+    private struct OklabCluster {
+        let l: Double
+        let a: Double
+        let b: Double
+        let c: Double
+        let hDeg: Double
+        let weight: Double
+        let area: Double
+        let avgY: Double
+    }
+
+    private struct ScoredOklabCluster {
+        let cluster: OklabCluster
+        let score: Double
+    }
+
+    private struct EdgeOklabSample {
+        let l: Double
+        let a: Double
+        let b: Double
+        let weight: Double
+    }
+
+    private static let srgbByteToLinearLUT: [Double] = (0 ..< 256).map { i in
+        OKLabColorMath.srgbChannelToLinear(Double(i) / 255.0)
+    }
+
+    @inline(__always)
+    private static func rgbBytesToOklabFast(r: Int, g: Int, b: Int) -> (l: Double, a: Double, b: Double) {
+        let lr = srgbByteToLinearLUT[min(max(r, 0), 255)]
+        let lg = srgbByteToLinearLUT[min(max(g, 0), 255)]
+        let lb = srgbByteToLinearLUT[min(max(b, 0), 255)]
+
+        let lCone = 0.4122214708 * lr + 0.5363325363 * lg + 0.0514459929 * lb
+        let mCone = 0.2119034982 * lr + 0.6806995451 * lg + 0.1073969566 * lb
+        let sCone = 0.0883024619 * lr + 0.2817188376 * lg + 0.6299787005 * lb
+
+        let lp = cbrt(lCone)
+        let mp = cbrt(mCone)
+        let sp = cbrt(sCone)
+
+        let labL = 0.2104542553 * lp + 0.7936177850 * mp - 0.0040720468 * sp
+        let labA = 1.9779984951 * lp - 2.4285922050 * mp + 0.4505937099 * sp
+        let labB = 0.0259040371 * lp + 0.7827717662 * mp - 0.8086757660 * sp
+        return (labL, labA, labB)
+    }
+
+    @inline(__always)
+    private static func circularHueDistanceDeg(_ h1: Double, _ h2: Double) -> Double {
+        let d = abs(h1 - h2).truncatingRemainder(dividingBy: 360.0)
+        return d > 180.0 ? 360.0 - d : d
+    }
+
+    @inline(__always)
+    private static func isSkinToneOklab(l: Double, c: Double, hDeg: Double) -> Bool {
+        hDeg >= 36.0 && hDeg <= 68.0 && c >= 0.032 && c <= 0.115 && l >= 0.46 && l <= 0.84
+    }
+
+    private static func runDeterministicOklabKMeans(
+        cells: [OklabGridCell],
+        totalWeight: Double,
+        maxK: Int,
+        maxIterations: Int
+    ) -> [OklabCluster] {
+        guard !cells.isEmpty else { return [] }
+        let k = min(maxK, cells.count)
+
+        var centL = [Double](repeating: 0, count: k)
+        var centA = [Double](repeating: 0, count: k)
+        var centB = [Double](repeating: 0, count: k)
+
+        // Deterministic chroma-weighted K-Means++ seeding
+        var chosenIndices = Set<Int>()
+        var firstIdx = 0
+        var bestSeedWeight = -1.0
+        for i in 0 ..< cells.count {
+            let cell = cells[i]
+            let sw = cell.weight * (1.0 + 1.65 * (cell.c / (cell.c + 0.075)))
+            if sw > bestSeedWeight {
+                bestSeedWeight = sw
+                firstIdx = i
+            }
+        }
+        chosenIndices.insert(firstIdx)
+        centL[0] = cells[firstIdx].l
+        centA[0] = cells[firstIdx].a
+        centB[0] = cells[firstIdx].b
+
+        var minDistSq = [Double](repeating: Double.greatestFiniteMagnitude, count: cells.count)
+        for cIdx in 1 ..< k {
+            let prevL = centL[cIdx - 1]
+            let prevA = centA[cIdx - 1]
+            let prevB = centB[cIdx - 1]
+            var nextIdx = -1
+            var bestScore = -1.0
+            for i in 0 ..< cells.count {
+                let cell = cells[i]
+                let dl = cell.l - prevL
+                let da = cell.a - prevA
+                let db = cell.b - prevB
+                let d2 = dl * dl + da * da + db * db
+                if d2 < minDistSq[i] {
+                    minDistSq[i] = d2
+                }
+                if chosenIndices.contains(i) { continue }
+                let seedScore = minDistSq[i] * cell.weight * (1.0 + 1.65 * (cell.c / (cell.c + 0.075)))
+                if seedScore > bestScore {
+                    bestScore = seedScore
+                    nextIdx = i
+                }
+            }
+            guard nextIdx >= 0 else { break }
+            chosenIndices.insert(nextIdx)
+            centL[cIdx] = cells[nextIdx].l
+            centA[cIdx] = cells[nextIdx].a
+            centB[cIdx] = cells[nextIdx].b
+        }
+
+        let activeK = chosenIndices.count
+        var assignments = [Int](repeating: 0, count: cells.count)
+        var sumL = [Double](repeating: 0, count: activeK)
+        var sumA = [Double](repeating: 0, count: activeK)
+        var sumB = [Double](repeating: 0, count: activeK)
+        var sumFitW = [Double](repeating: 0, count: activeK)
+        var sumRawW = [Double](repeating: 0, count: activeK)
+        var sumY = [Double](repeating: 0, count: activeK)
+
+        for _ in 0 ..< maxIterations {
+            var changed = false
+            for cIdx in 0 ..< activeK {
+                sumL[cIdx] = 0; sumA[cIdx] = 0; sumB[cIdx] = 0
+                sumFitW[cIdx] = 0; sumRawW[cIdx] = 0; sumY[cIdx] = 0
+            }
+
+            for i in 0 ..< cells.count {
+                let cell = cells[i]
+                var bestCluster = 0
+                var bestDist = Double.greatestFiniteMagnitude
+                for cIdx in 0 ..< activeK {
+                    let dl = cell.l - centL[cIdx]
+                    let da = cell.a - centA[cIdx]
+                    let db = cell.b - centB[cIdx]
+                    let d2 = dl * dl + da * da + db * db
+                    if d2 < bestDist {
+                        bestDist = d2
+                        bestCluster = cIdx
+                    }
+                }
+                if assignments[i] != bestCluster {
+                    assignments[i] = bestCluster
+                    changed = true
+                }
+                let fitW = cell.weight * (1.0 + 1.45 * (cell.c / (cell.c + 0.08)))
+                sumL[bestCluster] += cell.l * fitW
+                sumA[bestCluster] += cell.a * fitW
+                sumB[bestCluster] += cell.b * fitW
+                sumFitW[bestCluster] += fitW
+                sumRawW[bestCluster] += cell.weight
+                sumY[bestCluster] += cell.avgY * cell.weight
+            }
+
+            var maxShiftSq = 0.0
+            for cIdx in 0 ..< activeK {
+                guard sumFitW[cIdx] > 1e-6 else { continue }
+                let nl = sumL[cIdx] / sumFitW[cIdx]
+                let na = sumA[cIdx] / sumFitW[cIdx]
+                let nb = sumB[cIdx] / sumFitW[cIdx]
+                let dl = nl - centL[cIdx]
+                let da = na - centA[cIdx]
+                let db = nb - centB[cIdx]
+                maxShiftSq = max(maxShiftSq, dl * dl + da * da + db * db)
+                centL[cIdx] = nl
+                centA[cIdx] = na
+                centB[cIdx] = nb
+            }
+            if !changed || maxShiftSq < 1e-6 {
+                break
+            }
+        }
+
+        var result: [OklabCluster] = []
+        result.reserveCapacity(activeK)
+        for cIdx in 0 ..< activeK {
+            let rw = sumRawW[cIdx]
+            guard rw > 0 else { continue }
+            let l = centL[cIdx]
+            let a = centA[cIdx]
+            let b = centB[cIdx]
+            let c = hypot(a, b)
+            var hDeg = atan2(b, a) * (180.0 / .pi)
+            if hDeg < 0 { hDeg += 360.0 }
+            result.append(OklabCluster(
+                l: l,
+                a: a,
+                b: b,
+                c: c,
+                hDeg: hDeg,
+                weight: rw,
+                area: rw / max(totalWeight, 1.0),
+                avgY: sumY[cIdx] / rw
+            ))
+        }
+        return result
+    }
+
+    private static func mergeSimilarClusters(_ clusters: [OklabCluster], totalWeight: Double) -> [OklabCluster] {
+        let working = clusters.sorted { $0.weight > $1.weight }
+        var merged: [OklabCluster] = []
+        var consumed = [Bool](repeating: false, count: working.count)
+
+        for i in 0 ..< working.count {
+            if consumed[i] { continue }
+            var acc = working[i]
+            consumed[i] = true
+            for j in (i + 1) ..< working.count {
+                if consumed[j] { continue }
+                let other = working[j]
+                let dE = sqrt(
+                    (acc.l - other.l) * (acc.l - other.l) +
+                    (acc.a - other.a) * (acc.a - other.a) +
+                    (acc.b - other.b) * (acc.b - other.b)
+                )
+                let bothChromatic = acc.c >= 0.025 && other.c >= 0.025
+                let hueClose = !bothChromatic || circularHueDistanceDeg(acc.hDeg, other.hDeg) < 26.0
+                if dE < 0.045 && hueClose {
+                    let wSum = acc.weight + other.weight
+                    let nl = (acc.l * acc.weight + other.l * other.weight) / wSum
+                    let na = (acc.a * acc.weight + other.a * other.weight) / wSum
+                    let nb = (acc.b * acc.weight + other.b * other.weight) / wSum
+                    let nc = hypot(na, nb)
+                    var nh = atan2(nb, na) * (180.0 / .pi)
+                    if nh < 0 { nh += 360.0 }
+                    let nAvgY = (acc.avgY * acc.weight + other.avgY * other.weight) / wSum
+                    acc = OklabCluster(
+                        l: nl, a: na, b: nb, c: nc, hDeg: nh,
+                        weight: wSum, area: wSum / max(totalWeight, 1.0), avgY: nAvgY
+                    )
+                    consumed[j] = true
+                }
+            }
+            merged.append(acc)
+        }
+        return merged
+    }
+
+    private static func scoreMusicCoverCluster(
+        _ cluster: OklabCluster,
+        p90C: Double,
+        hasStrongNonSkin: Bool
+    ) -> Double {
+        let areaTerm = pow(max(cluster.area, 1e-4), 0.46)
+        let relC = p90C > 1e-4 ? min(cluster.c / p90C, 1.5) : 0.0
+        let chromaTerm = 0.12 + 1.55 * (cluster.c / (cluster.c + 0.070)) + 0.45 * relC
+
+        let lightTerm: Double
+        if cluster.l < 0.16 {
+            lightTerm = 0.30 + 0.70 * OKLabColorMath.smoothstep(0.05, 0.16, cluster.l)
+        } else if cluster.l > 0.90 {
+            lightTerm = 0.35 + 0.65 * (1.0 - OKLabColorMath.smoothstep(0.90, 0.99, cluster.l))
+        } else {
+            lightTerm = 1.0
+        }
+
+        let skinMult = (hasStrongNonSkin && isSkinToneOklab(l: cluster.l, c: cluster.c, hDeg: cluster.hDeg)) ? 0.56 : 1.0
+        return areaTerm * chromaTerm * lightTerm * skinMult
+    }
+
+    private static func pickDiverseCluster(
+        from candidates: [ScoredOklabCluster],
+        excluding chosen: [ScoredOklabCluster],
+        minScoreRatio: Double,
+        minArea: Double,
+        minHueDiffDeg: Double,
+        minDeltaE: Double
+    ) -> ScoredOklabCluster? {
+        guard let anchor = chosen.first else { return nil }
+        let threshold = anchor.score * minScoreRatio
+        for item in candidates {
+            guard item.score >= threshold, item.cluster.area >= minArea else { continue }
+            var distinct = true
+            for existing in chosen {
+                let dE = sqrt(
+                    (item.cluster.l - existing.cluster.l) * (item.cluster.l - existing.cluster.l) +
+                    (item.cluster.a - existing.cluster.a) * (item.cluster.a - existing.cluster.a) +
+                    (item.cluster.b - existing.cluster.b) * (item.cluster.b - existing.cluster.b)
+                )
+                let hDiff = circularHueDistanceDeg(item.cluster.hDeg, existing.cluster.hDeg)
+                if dE < minDeltaE && hDiff < minHueDiffDeg {
+                    distinct = false
+                    break
+                }
+            }
+            if distinct {
+                return item
+            }
+        }
+        return nil
+    }
+
+    /// Relative-chroma-preserving accent polish in OKLCH space.
+    private static func polishAccentOklch(cluster: OklabCluster, p90C: Double, roleBoost: Double) -> OKLCHColor {
+        let targetL = min(max(cluster.l * 0.55 + 0.34, 0.56), 0.80)
+        // Preserve gentle/pastel character when cover chroma is modest; allow rich accents when vibrant
+        let relStrength = OKLabColorMath.smoothstep(0.025, 0.145, max(cluster.c, p90C * 0.85))
+        let targetC = min(
+            max(cluster.c * (1.02 + 0.18 * relStrength), 0.032 + 0.095 * relStrength),
+            0.22
+        ) * roleBoost
+        return OKLCHColor(l: targetL, c: targetC, hDeg: cluster.hDeg)
+    }
+
+    /// Derives rich dark velvet mesh color with anti-olive-green yellow calibration (`H in 86..118° -> up to -13° warm amber`).
+    private static func deriveDarkMeshColor(from seed: OKLCHColor, targetL: Double, chromaScale: Double) -> SRGBColor {
+        var h = seed.hDeg
+        if h >= 86.0 && h <= 118.0 {
+            let centerDist = abs(h - 102.0) / 16.0
+            let shiftWeight = max(0.0, 1.0 - centerDist * centerDist)
+            h -= 13.0 * shiftWeight
+        }
+        let c = min(max(seed.c * chromaScale, 0.014), 0.088)
+        let l = min(max(targetL, 0.19), 0.34)
+        return OKLabColorMath.oklchToSrgbGamutMapped(l: l, c: c, hDeg: h)
+    }
+
+    // MARK: - OKLab 2-Cluster Immersive Edge Mode (Rejects Text & Badges)
+
+    private static func buildImmersiveEdges(
+        topSamples: [EdgeOklabSample],
+        bottomSamples: [EdgeOklabSample],
+        bottomLeftSamples: [EdgeOklabSample],
+        bottomRightSamples: [EdgeOklabSample]
+    ) -> (top: SRGBColor?, bottom: SRGBColor?, bottomDeep: SRGBColor?) {
+        let topMode = resolveDominantEdgeModeOklab(samples: topSamples)
+        let botMode = resolveDominantEdgeModeOklab(samples: bottomSamples)
+
+        let topColor = topMode.map { softenImmersiveEdgeOklab($0, maxChroma: 0.145, avoidMidContrastDeadZone: false) }
+        let botColor = botMode.map { softenImmersiveEdgeOklab($0, maxChroma: 0.130, avoidMidContrastDeadZone: true) }
+
+        let botDeep: SRGBColor?
+        if let botColor, let botMode {
+            let leftMode = resolveDominantEdgeModeOklab(samples: bottomLeftSamples)
+            let rightMode = resolveDominantEdgeModeOklab(samples: bottomRightSamples)
+            let altMode: OKLabColor = {
+                switch (leftMode, rightMode) {
+                case let (l?, r?):
+                    return l.chroma >= r.chroma ? l : r
+                case let (l?, nil):
+                    return l
+                case let (nil, r?):
+                    return r
+                case (nil, nil):
+                    return botMode
+                }
+            }()
+            let blended = OKLabColor(
+                l: botMode.l * 0.50 + altMode.l * 0.50,
+                a: botMode.a * 0.50 + altMode.a * 0.50,
+                b: botMode.b * 0.50 + altMode.b * 0.50
+            )
+            let softBase = softenImmersiveEdgeOklab(blended, maxChroma: 0.125, avoidMidContrastDeadZone: true)
+            let lch = OKLabColorMath.srgbToOklch(softBase)
+            let isLight = OKLabColorMath.relativeLuminance(of: botColor) >= 0.36
+            let adjustedL = isLight
+                ? min(max(lch.l + 0.035, 0.72), 0.96)
+                : min(max(lch.l - 0.055, 0.14), 0.44)
+            botDeep = OKLabColorMath.oklchToSrgbGamutMapped(
+                l: adjustedL,
+                c: lch.c * 0.92,
+                hDeg: lch.hDeg
+            )
+        } else {
+            botDeep = botColor
+        }
+        return (topColor, botColor, botDeep)
+    }
+
+    /// 5-iteration weighted 2-cluster OKLab mode resolver for top/bottom edge bands so album title text
+    /// or bright sticker badges never pollute the dominant background bleed color.
+    private static func resolveDominantEdgeModeOklab(samples: [EdgeOklabSample]) -> OKLabColor? {
+        guard !samples.isEmpty else { return nil }
+        var sumL = 0.0, sumA = 0.0, sumB = 0.0, sumW = 0.0
+        for s in samples {
+            sumL += s.l * s.weight
+            sumA += s.a * s.weight
+            sumB += s.b * s.weight
+            sumW += s.weight
+        }
+        guard sumW > 1e-6 else { return nil }
+        let mL = sumL / sumW
+        let mA = sumA / sumW
+        let mB = sumB / sumW
+
+        // Find farthest sample from mean to seed cluster 2
+        var farIdx = 0
+        var farDistSq = -1.0
+        for i in 0 ..< samples.count {
+            let s = samples[i]
+            let d2 = (s.l - mL) * (s.l - mL) + (s.a - mA) * (s.a - mA) + (s.b - mB) * (s.b - mB)
+            if d2 > farDistSq {
+                farDistSq = d2
+                farIdx = i
+            }
+        }
+        if farDistSq < 0.0025 {
+            return OKLabColor(l: mL, a: mA, b: mB)
+        }
+
+        var c0L = mL, c0A = mA, c0B = mB
+        var c1L = samples[farIdx].l, c1A = samples[farIdx].a, c1B = samples[farIdx].b
+        var w0 = 0.0, w1 = 0.0
+
+        for _ in 0 ..< 5 {
+            var s0L = 0.0, s0A = 0.0, s0B = 0.0; w0 = 0.0
+            var s1L = 0.0, s1A = 0.0, s1B = 0.0; w1 = 0.0
+            for s in samples {
+                let d0 = (s.l - c0L) * (s.l - c0L) + (s.a - c0A) * (s.a - c0A) + (s.b - c0B) * (s.b - c0B)
+                let d1 = (s.l - c1L) * (s.l - c1L) + (s.a - c1A) * (s.a - c1A) + (s.b - c1B) * (s.b - c1B)
+                if d0 <= d1 {
+                    s0L += s.l * s.weight; s0A += s.a * s.weight; s0B += s.b * s.weight; w0 += s.weight
+                } else {
+                    s1L += s.l * s.weight; s1A += s.a * s.weight; s1B += s.b * s.weight; w1 += s.weight
+                }
+            }
+            if w0 > 1e-6 { c0L = s0L / w0; c0A = s0A / w0; c0B = s0B / w0 }
+            if w1 > 1e-6 { c1L = s1L / w1; c1A = s1A / w1; c1B = s1B / w1 }
+        }
+
+        if w0 >= w1 {
+            return OKLabColor(l: c0L, a: c0A, b: c0B)
+        } else {
+            return OKLabColor(l: c1L, a: c1A, b: c1B)
+        }
+    }
+
+    /// Softens immersive edge colors in OKLCH while pushing out of the WCAG mid-contrast dead-zone (`Y in 0.13..0.36`).
+    private static func softenImmersiveEdgeOklab(
+        _ lab: OKLabColor,
+        maxChroma: Double,
+        avoidMidContrastDeadZone: Bool
+    ) -> SRGBColor {
+        let c = min(lab.chroma * 0.94, maxChroma)
+        let hDeg = lab.hueDegrees
+        var l = min(max(lab.l, 0.14), 0.96)
+        if avoidMidContrastDeadZone {
+            let trial = OKLabColorMath.oklchToSrgbGamutMapped(l: l, c: c, hDeg: hDeg)
+            let lum = OKLabColorMath.relativeLuminance(of: trial)
+            if lum >= 0.13 && lum <= 0.24 {
+                l = max(l - 0.11, 0.16)
+            } else if lum > 0.24 && lum <= 0.36 {
+                l = min(l + 0.11, 0.95)
+            }
+        }
+        return OKLabColorMath.oklchToSrgbGamutMapped(l: l, c: c, hDeg: hDeg)
     }
 
     // MARK: - Async Network / File URL Extraction with Request Coalescing
 
-    /// Asynchronously fetches (or reads locally) and extracts a 48×48 downsampled palette with in-flight coalescing.
+    /// Asynchronously fetches (or reads locally) and extracts a 64×64 downsampled palette with in-flight coalescing.
     public func extractAsync(from urlString: String, session: URLSession = .shared) async -> CoverMeshColors? {
         let trimmed = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
@@ -510,7 +1090,7 @@ public final class CoverPaletteExtractor: @unchecked Sendable {
         return await task.value
     }
 
-    /// Low-memory ImageIO thumbnail decoder targeting 48px directly without allocating full artwork bitmaps.
+    /// Low-memory ImageIO thumbnail decoder targeting 64px directly without allocating full artwork bitmaps.
     private static func decodeDownsampledThumbnail(from data: Data, maxPixelSize: Int) -> CGImage? {
         guard let source = CGImageSourceCreateWithData(data as CFData, nil) else {
             return nil
@@ -522,60 +1102,5 @@ public final class CoverPaletteExtractor: @unchecked Sendable {
             kCGImageSourceThumbnailMaxPixelSize: maxPixelSize
         ]
         return CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
-    }
-
-    // MARK: - Pure Math Helpers
-
-    private static func rgbBytesToHSV(r: Int, g: Int, b: Int) -> (hue: Double, saturation: Double, value: Double) {
-        let rf = Double(r) / 255.0
-        let gf = Double(g) / 255.0
-        let bf = Double(b) / 255.0
-        let maxC = max(rf, max(gf, bf))
-        let minC = min(rf, min(gf, bf))
-        let delta = maxC - minC
-        var hRaw = 0.0
-        if delta > 1e-5 {
-            if maxC == rf {
-                hRaw = 60.0 * (((gf - bf) / delta).truncatingRemainder(dividingBy: 6.0))
-            } else if maxC == gf {
-                hRaw = 60.0 * (((bf - rf) / delta) + 2.0)
-            } else {
-                hRaw = 60.0 * (((rf - gf) / delta) + 4.0)
-            }
-        }
-        let h = hRaw < 0.0 ? hRaw + 360.0 : hRaw
-        let s = maxC <= 1e-5 ? 0.0 : delta / maxC
-        return (h, s, maxC)
-    }
-
-    private static func normalizeForDarkMesh(rAvg: Int, gAvg: Int, bAvg: Int, hueShift: Double) -> SRGBColor {
-        let hsv = rgbBytesToHSV(r: rAvg, g: gAvg, b: bAvg)
-        let h = ((hsv.hue + hueShift + 360.0).truncatingRemainder(dividingBy: 360.0))
-        let s = min(max(hsv.saturation, 0.38), 0.74)
-        let v = min(max(hsv.value, 0.15), 0.28)
-        return SRGBColor(hue: h, saturation: s, value: v)
-    }
-
-    private static func softenImmersiveEdge(
-        rAvg: Int,
-        gAvg: Int,
-        bAvg: Int,
-        maxSat: Double,
-        nudgeMidContrast: Bool
-    ) -> SRGBColor {
-        let hsv = rgbBytesToHSV(r: rAvg, g: gAvg, b: bAvg)
-        let h = hsv.hue
-        let s = min(max(hsv.saturation * 0.94, 0.0), maxSat)
-        var v = min(max(hsv.value, 0.10), 0.95)
-        if nudgeMidContrast {
-            let candidate = SRGBColor(hue: h, saturation: s, value: v)
-            let lum = OKLabColorMath.relativeLuminance(of: candidate)
-            if lum >= 0.21 && lum <= 0.28 {
-                v = max(v - 0.14, 0.12)
-            } else if lum > 0.28 && lum <= 0.35 {
-                v = min(v + 0.12, 0.95)
-            }
-        }
-        return SRGBColor(hue: h, saturation: s, value: v)
     }
 }

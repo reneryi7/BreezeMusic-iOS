@@ -4,11 +4,14 @@
 #include "BreezeDspCore.h"
 #include "BiquadStereoFilter.hpp"
 #include "LockFreeTripleBuffer.hpp"
+#include "PartitionedFftConvolver.hpp"
 #include "SchroederReverb.hpp"
 
 #include <array>
 #include <atomic>
 #include <cstdint>
+#include <mutex>
+#include <vector>
 
 namespace breeze {
 namespace dsp {
@@ -56,6 +59,19 @@ struct BreezeDspEngine {
     bool isTelemetryEnabled() const noexcept;
     BreezeDspRhythmTelemetry readTelemetry() const noexcept;
 
+    bool setImpulseResponse(
+        const float *leftTaps,
+        const float *rightTaps,
+        uint32_t tapCount,
+        double irSampleRateHz
+    );
+    void clearImpulseResponse() noexcept;
+    bool hasImpulseResponse() const noexcept;
+
+    void requestAntiPopFadeIn(int32_t durationMs) noexcept;
+    void armCrossfadeGain(bool fadeIn, int32_t durationMs) noexcept;
+    void clearCrossfadeGain() noexcept;
+
     void processNonInterleavedF32(
         float *leftChannel,
         float *rightChannel,
@@ -78,7 +94,8 @@ private:
     std::atomic<double> sampleRate_{48000.0};
     std::atomic<bool> pendingReset_{false};
     std::atomic<bool> bypassed_{true};
-    std::atomic<bool> paramsPureBypass_{true};
+    std::atomic<bool> paramsNonConvolverPureBypass_{true};
+    std::atomic<bool> paramsConvolverRequested_{false};
     std::atomic<bool> telemetryEnabled_{false};
     std::atomic<float> lowEnergy_{0.0f};
     std::atomic<float> midEnergy_{0.0f};
@@ -120,6 +137,26 @@ private:
 
     // Stereo Schroeder reverb network (statically pre-allocated)
     breeze::dsp::StereoSchroederReverb stereoReverb_{};
+
+    // 513-bin Hermitian half-spectrum UPOLS stereo FFT convolver (pre-allocated FDL, lock-free IR swap)
+    breeze::dsp::PartitionedFftConvolver convolver_{};
+    std::mutex irControlMutex_; // Control-thread only; NEVER touched on real-time audio thread
+    std::vector<float> rawIrLeft_;
+    std::vector<float> rawIrRight_;
+    double rawIrSampleRateHz_ = 0.0;
+    uint64_t irRevisionCounter_ = 0U;
+
+    // Sample-accurate anti-pop raised-cosine fade-in & equal-power crossfade envelope (RT lock-free)
+    std::atomic<int32_t> pendingAntiPopFadeMs_{0};
+    uint32_t antiPopFadeRemainingFrames_ = 0U;
+    uint32_t antiPopFadeTotalFrames_ = 0U;
+
+    // Packed crossfade command: bits [63..34]=seq, bits [33..32]=mode(0=none,1=clear,2=fadeIn,3=fadeOut), bits [31..0]=durationMs
+    std::atomic<uint64_t> crossfadeCommand_{0ULL};
+    uint64_t lastConsumedCrossfadeSeq_ = 0ULL;
+    int32_t crossfadeModeRT_ = 0; // 0=unity, 1=fadeIn, 2=fadeOut, 3=heldZero
+    uint32_t crossfadeFrameCursor_ = 0U;
+    uint32_t crossfadeTotalFrames_ = 0U;
 
     // Car cabin Driver Sweet Spot left-channel ITD delay line (1024 samples, 64-bit)
     std::array<double, kMaxCarItdSamples> carDriverItdBufferL_{};
@@ -174,6 +211,8 @@ private:
     double wetMixStepPerFrame_ = 0.0;
     bool lastCarCabinActiveForXfade_ = false;
     bool lastSpatialStageActiveForXfade_ = false;
+    bool lastConvolverActiveForXfade_ = false;
+    double cachedIrsWetForXfade_ = 0.0;
     bool cachedAntiClipForXfade_ = false;
     double cachedCarRightGainForXfade_ = 1.0;
     double cachedPhaseStepForXfade_ = 0.0;
