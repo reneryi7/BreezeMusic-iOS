@@ -7,11 +7,30 @@ on:
   pull_request:
     branches: [ main, master ]
   workflow_dispatch:
+    inputs:
+      runner:
+        description: 'GitHub-hosted macOS runner label (switch pool if arm64 capacity is congested)'
+        required: false
+        default: 'macos-26-intel'
+        type: choice
+        options:
+          - macos-26-intel
+          - macos-26
+          - macos-15
+      skip_ui_tests:
+        description: 'Skip XCUITest UI smoke & screenshot suite (faster build verification)'
+        required: false
+        default: false
+        type: boolean
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
 
 jobs:
   build-ios-ipa:
-    name: Test & Build Pure Native iOS 17+ IPA / TIPA
-    runs-on: macos-26
+    name: "Test & Build Pure Native iOS 17+ IPA / TIPA (${{ inputs.runner || 'macos-26-intel' }})"
+    runs-on: "${{ inputs.runner || 'macos-26-intel' }}"
     permissions:
       contents: write
 
@@ -21,14 +40,71 @@ jobs:
 
       - name: Select Xcode 26+ & Install Build Tools (XcodeGen, ldid-procursus)
         run: |
+          set -euo pipefail
           ls -d /Applications/Xcode*.app || true
+          SELECTED_XCODE=$(python3 - <<'PY'
+          import pathlib, plistlib, re, subprocess, sys
+
+          def parse_version(ver_str):
+              nums = [int(x) for x in re.findall(r"\d+", ver_str or "")]
+              while len(nums) < 3:
+                  nums.append(0)
+              return tuple(nums[:3])
+
+          cur_out = subprocess.check_output(["xcodebuild", "-version"], text=True)
+          cur_match = re.search(r"Xcode\s+([0-9.]+)", cur_out)
+          cur_ver = parse_version(cur_match.group(1) if cur_match else "0")
+          if cur_ver[0] >= 26:
+              print("")
+              sys.exit(0)
+
+          candidates = []
+          seen = set()
+          for app in sorted(pathlib.Path("/Applications").glob("Xcode*.app")):
+              real = app.resolve()
+              if real in seen:
+                  continue
+              seen.add(real)
+              plist_path = real / "Contents" / "Info.plist"
+              if not plist_path.exists():
+                  continue
+              try:
+                  info = plistlib.loads(plist_path.read_bytes())
+                  ver_str = str(info.get("CFBundleShortVersionString", ""))
+              except Exception:
+                  ver_str = real.name
+              ver = parse_version(ver_str)
+              if ver[0] >= 26:
+                  is_stable = 0 if "beta" in real.name.lower() else 1
+                  candidates.append((is_stable, ver, str(real)))
+
+          if not candidates:
+              sys.exit("No Xcode 26+ installation found under /Applications")
+
+          candidates.sort(reverse=True)
+          print(candidates[0][2])
+          PY
+          )
+          if [ -n "${SELECTED_XCODE}" ]; then
+            echo "Switching active Xcode to: ${SELECTED_XCODE}"
+            sudo xcode-select -s "${SELECTED_XCODE}/Contents/Developer"
+          fi
           xcodebuild -version
           if brew list --formula ldid >/dev/null 2>&1; then
             brew unlink ldid
           fi
-          brew install xcodegen ldid-procursus
+          HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 brew install xcodegen ldid-procursus \
+            || HOMEBREW_NO_INSTALL_CLEANUP=1 brew install xcodegen ldid-procursus
           which ldid
           ldid 2>&1 | sed -n '1,5p' || true
+
+      - name: Cache Swift Package Dependencies
+        uses: actions/cache@v4
+        with:
+          path: build/SourcePackages
+          key: spm-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('project.yml', 'Packages/**/Package.swift') }}
+          restore-keys: |
+            spm-${{ runner.os }}-${{ runner.arch }}-
 
       - name: Extract App Version Metadata
         id: meta
@@ -159,6 +235,7 @@ jobs:
 
       - name: Run Automated UI Smoke Tests & Capture Multi-Screen Screenshots (iPhone & iPad)
         id: uitests
+        if: ${{ !inputs.skip_ui_tests }}
         run: |
           set -euo pipefail
           rm -rf build/UITestResults-iPhone.xcresult build/UITestResults-iPad.xcresult
@@ -230,7 +307,7 @@ jobs:
           fi
 
       - name: Export UI Screenshots & Build Offline HTML Preview Gallery
-        if: always()
+        if: ${{ always() && (steps.uitests.outcome == 'success' || steps.uitests.outcome == 'failure') }}
         run: |
           set -euo pipefail
           rm -rf build/ui-screenshots build/ui-screenshots-raw
@@ -372,7 +449,7 @@ jobs:
           ls -lh build/ui-screenshots
 
       - name: Upload UI Smoke Screenshots & HTML Gallery Artifact
-        if: always()
+        if: ${{ always() && (steps.uitests.outcome == 'success' || steps.uitests.outcome == 'failure') }}
         uses: actions/upload-artifact@v4
         with:
           name: BreezeMusic-v${{ steps.meta.outputs.app_version }}-UI-Screenshots

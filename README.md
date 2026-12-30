@@ -103,7 +103,7 @@ xcodebuild test \
 ```
 
 ### GitHub Actions 云端流水线
-推送至 `main` 或打 `v*` 标签后，[`.github/workflows/build-ios-ipa.yml`](.github/workflows/build-ios-ipa.yml) 会自动在 `macos-26`（Xcode 26+）运行：
+推送至 `main` 或打 `v*` 标签后，[`.github/workflows/build-ios-ipa.yml`](.github/workflows/build-ios-ipa.yml) 默认在 `macos-26-intel`（自动确保 Xcode 26+，且支持通过 `workflow_dispatch` 手动切换 `macos-26-intel` / `macos-26` / `macos-15` 与可选跳过 UI 截屏测试）运行：
 1. 生成工程并解析 6 个本地包与远程 `SFBAudioEngine`；
 2. 在 iOS Simulator 上自动解析各包 Scheme 并运行全部 6 个本地 Package 与 `BreezeMusicTests` 单元测试；
 3. 编译 `arm64` Release 无签 App Bundle，使用 `ldid` 由内向外对动态库、扩展与主程序注入各自 Entitlements 伪签；
